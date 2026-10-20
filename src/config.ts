@@ -8,6 +8,15 @@ export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
 export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string };
 export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price };
+export type MemoryConfig = {
+  enabled: boolean; // default true
+  quiet_minutes: number; // default 15 (M3)
+  judge_model: string; // default: the first catalog model with tier fast; "" only when memory is disabled and none exists
+  reflection_model: string; // same default (M3)
+  embedding?: { provider: string; model: string }; // optional; the provider must be kind openai
+  max_memories_per_pass: number; // default 5 (M3)
+  inject_limit: number; // default 5
+};
 export type Config = {
   port: number;
   data_dir: string;
@@ -15,6 +24,7 @@ export type Config = {
   models: ModelEntry[];
   aliases: Record<string, { pick?: Tier; model?: string }>;
   defaults: { anthropic?: string; openai?: string };
+  memory: MemoryConfig;
   trajectory: { store_bodies: "full" | "delta" | "none"; mask_secrets: boolean };
 };
 
@@ -52,6 +62,17 @@ const schema = z
       )
       .default({}),
     defaults: z.object({ anthropic: z.string().optional(), openai: z.string().optional() }).default({}),
+    memory: z
+      .object({
+        enabled: z.boolean().default(true),
+        quiet_minutes: z.number().int().default(15),
+        judge_model: z.string().optional(),
+        reflection_model: z.string().optional(),
+        embedding: z.object({ provider: z.string(), model: z.string() }).optional(),
+        max_memories_per_pass: z.number().int().default(5),
+        inject_limit: z.number().int().default(5),
+      })
+      .default({}),
     trajectory: z
       .object({ store_bodies: z.enum(["full", "delta", "none"]).default("full"), mask_secrets: z.boolean().default(true) })
       .default({}),
@@ -64,6 +85,21 @@ const schema = z
     for (const [name, a] of Object.entries(c.aliases))
       if (a.model && !c.models.some((m) => m.name === a.model))
         ctx.addIssue({ code: "custom", path: ["aliases", name], message: `no catalog model named ${a.model}` });
+    const { memory } = c;
+    const fast = c.models.find((m) => m.tier === "fast")?.name;
+    for (const field of ["judge_model", "reflection_model"] as const) {
+      const name = memory[field];
+      if (name && !c.models.some((m) => m.name === name))
+        ctx.addIssue({ code: "custom", path: ["memory", field], message: `no catalog model named ${name}` });
+    }
+    if (!memory.judge_model && memory.enabled && !fast)
+      ctx.addIssue({ code: "custom", path: ["memory", "judge_model"], message: "no catalog model with tier fast; set it or disable memory" });
+    memory.judge_model ??= fast ?? "";
+    memory.reflection_model ??= fast ?? memory.judge_model;
+    const e = memory.embedding?.provider;
+    if (e && !(e in c.providers)) bad(["memory", "embedding", "provider"], e);
+    else if (e && c.providers[e]!.kind !== "openai")
+      ctx.addIssue({ code: "custom", path: ["memory", "embedding", "provider"], message: `${e} is not kind openai` });
   });
 
 const dotted = (path: (string | number)[]) =>
@@ -102,7 +138,7 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
   const result = schema.safeParse(expand(raw, env, "", opts.allowMissingKeys === true));
   if (!result.success)
     throw new ConfigError(result.error.issues.map((i) => `${dotted(i.path)}: ${i.message}`).join("\n"));
-  const config: Config = result.data;
+  const config = result.data as Config; // superRefine filled memory.judge_model and reflection_model
   for (const kind of KINDS)
     config.defaults[kind] ??= Object.keys(config.providers).find((n) => config.providers[n].kind === kind);
   if (config.data_dir === "~" || /^~[\\/]/.test(config.data_dir))
@@ -110,10 +146,11 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
   return config;
 }
 
-/** The spec §8 example without the memory block; a provider, its models and its default line are commented out unless its key is in env. */
+/** The spec §8 example with `embedding` commented out; a provider, its models, its default line and the memory model lines are commented out unless its key is in env. */
 export function defaultConfigText(env: NodeJS.ProcessEnv): string {
   const off = (v: string) => (env[v] ? "" : "# ");
   const an = off("ANTHROPIC_API_KEY"), oa = off("OPENAI_API_KEY"), or = off("OPENROUTER_API_KEY");
+  const fast = !an || !or; // the catalog has a fast model only through these two providers
   return `port: 4000
 data_dir: ~/.commons
 
@@ -136,6 +173,15 @@ aliases:
 defaults:                               # where an uncatalogued model name is passed through
   ${an}anthropic: anthropic
   ${or}openai: openrouter
+
+memory:
+  enabled: ${fast ? "true" : "false                   # needs a catalog model with tier fast"}
+  quiet_minutes: 15
+  ${an}reflection_model: claude-haiku-4-5    # any catalog name; defaults to the first \`fast\` model
+  ${an}judge_model: claude-haiku-4-5
+  # embedding: { provider: openai, model: text-embedding-3-small }   # optional; without it, keyword search
+  max_memories_per_pass: 5
+  inject_limit: 5
 
 trajectory:
   store_bodies: full      # full | delta | none

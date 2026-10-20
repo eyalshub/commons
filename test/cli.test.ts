@@ -27,7 +27,7 @@ function configWith(dir: string): string {
   const path = join(dir, "commons.yaml");
   writeFileSync(
     path,
-    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value }\nmodels:\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } }\n`,
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value }\nmodels:\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } }\nmemory: { enabled: false }\n`,
   );
   return path;
 }
@@ -167,7 +167,7 @@ test("cli: cost --last works in a shell without the provider key", () => {
   const dir = tmp();
   writeFileSync(
     join(dir, "commons.yaml"),
-    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: $COMMONS_TEST_MISSING_KEY }\nmodels:\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } }\n`,
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: $COMMONS_TEST_MISSING_KEY }\nmodels:\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } }\nmemory: { enabled: false }\n`,
   );
   seed(dir);
   const r = run(dir, "cost", "--last");
@@ -181,7 +181,7 @@ test("cli: serve on a port in use prints one line and exits 1", async () => {
   const blocker = createNetServer().listen(0, "127.0.0.1");
   await new Promise((r) => blocker.once("listening", r));
   const port = (blocker.address() as { port: number }).port;
-  writeFileSync(join(dir, "commons.yaml"), `port: ${port}\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value }\n`);
+  writeFileSync(join(dir, "commons.yaml"), `port: ${port}\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value }\nmemory: { enabled: false }\n`);
   try {
     const r = run(dir, "serve");
     expect(r.status).toBe(1);

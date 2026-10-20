@@ -21,6 +21,7 @@ const config: Config = {
     "commons-ghost": { model: "nope" },
   },
   defaults: { anthropic: "anthropic", openai: "openrouter" },
+  memory: { enabled: true, quiet_minutes: 15, judge_model: "deepseek/deepseek-v4-flash", reflection_model: "deepseek/deepseek-v4-flash", max_memories_per_pass: 5, inject_limit: 5 },
   trajectory: { store_bodies: "full", mask_secrets: true },
 };
 const cat = new Catalog(config);

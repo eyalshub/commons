@@ -21,6 +21,15 @@ defaults:                               # where an uncatalogued model name is pa
   anthropic: anthropic
   openai: openrouter
 
+memory:
+  enabled: true
+  quiet_minutes: 15
+  reflection_model: claude-haiku-4-5    # any catalog name; defaults to the first `fast` model
+  judge_model: claude-haiku-4-5
+  # embedding: { provider: openai, model: text-embedding-3-small }   # optional; without it, keyword search
+  max_memories_per_pass: 5
+  inject_limit: 5
+
 trajectory:
   store_bodies: full      # full | delta | none
   mask_secrets: true

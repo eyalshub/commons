@@ -21,6 +21,35 @@ create table if not exists turns(
 create table if not exists tool_calls(
   request_id text not null references requests(id), tool_use_id text not null, name text not null, arguments_json text,
   result_request_id text references requests(id), result_text text, primary key(request_id, tool_use_id));
+create table if not exists memories(
+  id text primary key,
+  kind text not null check (kind in ('fact','preference','procedure','contact')),
+  project text,
+  title text not null, content text not null,
+  state text not null default 'active' check (state in ('active','scheduled','superseded')),
+  valid_from text not null, superseded_by text references memories(id),
+  confidence integer not null check (confidence between 0 and 100),
+  source_conversation_id text, recorded_by text, embedding blob,
+  created_at text not null, updated_at text not null, last_reviewed_at text);
+create index if not exists memories_project_state on memories(project, state);
+create virtual table if not exists memories_fts using fts5(title, content, content='memories', content_rowid='rowid');
+create trigger if not exists memories_ai after insert on memories begin
+  insert into memories_fts(rowid, title, content) values (new.rowid, new.title, new.content);
+end;
+create trigger if not exists memories_ad after delete on memories begin
+  insert into memories_fts(memories_fts, rowid, title, content) values ('delete', old.rowid, old.title, old.content);
+end;
+create trigger if not exists memories_au after update of title, content on memories begin
+  insert into memories_fts(memories_fts, rowid, title, content) values ('delete', old.rowid, old.title, old.content);
+  insert into memories_fts(rowid, title, content) values (new.rowid, new.title, new.content);
+end;
+create table if not exists memory_audit(
+  id text primary key, memory_id text not null, action text not null, reason text,
+  before_json text, after_json text, at text not null);
+create table if not exists context_blocks(
+  conversation_id text not null references conversations(id), turn_key text not null,
+  block text not null, item_ids text not null, created_at text not null,
+  primary key (conversation_id, turn_key));
 `;
 
 /** Opens (or creates) the SQLite file and its schema. ":memory:" works. */

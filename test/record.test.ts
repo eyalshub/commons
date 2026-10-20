@@ -45,13 +45,13 @@ function setup(storeBodies: "full" | "delta" | "none" = "full") {
   return { db, dir, store };
 }
 
-test("schema creates conversations, requests, turns, tool_calls", () => {
+test("schema creates the M1 and M2 tables", () => {
   const db = openDb(":memory:");
   const names = db
-    .prepare("select name from sqlite_master where type = 'table' order by name")
+    .prepare("select name from sqlite_master where type = 'table' and name not like 'memories_fts_%' order by name")
     .all()
     .map((r) => (r as { name: string }).name);
-  expect(names).toEqual(["conversations", "requests", "tool_calls", "turns"]);
+  expect(names).toEqual(["context_blocks", "conversations", "memories", "memories_fts", "memory_audit", "requests", "tool_calls", "turns"]);
   openDb(":memory:"); // idempotent: `if not exists`
 });
 
@@ -205,4 +205,29 @@ test("error_json is masked like the bodies", () => {
   const [row] = store.requests(identity.conversationId);
   expect(row!.error_json).not.toContain("OWNSECRETVALUE123456");
   expect(JSON.parse(row!.error_json!)).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff" });
+});
+
+test("schema has memories, memories_fts, memory_audit, context_blocks", () => {
+  const db = openDb(":memory:");
+  const names = db.prepare("select name from sqlite_master where type in ('table', 'trigger')").all().map((r) => (r as { name: string }).name);
+  expect(names).toEqual(expect.arrayContaining(["memories", "memories_fts", "memory_audit", "context_blocks", "memories_ai", "memories_ad", "memories_au"]));
+});
+
+test("fts triggers: inserting a memory makes it findable; updating re-indexes it; deleting removes it", () => {
+  const db = openDb(":memory:");
+  const insert = db.prepare(
+    "insert into memories(id, kind, project, title, content, valid_from, confidence, created_at, updated_at) values (?, 'procedure', 'shop', ?, ?, '2026-10-20', 55, 't', 't')",
+  );
+  insert.run("mem_1", "Deploy window", "Mon-Wed before 14:00 UTC");
+  insert.run("mem_2", "Warehouse owner", "Dana");
+  const find = (q: string) =>
+    db.prepare("select m.id from memories_fts f join memories m on m.rowid = f.rowid where memories_fts match ?").all(q).map((r) => (r as { id: string }).id);
+  expect(find("deploy")).toEqual(["mem_1"]);
+  db.prepare("update memories set title = ?, content = ? where id = ?").run("Release window", "Thu only", "mem_1");
+  expect(find("deploy")).toEqual([]);
+  expect(find("release")).toEqual(["mem_1"]);
+  db.prepare("delete from memories where id = ?").run("mem_1");
+  expect(find("release")).toEqual([]);
+  expect(find("dana")).toEqual(["mem_2"]);
+  db.exec("insert into memories_fts(memories_fts) values('integrity-check')"); // throws when the index and the table disagree
 });

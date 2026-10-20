@@ -133,6 +133,7 @@ export async function startCommons(fixture: FixtureLine[], opts: MockOptions & {
     ],
     aliases: { sonnet: { model: "claude-sonnet-4-5" } },
     defaults: { anthropic: "anthropic", openai: "openai" },
+    memory: { enabled: true, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
     trajectory: { store_bodies: "full", mask_secrets: true },
   };
   const db = openDb(":memory:");

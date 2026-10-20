@@ -107,3 +107,47 @@ test("allowMissingKeys leaves an unset variable as an empty string instead of th
   expect(c.providers.anthropic!.key).toBe("");
   expect(() => loadConfig(write(base), {}, { allowMissingKeys: false })).toThrow(/\$A is not set/);
 });
+
+const two = "providers: { anthropic: { kind: anthropic, key: $A }, oa: { kind: openai, url: http://localhost:1 } }\nmodels: [{ name: big, provider: anthropic, tier: deep }, { name: small, provider: anthropic, tier: fast }]\n";
+
+test("memory defaults: enabled, quiet 15, judge and reflection model = first fast model, inject 5", () => {
+  const c = loadConfig(write(two), { A: "k" });
+  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5 });
+  const given = loadConfig(write(two + "memory: { judge_model: big }\n"), { A: "k" });
+  expect(given.memory.judge_model).toBe("big");
+  expect(given.memory.reflection_model).toBe("small");
+});
+
+test("memory enabled with no fast model and no judge_model is a ConfigError naming memory.judge_model", () => {
+  const file = write(base.replace("tier: fast", "tier: deep"));
+  expect(() => loadConfig(file, { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(file, { A: "k" })).toThrow(/^memory\.judge_model: no catalog model with tier fast/);
+  const ghost = write(base + "memory: { judge_model: ghost }\n");
+  expect(() => loadConfig(ghost, { A: "k" })).toThrow(/memory\.judge_model: no catalog model named ghost/);
+});
+
+test("memory.enabled: false with no fast model loads", () => {
+  const c = loadConfig(write(base.replace("tier: fast", "tier: deep") + "memory: { enabled: false }\n"), { A: "k" });
+  expect(c.memory.enabled).toBe(false);
+});
+
+test("memory.embedding.provider must be kind openai", () => {
+  const bad = write(two + "memory: { embedding: { provider: anthropic, model: e } }\n");
+  expect(() => loadConfig(bad, { A: "k" })).toThrow(/^memory\.embedding\.provider: anthropic is not kind openai/);
+  const missing = write(two + "memory: { embedding: { provider: nope, model: e } }\n");
+  expect(() => loadConfig(missing, { A: "k" })).toThrow(/^memory\.embedding\.provider: nope is not a provider/);
+  const c = loadConfig(write(two + "memory: { embedding: { provider: oa, model: e } }\n"), { A: "k" });
+  expect(c.memory.embedding).toEqual({ provider: "oa", model: "e" });
+});
+
+test("defaultConfigText contains a memory block with embedding commented out", () => {
+  const all = { ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "x", OPENROUTER_API_KEY: "x" };
+  const text = defaultConfigText(all);
+  expect(text).toMatch(/\nmemory:\n  enabled: true\n/);
+  expect(text).toMatch(/\n  # embedding: \{ provider: openai, model: text-embedding-3-small \}/);
+  const c = loadConfig(write(text), all);
+  expect(c.memory).toMatchObject({ enabled: true, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5" });
+  expect(c.memory.embedding).toBeUndefined();
+  // without the anthropic key its model lines are off and the first fast model is openrouter's
+  expect(loadConfig(write(defaultConfigText({ OPENROUTER_API_KEY: "x" })), { OPENROUTER_API_KEY: "x" }).memory.judge_model).toBe("deepseek/deepseek-v4-flash");
+});
