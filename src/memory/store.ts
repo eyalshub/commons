@@ -101,8 +101,9 @@ export class MemoryStore {
     return row;
   }
 
-  private select(where: string, args: (string | number | null)[]): MemoryRow[] {
-    return (this.db.prepare(`select * from memories where ${where} order by updated_at desc, created_at desc, id`).all(...args) as DbRow[]).map(fromDb);
+  private select(where: string[], args: (string | number | null)[]): MemoryRow[] {
+    const sql = `select * from memories ${where.length ? `where ${where.join(" and ")}` : ""} order by updated_at desc, created_at desc, id`;
+    return (this.db.prepare(sql).all(...args) as DbRow[]).map(fromDb);
   }
 
   private insertRow(input: MemoryInput, embedding: Float32Array | null, state: MemoryState, supersededBy: string | null, action: string, reason: string | null): MemoryRow {
@@ -121,11 +122,11 @@ export class MemoryStore {
     });
   }
 
-  /** Writes the value columns of `values` onto row `id` (masking title and content) and audits the change. */
+  /** Writes the given columns onto row `id` and audits the change. Text here is already masked: stored text is never masked twice. */
   private setValues(id: string, values: Partial<MemoryRow>, at: string, action: string, reason: string | null): MemoryRow {
     const before = this.must(id);
     const given = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined));
-    const next = { ...before, ...given, title: this.mask(values.title ?? before.title), content: this.mask(values.content ?? before.content), updated_at: at };
+    const next = { ...before, ...given, updated_at: at };
     this.db
       .prepare(
         "update memories set kind = ?, project = ?, title = ?, content = ?, state = ?, valid_from = ?, superseded_by = ?, confidence = ?, source_conversation_id = ?, recorded_by = ?, embedding = ?, updated_at = ?, last_reviewed_at = ? where id = ?",
@@ -155,7 +156,7 @@ export class MemoryStore {
 
   /** `project` undefined = every project; null = global only. `unassigned: true` = the `_unassigned` rows. */
   list(filter: { project?: string | null; unassigned?: boolean; state?: MemoryState }): MemoryRow[] {
-    const where: string[] = ["1 = 1"];
+    const where: string[] = [];
     const args: (string | null)[] = [];
     const project = filter.unassigned ? UNASSIGNED : filter.project;
     if (project === null) where.push("project is null");
@@ -167,19 +168,19 @@ export class MemoryStore {
       where.push("state = ?");
       args.push(filter.state);
     }
-    return this.select(where.join(" and "), args);
+    return this.select(where, args);
   }
 
   /** Active rows of the project plus global; never `_unassigned`. Most recently updated first. */
   candidates(project: string | null): MemoryRow[] {
     const s = scope(project);
-    return this.select(`state = 'active' and ${s.sql}`, s.args);
+    return this.select(["state = 'active'", s.sql], s.args);
   }
 
   /** Active and scheduled rows of the project plus global: what search sees. */
   visible(project: string | null): MemoryRow[] {
     const s = scope(project);
-    return this.select(`state in ('active', 'scheduled') and ${s.sql}`, s.args);
+    return this.select(["state in ('active', 'scheduled')", s.sql], s.args);
   }
 
   /** FTS5 match of any query word on title or content over visible rows, best bm25 first. */
@@ -195,10 +196,22 @@ export class MemoryStore {
       .all(words.map((w) => `"${w}"`).join(" OR "), ...s.args, limit) as { id: string; rank: number }[];
   }
 
-  /** The active row takes the incoming value under its own id; its old value becomes a new superseded row linked back to it. */
+  /** The active row takes the incoming value under its own id; its old value becomes a new superseded row linked back to it. Confidence resets to 55 (spec §10.3). */
   supersede(activeId: string, incoming: MemoryInput, embedding: Float32Array | null, reason: string): { live: MemoryRow; superseded: MemoryRow } {
+    return this.replace(
+      activeId,
+      {
+        kind: incoming.kind, title: this.mask(incoming.title), content: this.mask(incoming.content), valid_from: incoming.valid_from ?? this.now().slice(0, 10),
+        confidence: DEFAULT_CONFIDENCE, source_conversation_id: incoming.source_conversation_id ?? null, recorded_by: incoming.recorded_by ?? null, embedding,
+      },
+      reason,
+    );
+  }
+
+  /** `supersede` with already-masked values (incoming text, or a scheduled row's stored text). */
+  private replace(activeId: string, values: Partial<MemoryRow>, reason: string): { live: MemoryRow; superseded: MemoryRow } {
     return this.tx(() => {
-      const old = this.must(activeId, "active");
+      this.must(activeId, "active");
       const at = this.now();
       const supersededId = `mem_${randomBytes(8).toString("hex")}`;
       this.db
@@ -206,16 +219,7 @@ export class MemoryStore {
         .run(supersededId, activeId, at, activeId);
       const superseded = this.must(supersededId);
       this.writeAudit(supersededId, "superseded", reason, undefined, superseded);
-      const live = this.setValues(
-        activeId,
-        {
-          kind: incoming.kind, title: incoming.title, content: incoming.content, valid_from: incoming.valid_from ?? at.slice(0, 10),
-          confidence: incoming.confidence ?? DEFAULT_CONFIDENCE, source_conversation_id: incoming.source_conversation_id ?? null,
-          recorded_by: incoming.recorded_by ?? null, embedding,
-        },
-        at, "supersede", reason,
-      );
-      return { live, superseded };
+      return { live: this.setValues(activeId, values, at, "supersede", reason), superseded };
     });
   }
 
@@ -235,7 +239,8 @@ export class MemoryStore {
       return this.setValues(
         id,
         {
-          title: patch.title, content: patch.content, embedding: patch.embedding === undefined ? before.embedding : patch.embedding,
+          title: patch.title === undefined ? undefined : this.mask(patch.title), content: patch.content === undefined ? undefined : this.mask(patch.content),
+          embedding: patch.embedding === undefined ? before.embedding : patch.embedding,
           confidence: Math.max(0, Math.min(100, before.confidence + patch.confidenceDelta)), last_reviewed_at: at,
         },
         patch.material ? at : before.updated_at, "merge", reason,
@@ -284,13 +289,12 @@ export class MemoryStore {
   /** Scheduled rows dated `today` or earlier supersede their active row (or become active when they point at none); each promoted row is deleted. Returns the live rows. */
   promoteDue(today: string): MemoryRow[] {
     return this.tx(() => {
-      const due = this.select("state = 'scheduled' and valid_from <= ?", [today]).sort((a, b) => a.valid_from.localeCompare(b.valid_from) || a.id.localeCompare(b.id));
+      const due = this.select(["state = 'scheduled'", "valid_from <= ?"], [today]).sort((a, b) => a.valid_from.localeCompare(b.valid_from) || a.id.localeCompare(b.id));
       return due.map((row) => {
         if (!row.superseded_by) return this.setValues(row.id, { state: "active" }, this.now(), "promote", null);
-        const { live } = this.supersede(
+        const { live } = this.replace(
           row.superseded_by,
-          { kind: row.kind, title: row.title, content: row.content, project: row.project, valid_from: row.valid_from, confidence: row.confidence, recorded_by: row.recorded_by ?? undefined, source_conversation_id: row.source_conversation_id ?? undefined },
-          row.embedding,
+          { kind: row.kind, title: row.title, content: row.content, valid_from: row.valid_from, confidence: row.confidence, recorded_by: row.recorded_by, source_conversation_id: row.source_conversation_id, embedding: row.embedding },
           "scheduled",
         );
         this.deleteRow(row, "promote", null);
@@ -303,7 +307,7 @@ export class MemoryStore {
   expireSuperseded(today: string, days = 90): number {
     return this.tx(() => {
       const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
-      const rows = this.select("state = 'superseded' and substr(updated_at, 1, 10) < ?", [cutoff]);
+      const rows = this.select(["state = 'superseded'", "substr(updated_at, 1, 10) < ?"], [cutoff]);
       for (const row of rows) this.deleteRow(row, "expire", null);
       return rows.length;
     });

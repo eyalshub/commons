@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { openDb } from "../src/db.ts";
 import { COSINE_FLOOR, cosine, searchMemories, type EmbedOf } from "../src/memory/search.ts";
 import { MemoryStore, UNASSIGNED, type MemoryInput } from "../src/memory/store.ts";
@@ -76,6 +76,34 @@ test("keyword-only search when embedOf is null: no vector read, FTS order", asyn
   const fallback = await searchMemories(s, embedOf, { query: "deploy host", project: "p1" });
   expect(calls).toEqual(["deploy host"]);
   expect(fallback.map((h) => h.id)).toEqual([strong.id, weak.id]);
+});
+
+test("keyword-only search never scans the visible rows: hits are read by id", async () => {
+  const s = fresh();
+  const hit = s.insert(mem("Deploy", "deploy at noon"), VECTORS.deploy);
+  for (let i = 0; i < 20; i++) s.insert(mem(`Other ${i}`, "nothing here"), VECTORS.lunch);
+  const visible = vi.spyOn(s, "visible");
+  const get = vi.spyOn(s, "get");
+  expect((await searchMemories(s, null, { query: "deploy", project: "p1" })).map((h) => h.id)).toEqual([hit.id]);
+  expect((await searchMemories(s, embedOf, { query: "unknown deploy text", project: "p1" })).map((h) => h.id)).toEqual([hit.id]);
+  expect(visible).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(2);
+  // scores are positions among the returned hits: with more hits than the limit, N is the limit
+  for (let i = 0; i < 6; i++) s.insert(mem(`Deploy ${i}`, "deploy too"), null);
+  const scores = (await searchMemories(s, null, { query: "deploy", project: "p1", limit: 4 })).map((h) => h.score);
+  expect(scores).toEqual([1, 0.75, 0.5, 0.25]);
+});
+
+test("a stored vector with NaN is scored through the keyword term only", async () => {
+  const s = fresh();
+  const bad = s.insert(mem("Deploy", "deploy at noon"), new Float32Array([NaN, 0, 0]));
+  const good = s.insert(mem("Release", "release pipeline"), VECTORS.deploy);
+  s.insert(mem("Lunch", "eat at noon"), new Float32Array([NaN, 1, 0]));
+  const hits = await searchMemories(s, embedOf, { query: "deploy", project: "p1" });
+  expect(hits.map((h) => [h.id, h.cosine, h.score])).toEqual([
+    [good.id, 1, 0.7],
+    [bad.id, null, 0.3],
+  ]);
 });
 
 test("project scope: P sees P + global; other project's rows absent; _unassigned absent; null project sees global only", async () => {

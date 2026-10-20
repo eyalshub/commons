@@ -80,7 +80,7 @@ test("supersede: old row copied to a superseded row (content, kind, confidence, 
   const s = fresh();
   const old = s.insert({ kind: "contact", title: "Owner", content: "Dana owns the deploy", project: "p1", confidence: 80, valid_from: "2026-01-01" }, vec(1, 0));
   clock = "2026-10-21T10:00:00.000Z";
-  const { live, superseded } = s.supersede(old.id, { kind: "fact", title: "Owner", content: "Sam owns the deploy", project: "p1", recorded_by: "cv_x" }, vec(0, 1), "conflict");
+  const { live, superseded } = s.supersede(old.id, { kind: "fact", title: "Owner", content: "Sam owns the deploy", project: "p1", recorded_by: "cv_x", confidence: 90 }, vec(0, 1), "conflict");
   expect(live.id).toBe(old.id);
   expect(live).toMatchObject({ kind: "fact", content: "Sam owns the deploy", confidence: 55, valid_from: "2026-10-21", state: "active", recorded_by: "cv_x", created_at: old.created_at, updated_at: clock });
   expect(live.embedding).toEqual(vec(0, 1));
@@ -94,6 +94,27 @@ test("supersede: old row copied to a superseded row (content, kind, confidence, 
   expect(s.audit(superseded.id)[0]).toMatchObject({ action: "superseded", reason: "conflict", before: null, after: { content: "Dana owns the deploy" } });
   expect(() => s.supersede(superseded.id, fact("x"), null, "r")).toThrow(/not active/);
   clock = "2026-10-20T10:00:00.000Z";
+});
+
+test("mask only incoming text: move, restore, promote and a text-less merge leave stored text byte-identical", () => {
+  const s = fresh();
+  const once = "TOKEN=abcdef…uvwx"; // redactSecrets of the raw value; a second pass would give TOKEN=***
+  const row = s.insert({ kind: "fact", title: "Key TOKEN=abcdefghijklmnopqrstuvwx", content: "TOKEN=abcdefghijklmnopqrstuvwx", project: "p1" }, null);
+  expect(row.content).toBe(once);
+  const { superseded } = s.supersede(row.id, { kind: "fact", title: "Key", content: "KEY=zyxwvutsrqponmlkjihgfedcba", project: "p1" }, null, "conflict");
+  expect(s.get(row.id)?.content).toBe("KEY=zyxwvu…dcba");
+  s.move(row.id, "p2");
+  s.merge(row.id, { confidenceDelta: 5, material: false }, "same");
+  const back = s.restore(superseded.id);
+  expect(back.content).toBe(once);
+  expect(back.title).toBe(`Key ${once}`);
+  expect(s.get(superseded.id)?.content).toBe("KEY=zyxwvu…dcba");
+  const move = s.audit(row.id).find((a) => a.action === "move")!;
+  expect((move.before as { content: string }).content).toBe((move.after as { content: string }).content);
+  const active = s.insert(fact("rate", "p1", { content: "rate is 5" }), null);
+  s.schedule(active.id, { kind: "fact", title: "rate", content: "SECRET=abcdefghijklmnopqrstuvwx from today", project: "p1", valid_from: "2026-10-20" }, null, "scheduled");
+  s.promoteDue("2026-10-20");
+  expect(s.get(active.id)?.content).toBe("SECRET=abcdef…uvwx from today");
 });
 
 test("schedule: inserts a scheduled row with superseded_by → active id; the active row is untouched", () => {

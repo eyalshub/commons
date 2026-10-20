@@ -24,23 +24,24 @@ export function cosine(a: Float32Array, b: Float32Array): number {
 
 /**
  * Visible rows (active + scheduled of the project plus global) scored 0.7 × cosine + 0.3 × keyword hit;
- * without a query vector, FTS order with score 1 − position/N. A row with no vector, or one of another
- * dimension, is scored on the keyword term alone.
+ * without a query vector, the top `limit` FTS hits in bm25 order with score 1 − position/N, read by id so no
+ * vector is scanned. A row with no vector, one of another dimension, or one with NaN in it, is scored on the
+ * keyword term alone.
  */
 export async function searchMemories(store: MemoryStore, embedOf: EmbedOf, q: { query: string; project: string | null; limit?: number }): Promise<MemoryHit[]> {
   const limit = q.limit ?? 5;
-  const rows = store.visible(q.project);
-  if (rows.length === 0) return [];
-  const keyword = store.keyword(q.query, q.project, rows.length).map((h) => h.id);
   const vector = embedOf ? await embedOf(q.query) : null;
   if (!vector) {
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return keyword.slice(0, limit).map((id, i) => ({ ...byId.get(id)!, score: 1 - i / keyword.length, cosine: null }));
+    const hits = store.keyword(q.query, q.project, limit);
+    return hits.map((h, i) => ({ ...store.get(h.id)!, score: 1 - i / hits.length, cosine: null }));
   }
-  const hit = new Set(keyword);
+  const rows = store.visible(q.project);
+  if (rows.length === 0) return [];
+  const hit = new Set(store.keyword(q.query, q.project, rows.length).map((h) => h.id));
   const scored: MemoryHit[] = [];
   for (const row of rows) {
-    const c = row.embedding && row.embedding.length === vector.length ? cosine(row.embedding, vector) : null;
+    const raw = row.embedding && row.embedding.length === vector.length ? cosine(row.embedding, vector) : NaN;
+    const c = Number.isNaN(raw) ? null : raw;
     if (c !== null && c < COSINE_FLOOR) continue;
     const score = VECTOR_WEIGHT * (c ?? 0) + KEYWORD_WEIGHT * (hit.has(row.id) ? 1 : 0);
     if (score > 0) scored.push({ ...row, score, cosine: c });
