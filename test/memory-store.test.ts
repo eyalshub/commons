@@ -1,0 +1,211 @@
+import { expect, test } from "vitest";
+import { openDb } from "../src/db.ts";
+import { MemoryStore, normalizeText, overlap, UNASSIGNED, wordSet, type MemoryInput } from "../src/memory/store.ts";
+import { redactSecrets } from "../src/redact.ts";
+
+let clock = "2026-10-20T10:00:00.000Z";
+const fresh = () => new MemoryStore(openDb(":memory:"), (t) => redactSecrets(t), () => clock);
+const fact = (title: string, project: string | null = "p1", extra: Partial<MemoryInput> = {}): MemoryInput => ({
+  kind: "fact",
+  title,
+  content: `${title} content`,
+  project,
+  ...extra,
+});
+const vec = (...n: number[]) => new Float32Array(n);
+
+test("insert masks title and content and writes an audit row with after_json", () => {
+  const s = fresh();
+  const row = s.insert({ kind: "procedure", title: "Deploy TOKEN=abcdefghijklmnopqrstuvwx", content: "TOKEN=abcdefghijklmnopqrstuvwx", project: "p1" }, vec(1, 0));
+  expect(row.id).toMatch(/^mem_[0-9a-f]{16}$/);
+  expect(row.content).toBe("TOKEN=abcdef…uvwx");
+  expect(row.title).toBe("Deploy TOKEN=abcdef…uvwx");
+  expect(row).toMatchObject({ state: "active", confidence: 55, valid_from: "2026-10-20", superseded_by: null, recorded_by: null, created_at: clock, updated_at: clock });
+  expect(s.get(row.id)?.embedding).toEqual(vec(1, 0));
+  const audit = s.audit(row.id);
+  expect(audit).toHaveLength(1);
+  expect(audit[0]).toMatchObject({ action: "insert", reason: null, before: null, at: clock });
+  expect((audit[0].after as { content: string; embedding: number[] }).content).toBe("TOKEN=abcdef…uvwx");
+  expect((audit[0].after as { embedding: number[] }).embedding).toEqual([1, 0]);
+});
+
+test("candidates: active rows of the project plus global, not other projects, not _unassigned, not scheduled/superseded", () => {
+  const s = fresh();
+  const a = s.insert(fact("p1 fact"), null);
+  const g = s.insert(fact("global fact", null), null);
+  s.insert(fact("p2 fact", "p2"), null);
+  s.insert(fact("stray", UNASSIGNED), null);
+  s.insert(fact("later", "p1", { valid_from: "2027-01-01" }), null, "scheduled", a.id);
+  s.supersede(g.id, fact("global fact v2", null), null, "conflict");
+  const ids = s.candidates("p1").map((r) => r.title).sort();
+  expect(ids).toEqual(["global fact v2", "p1 fact"]);
+  expect(s.candidates(null).map((r) => r.title)).toEqual(["global fact v2"]);
+  expect(s.candidates(UNASSIGNED).map((r) => r.title)).toEqual(["global fact v2"]);
+});
+
+test("visible: active and scheduled of project plus global", () => {
+  const s = fresh();
+  const a = s.insert(fact("p1 fact"), null);
+  s.insert(fact("global fact", null), null);
+  s.insert(fact("p2 fact", "p2"), null);
+  s.insert(fact("stray", UNASSIGNED), null);
+  s.insert(fact("later", "p1", { valid_from: "2027-01-01" }), null, "scheduled", a.id);
+  s.supersede(a.id, fact("p1 fact v2"), null, "conflict");
+  expect(s.visible("p1").map((r) => `${r.title}:${r.state}`).sort()).toEqual(["global fact:active", "later:scheduled", "p1 fact v2:active"]);
+  expect(s.visible(null).map((r) => r.title)).toEqual(["global fact"]);
+  expect(s.list({ project: "p1" }).map((r) => r.state).sort()).toEqual(["active", "scheduled", "superseded"]);
+  expect(s.list({ unassigned: true }).map((r) => r.title)).toEqual(["stray"]);
+  expect(s.list({ project: null })).toHaveLength(1);
+  expect(s.list({})).toHaveLength(6);
+  expect(s.list({ state: "superseded" })).toHaveLength(1);
+});
+
+test("keyword: FTS5 match on title or content, limited and scoped by project", () => {
+  const s = fresh();
+  const a = s.insert({ kind: "fact", title: "Staging host", content: "staging runs on host-7", project: "p1" }, null);
+  const b = s.insert({ kind: "fact", title: "Lunch", content: "the team eats at noon, staging aside", project: null }, null);
+  s.insert({ kind: "fact", title: "Other staging", content: "p2 staging", project: "p2" }, null);
+  s.insert({ kind: "fact", title: "Stray staging", content: "x", project: UNASSIGNED }, null);
+  const hits = s.keyword("staging host", "p1", 10);
+  expect(hits.map((h) => h.id)).toEqual([a.id, b.id]);
+  expect(hits[0].rank).toBeLessThan(hits[1].rank);
+  expect(s.keyword("staging", "p1", 1)).toHaveLength(1);
+  expect(s.keyword("staging", null, 10).map((h) => h.id)).toEqual([b.id]);
+  expect(s.keyword('"quoted" AND (odd) -syntax noon', "p1", 10).map((h) => h.id)).toEqual([b.id]);
+  expect(s.keyword("", "p1", 10)).toEqual([]);
+  expect(s.keyword("nothing-here", "p1", 10)).toEqual([]);
+});
+
+test("supersede: old row copied to a superseded row (content, kind, confidence, valid_from, embedding) linked by superseded_by; live id keeps its id and takes the new value, confidence 55, new embedding; two audit rows", () => {
+  const s = fresh();
+  const old = s.insert({ kind: "contact", title: "Owner", content: "Dana owns the deploy", project: "p1", confidence: 80, valid_from: "2026-01-01" }, vec(1, 0));
+  clock = "2026-10-21T10:00:00.000Z";
+  const { live, superseded } = s.supersede(old.id, { kind: "fact", title: "Owner", content: "Sam owns the deploy", project: "p1", recorded_by: "cv_x" }, vec(0, 1), "conflict");
+  expect(live.id).toBe(old.id);
+  expect(live).toMatchObject({ kind: "fact", content: "Sam owns the deploy", confidence: 55, valid_from: "2026-10-21", state: "active", recorded_by: "cv_x", created_at: old.created_at, updated_at: clock });
+  expect(live.embedding).toEqual(vec(0, 1));
+  expect(superseded.id).not.toBe(old.id);
+  expect(superseded).toMatchObject({ kind: "contact", content: "Dana owns the deploy", confidence: 80, valid_from: "2026-01-01", state: "superseded", superseded_by: old.id, project: "p1" });
+  expect(superseded.embedding).toEqual(vec(1, 0));
+  expect(s.get(superseded.id)).toEqual(superseded);
+  expect(s.audit(old.id).map((a) => a.action)).toEqual(["insert", "supersede"]);
+  expect(s.audit(old.id)[1]).toMatchObject({ reason: "conflict", before: { content: "Dana owns the deploy" }, after: { content: "Sam owns the deploy" } });
+  expect(s.audit(superseded.id)).toHaveLength(1);
+  expect(s.audit(superseded.id)[0]).toMatchObject({ action: "superseded", reason: "conflict", before: null, after: { content: "Dana owns the deploy" } });
+  expect(() => s.supersede(superseded.id, fact("x"), null, "r")).toThrow(/not active/);
+  clock = "2026-10-20T10:00:00.000Z";
+});
+
+test("schedule: inserts a scheduled row with superseded_by → active id; the active row is untouched", () => {
+  const s = fresh();
+  const active = s.insert(fact("rate"), null);
+  const sched = s.schedule(active.id, fact("rate", "p1", { content: "rate is 7 from January", valid_from: "2027-01-01" }), vec(1), "scheduled");
+  expect(sched).toMatchObject({ state: "scheduled", superseded_by: active.id, valid_from: "2027-01-01", content: "rate is 7 from January" });
+  expect(s.get(active.id)).toEqual(active);
+  expect(s.audit(sched.id)[0]).toMatchObject({ action: "schedule", reason: "scheduled" });
+});
+
+test("merge: material change moves updated_at; non-material does not; confidence capped at 100; title follows content when both given", () => {
+  const s = fresh();
+  const row = s.insert(fact("rate", "p1", { confidence: 98 }), vec(1, 0));
+  clock = "2026-10-22T10:00:00.000Z";
+  const same = s.merge(row.id, { confidenceDelta: 5, material: false }, "same");
+  expect(same).toMatchObject({ confidence: 100, updated_at: row.updated_at, last_reviewed_at: clock, content: row.content });
+  const changed = s.merge(row.id, { title: "Rate TOKEN=abcdefghijklmnopqrstuvwx", content: "rate content, now with detail", embedding: vec(0, 1), confidenceDelta: -10, material: true }, "same");
+  expect(changed).toMatchObject({ title: "Rate TOKEN=abcdef…uvwx", content: "rate content, now with detail", confidence: 90, updated_at: clock });
+  expect(changed.embedding).toEqual(vec(0, 1));
+  expect(s.merge(row.id, { embedding: null, confidenceDelta: -200, material: false }, "same")).toMatchObject({ embedding: null, confidence: 0 });
+  expect(s.audit(row.id).map((a) => a.action)).toEqual(["insert", "merge", "merge", "merge"]);
+  expect(s.audit(row.id)[2].before).toMatchObject({ confidence: 100 });
+  clock = "2026-10-20T10:00:00.000Z";
+});
+
+test("restore: a superseded row's values go back onto the live row and the live values become the superseded row", () => {
+  const s = fresh();
+  const live = s.insert({ kind: "fact", title: "Owner", content: "Dana", project: "p1", confidence: 80 }, vec(1, 0));
+  const { superseded } = s.supersede(live.id, { kind: "fact", title: "Owner", content: "Sam", project: "p1" }, vec(0, 1), "conflict");
+  const merged = s.merge(live.id, { content: "Sam, since Monday", confidenceDelta: 5, material: true }, "same");
+  expect(merged.confidence).toBe(60);
+  clock = "2026-10-23T10:00:00.000Z";
+  const restored = s.restore(superseded.id);
+  expect(restored).toMatchObject({ id: live.id, content: "Dana", confidence: 80, state: "active", updated_at: clock });
+  expect(restored.embedding).toEqual(vec(1, 0));
+  expect(s.get(superseded.id)).toMatchObject({ content: "Sam, since Monday", confidence: 60, state: "superseded", superseded_by: live.id });
+  expect(s.get(superseded.id)?.embedding).toEqual(vec(0, 1));
+  expect(s.audit(live.id).at(-1)).toMatchObject({ action: "restore", before: { content: "Sam, since Monday" }, after: { content: "Dana" } });
+  expect(() => s.restore(live.id)).toThrow(/not superseded/);
+  clock = "2026-10-20T10:00:00.000Z";
+});
+
+test("remove deletes the chain and audits each with before_json", () => {
+  const s = fresh();
+  const live = s.insert(fact("Owner"), null);
+  const { superseded } = s.supersede(live.id, fact("Owner", "p1", { content: "v2" }), null, "conflict");
+  const sched = s.schedule(live.id, fact("Owner", "p1", { content: "v3", valid_from: "2027-01-01" }), null, "scheduled");
+  const other = s.insert(fact("Unrelated"), null);
+  const ids = s.remove(live.id, "user");
+  expect(ids.sort()).toEqual([live.id, superseded.id, sched.id].sort());
+  expect(s.list({})).toHaveLength(1);
+  expect(s.get(other.id)).toBeDefined();
+  for (const id of ids) {
+    const a = s.audit(id).at(-1)!;
+    expect(a).toMatchObject({ action: "remove", reason: "user", after: null });
+    expect((a.before as { id: string }).id).toBe(id);
+  }
+  expect(s.remove(sched.id, "again")).toEqual([]);
+});
+
+test("move to another project and to global", () => {
+  const s = fresh();
+  const row = s.insert(fact("stray", UNASSIGNED), null);
+  s.supersede(row.id, fact("stray", UNASSIGNED, { content: "v2" }), null, "conflict");
+  expect(s.move(row.id, "p1")).toMatchObject({ project: "p1" });
+  expect(s.list({ project: "p1" })).toHaveLength(2);
+  expect(s.move(row.id, null)).toMatchObject({ project: null });
+  expect(s.list({ project: null })).toHaveLength(2);
+  expect(s.audit(row.id).at(-1)).toMatchObject({ action: "move", before: { project: "p1" }, after: { project: null } });
+});
+
+test("promoteDue: a scheduled row dated today or earlier supersedes its active row; later dates untouched", () => {
+  const s = fresh();
+  const active = s.insert(fact("rate", "p1", { content: "rate is 5" }), vec(1, 0));
+  const due = s.schedule(active.id, fact("rate", "p1", { content: "rate is 7", valid_from: "2026-10-20" }), vec(0, 1), "scheduled");
+  const later = s.schedule(active.id, fact("rate", "p1", { content: "rate is 9", valid_from: "2026-11-01" }), null, "scheduled");
+  const orphan = s.insert(fact("new rule", "p1", { valid_from: "2026-10-01" }), null, "scheduled", null);
+  const promoted = s.promoteDue("2026-10-20");
+  expect(promoted.map((r) => r.id).sort()).toEqual([active.id, orphan.id].sort());
+  expect(s.get(active.id)).toMatchObject({ content: "rate is 7", state: "active", valid_from: "2026-10-20" });
+  expect(s.get(active.id)?.embedding).toEqual(vec(0, 1));
+  expect(s.get(due.id)).toBeUndefined();
+  expect(s.get(later.id)).toMatchObject({ state: "scheduled" });
+  expect(s.get(orphan.id)).toMatchObject({ state: "active" });
+  expect(s.list({ state: "superseded" }).map((r) => r.content)).toEqual(["rate is 5"]);
+  expect(s.audit(due.id).at(-1)).toMatchObject({ action: "promote", after: null });
+  expect(s.promoteDue("2026-10-20")).toEqual([]);
+});
+
+test("expireSuperseded: superseded rows older than 90 days deleted with audit; active never", () => {
+  const s = fresh();
+  clock = "2026-01-01T10:00:00.000Z";
+  const a = s.insert(fact("a"), null);
+  const b = s.insert(fact("b"), null);
+  const oldSup = s.supersede(a.id, fact("a", "p1", { content: "a2" }), null, "conflict").superseded;
+  clock = "2026-09-01T10:00:00.000Z";
+  const newSup = s.supersede(b.id, fact("b", "p1", { content: "b2" }), null, "conflict").superseded;
+  expect(s.expireSuperseded("2026-10-20")).toBe(1);
+  expect(s.get(oldSup.id)).toBeUndefined();
+  expect(s.get(newSup.id)).toBeDefined();
+  expect(s.get(a.id)).toBeDefined();
+  expect(s.audit(oldSup.id).at(-1)).toMatchObject({ action: "expire", after: null, before: { content: "a content" } });
+  expect(s.expireSuperseded("2026-10-20", 30)).toBe(1);
+  expect(s.list({})).toHaveLength(2);
+  clock = "2026-10-20T10:00:00.000Z";
+});
+
+test("normalizeText / wordSet / overlap on punctuation, case and short words", () => {
+  expect(normalizeText("  Hello,  WORLD! It's a—test. ")).toBe("hello world it s a test");
+  expect(wordSet("The cat, the Cat & a dog")).toEqual(new Set(["the", "cat", "dog"]));
+  expect(overlap(new Set(["a", "b", "c"]), new Set(["b", "c", "d"]))).toBeCloseTo(0.5);
+  expect(overlap(new Set(), new Set())).toBe(0);
+  expect(overlap(new Set(["x"]), new Set())).toBe(0);
+});
