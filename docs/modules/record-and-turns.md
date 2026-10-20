@@ -1,0 +1,76 @@
+# Module notes: record and turns
+
+Files: `src/db.ts`, `src/record.ts`, `src/turns.ts`. Tests: `test/record.test.ts`, `test/turns.test.ts`. Plan: Tasks 6–7 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §9 steps 6–8 and §12.
+
+## 1. What it does
+
+`db.ts` opens the SQLite file (or `:memory:`) and creates the four M1 tables (`conversations`, `requests`, `turns`, `tool_calls`) with the plan's exact column names.
+`record.ts` writes one request row per call in one transaction: upserts the conversation, assigns `seq`, masks the bodies, and appends the §12 JSONL line to `<trajectoriesDir>/<conversation_id>.jsonl`.
+`turns.ts` turns a request body into a `Delta` (what is new since the previous request), and `TurnTracker` opens, continues, closes or abandons the conversation's turn from that delta and the response, joining each `tool_use` id to the `tool_result` that answers it.
+
+## 2. What it exports and who uses it
+
+From `src/db.ts`:
+- `openDb(path: string): DatabaseSync`: creates the schema with `create table if not exists`, so opening an existing file is a no-op. Used by `serve` and the CLI (Tasks 9–10).
+
+From `src/record.ts`:
+- Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them.
+- `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets })` with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`. It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
+
+From `src/turns.ts`:
+- `type Delta`, `type ResponseSummary` as in the plan.
+- `deltaOf(body, format): Delta`: `side_call` when `tools` is missing or empty; otherwise looks at the newest message after skipping trailing `role: system` messages. Anthropic: a user message with person text → `user_text`; with only `tool_result` blocks → `tool_results` (`approxTokens = ceil(chars / 4)`); anything else → `continue`. OpenAI: the trailing run of `role: tool` messages → `tool_results` keyed by `tool_call_id`; `role: user` → `user_text`.
+- `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder>…</system-reminder>` removed, trimmed; `""` when nothing is left.
+- `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
+
+## 3. Decisions that were not in the plan, and why
+
+- **`RecordStore.db` is a public readonly field.** The plan says `TurnTracker` "writes via the store's db in one transaction" but gave the store no way to hand the connection out; a field is the smallest one.
+- **The write failure is an `Error` carrying the `TypedError` fields** (`code: record.write_failed`, `owner: commons`, `retry: unknown`, `message`), via `Object.assign`, so callers get a stack trace and `catch (e) { e.code }` both work without a new exported class.
+- **JSONL `request.new` is the masked delta wrapped in an array** (`[{ kind, text }]` or `[{ kind, results }]`), since §12 draws it as a list and the store does not know the `Delta` type (Task 7 depends on Task 6, not the reverse). `systemTokens` is omitted.
+- **JSONL `response.status`** is `error.status` when the error has one, else `200` when a response body exists, else `null`. `response.content` is the masked body's `content` array (Anthropic), else the first OpenAI choice's `message` in a one-element array, else `[]`.
+- **`client.version` and `client.sessionId` are `null`, not absent**, in the JSONL line when unknown, so every line has the same keys.
+- **Turn-close rule:** a response whose `stopReason` is `tool_use` or `tool_calls` (OpenAI's name) keeps the turn open; `null` also keeps it open (no stop reason means the response never finished, so the client will retry); every other string closes it as `completed` with `ended_seq = seq`.
+- **A `null` response changes no turn state** (see §5), so a failed first request opens no turn, as Review Focus 2 requires.
+- **`turn_count` counts opened turns**, incremented when a turn opens (so it equals the new turn's `idx`), abandoned ones included. An abandoned turn keeps `ended_seq = null`.
+- **`project` is written once**, at the conversation's first request; the upsert updates only `last_at` and `request_count`.
+- **Constructor parameter properties are not used** (`constructor(readonly db)`): Node's strip-only TypeScript mode rejects them, so `node src/cli.ts` could not import the module. Vitest's esbuild transform hides this; the import check in §4 catches it.
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Test Files  7 passed (7)` and `Tests  94 passed (94)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity, 7 record, 12 turns). Also run `npm run typecheck` (prints nothing), `npm run check` (prints nothing), and the no-build import check, which must print nothing and exit 0:
+
+```bash
+node -e "import('./src/db.ts').then(()=>import('./src/record.ts')).then(()=>import('./src/turns.ts'))"
+```
+
+The record tests use `:memory:` and a fresh temp directory per test; the JSONL file is read back from it.
+
+## 5. Known limits
+
+- **Concurrent writes of the same conversation.** Inside one `commons serve` process `write` is synchronous (`DatabaseSync`), so two requests finishing at once are serialised and get distinct `seq` values. Across two processes on the same file (the server and `commons cost`, or two servers) there is no WAL mode and no `busy_timeout`, so the second writer gets `SQLITE_BUSY` at once, the transaction rolls back, and `write` throws `record.write_failed`; the caller must log it, the request row and JSONL line are both lost. The JSONL append happens inside the transaction but is not transactional: a `commit` that fails after the append (disk full, lock lost) leaves a line with no row.
+- **`seq` and `last_at` follow completion order, not arrival order.** A slow stream that started first but finished second gets the higher `seq`, and `last_at` is the last written `at`, which can go backwards.
+- **A `null` response** (upstream 4xx/5xx, client abort, stream died before any frame) opens, closes or abandons nothing: the request is tagged with the open turn's id if there is one, else `turn_id` is `null`, and no `tool_calls` rows are written or joined. A failed first request therefore has no turn; the client's retry opens it.
+- **A user message with both person text and `tool_result` blocks** becomes `user_text` (the text opens a new turn); its tool results are not joined, so the previous turn's `tool_calls` rows keep `result_request_id = null`.
+- **Tool join** matches every unjoined `tool_calls` row in the conversation with that `tool_use_id`, assuming ids are unique per conversation (Anthropic `toolu_…`, OpenAI `call_…` are). A result whose id was never recorded (the call was in a `null` response) is dropped silently. `result_text` is the first 300 characters of the text blocks only; image or JSON results store `""`.
+- **`store_bodies` governs the SQLite columns only.** The JSONL line always carries `request.new` (the person's text or tool results) and `response.content`, even with `store_bodies: none`.
+- **Masking happens on the serialised JSON and the delta is parsed back.** If a rule ever changed a string's escaping so the result is not valid JSON, `JSON.parse` throws and the whole write fails with `record.write_failed`. Not seen in tests, not proven impossible.
+- **Schema:** no `pragma foreign_keys`, so references are not enforced; no indexes beyond the primary keys and `unique(conversation_id, seq)`; `turns where status = 'open'` is a scan of the conversation's turns (small). The `requests` columns `switched_from` and `compare_group` are never written in M1.
+- **Trailing `role: system` skipping applies to both formats**, including OpenAI, where a system message last would be unusual anyway.
+- **`origin = 'commons'` rows:** the store writes them like any other and they consume a `seq`; the caller must not call `TurnTracker.apply` for them (spec §9 step 8 says turn inference ignores them; the tracker does not check `origin`).
+- **The JSONL `response.content` heuristic** expects a complete (non-streamed) body shape; the stream capture (Task 8) must assemble the final body before passing it as `responseBody`.
+
+## 6. What the next stage needs to know
+
+- Call order per request: `identify` → forward → build `RequestRecord` → `store.write(rec)` → `tracker.apply(conversationId, requestId, seq, deltaOf(body, format), summary)`. Both are synchronous; `apply` writes `turn_id` on the request row itself.
+- Pass `response: null` whenever there is no completed response (typed error set, or the stream died); pass a `ResponseSummary` with `stopReason: null` only when the provider finished without reporting one. `ResponseSummary.toolCalls` is read from the assembled response: Anthropic `tool_use` blocks (`id`, `name`, `input`), OpenAI `tool_calls` (`id`, `function.name`, parsed `function.arguments`).
+- `RequestRecord.usage` fields must be `null` when the provider did not report them; the store binds them as SQL `NULL` and never substitutes `0`. Same for `costUsd` and `firstByteMs`.
+- `RequestRecord.responseBody` for an OpenAI stream must be the assembled non-stream shape (`choices[0].message`) for the JSONL `content` to be filled; otherwise it is `[]`, which is harmless.
+- `ownSecrets` is every non-empty `providers.*.key`; `maskSecrets` and `storeBodies` come from `trajectory.mask_secrets` and `trajectory.store_bodies`.
+- For `origin: 'commons'` rows (M2), set `purpose` and skip `TurnTracker.apply`.
+- `commons cost` can read either `store.requests(id)` (usage, cost, `turn_id`) or the JSONL file; both carry the same usage numbers.
+- Do not use constructor parameter properties or any other TypeScript syntax that strip-only Node rejects (enums, namespaces); run the import check in §4 before committing.
