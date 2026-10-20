@@ -1,0 +1,49 @@
+/** Spec §13: first 6 and last 4 characters when the value is 18 or longer, else "***". */
+export function maskToken(value: string): string {
+  return value.length >= 18 ? `${value.slice(0, 6)}…${value.slice(-4)}` : "***";
+}
+
+const SECRET_NAME = "KEY|TOKEN|SECRET|PASSWORD|PASSWD";
+
+/** Replaces capture `group` of every match with mask(group), at the group's own offset (`d` flag indices). */
+function maskGroup(
+  text: string,
+  re: RegExp,
+  group: number,
+  skip: (m: RegExpExecArray) => boolean = () => false,
+  mask: (value: string) => string = maskToken,
+): string {
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (skip(m)) continue;
+    const [start, end] = m.indices![group];
+    out += text.slice(last, start) + mask(m[group]);
+    last = end;
+  }
+  return out + text.slice(last);
+}
+
+/** An env-style value that is a reference or a placeholder, or a name declared public, is not a secret. */
+const notSecret = (m: RegExpExecArray) => m[1].startsWith("PUBLIC") || /^[$<]/.test(m[m.length - 1]);
+
+const RULES: [RegExp, number, ((m: RegExpExecArray) => boolean)?, ((value: string) => string)?][] = [
+  [/:\/\/[^\s/:@]+:([^\s@/]+)@/gd, 1],
+  // KEY="v", KEY='v', KEY=\"v\" (escaped inside a JSON string); group 2 is the delimiter.
+  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:(?!\\2).)*?)\\2`, "gd"), 3, notSecret],
+  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=([^\\s"'\\\\]+)`, "gd"), 2, notSecret],
+  [/"([^"]*(?:key|token|secret|password|authorization|cookie)[^"]*)"\s*:\s*"((?:[^"\\]|\\.)*)"/gdi, 2],
+  [/--[\w-]*(?:token|password|secret|key)[= ]["']?([^\s"']+)/gd, 1],
+  [/\bAuthorization:\s*(?:Bearer|Basic)\s+([^\s"',]+)/gdi, 1],
+  [/\b(?:Set-Cookie|Cookie):\s*([^\r\n"]*)/gdi, 1, undefined, (v) => maskGroup(v, /([^=;\s]+)=([^;\s]+)/gd, 2)],
+  [/-----BEGIN ([A-Z ]+)-----\s*([\s\S]*?)\s*-----END \1-----/gd, 2],
+  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/gd, 0],
+  [/\b(?:sk-|sk_live_|ghp_|github_pat_|xox[a-z]-|AIza|AKIA|npm_|glpat-|hf_)[\w-]{10,}/gd, 0],
+];
+
+/** Masks secrets in `text` (spec §13). `ownSecrets` (Commons's configured keys) are replaced literally and fully with "***". */
+export function redactSecrets(text: string, ownSecrets: readonly string[] = []): string {
+  for (const s of ownSecrets) if (s) text = text.replaceAll(s, () => "***");
+  for (const [re, group, skip, mask] of RULES) text = maskGroup(text, re, group, skip, mask);
+  return text;
+}
