@@ -23,10 +23,10 @@ From `src/identity.ts`:
 ## 3. Decisions that were not in the plan, and why
 
 - **Group offsets come from `matchAll` with the `d` flag, not from a `replace` callback.** The plan said `text.replace(re, fn)` using `indices`, but a replace callback never receives indices (only the match, the captures and the match offset). `maskGroup` iterates `matchAll`, takes `m.indices[group]`, and rebuilds the string from slices. Same effect: one pass over the whole text, no replacement string, the group replaced at its own offset (the `TOKEN=TOKENabc…` row proves it).
-- **The env rule is two regexes** (quoted and unquoted values) instead of one with an alternation, so each has exactly one value group. Quoted covers `"`, `'` and `\"`; the unquoted value stops at whitespace, quotes and backslash.
+- **The env rule is two regexes** (quoted and unquoted values) instead of one with an alternation, so each has exactly one value group. Quoted covers `"`, `'` and `\"`, consumes `\.` escapes and newlines inside the value; the unquoted value stops at whitespace, quotes, backslash, `;` and `,`.
 - **The quoted-env test value is longer than the plan's.** The plan's `"two words here ok"` is 17 characters, which spec §13 masks as `***`, yet the plan expected `two wo…k ok`. The test uses `"two words here, look ok"` (23 characters) and keeps the plan's expected output.
 - **CLI flag names may contain `-`** (`--api-key x`); the plan's `\w*` would have missed the most common form. Lower-case flag names only.
-- **The JSON rule masks the whole value**, so `{"authorization":"Bearer X"}` becomes `Bearer…uvwx`; the plan only required `…uvwx`.
+- **The JSON rule masks the whole value**, so `{"authorization":"Bearer X"}` becomes `Bearer…uvwx`; the plan only required `…uvwx`. Since review round 1 it captures the quote delimiter (`"` or `\"`) like the env rule, so JSON serialised inside a JSON string is covered too.
 - **Cookie values are masked pair by pair** (`session=abcdef…uvwx; x=***`), including `Set-Cookie` attributes like `Path=/`, which become `Path=***`. Over-masking a cookie attribute is harmless; a rule that knew the attribute names would be longer.
 - **Vendor prefixes need 10 or more characters after the prefix**, so already-masked values (`sk-ant…uvwx`) and ordinary words are never re-masked. `xox` is matched as `xox[a-z]-`.
 - **A header whose value contains `,` counts as sent twice.** The plan's test only passed an array, but `node:http` joins duplicate headers with `, ` into one string, so the server would never see an array for these names. Session ids and project names do not contain commas.
@@ -40,14 +40,18 @@ From `src/identity.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  5 passed (5)` and `Tests  67 passed (67)` (2 scaffold, 16 config, 7 catalog, 35 redact, 7 identity). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
+Passing output ends with `Test Files  5 passed (5)` and `Tests  74 passed (74)` (2 scaffold, 16 config, 7 catalog, 42 redact, 7 identity). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
 
 ## 5. Known limits
+
+Handled since review round 1 (each has a table row): JSON fields inside a JSON string, with `\"` delimiters (an Anthropic `tool_result` content holding a file, an OpenAI `tool_calls[].function.arguments`); a double-quoted env value containing an escaped quote (`KEY="ab\"…"`); a quoted env value spanning a newline; an unquoted env value ending at `;` or `,`; `Set-Cookie` through the one `\bCookie:` rule.
 
 Secret shapes not covered:
 - Lower-case or mixed-case env names (`api_key=…`, `ApiKey=…`) and names where the keyword is not last (`KEY_ID=`, `TOKEN_FILE=`), by design of spec §13 (names must be upper case, ending in the keyword).
 - Values only in YAML or TOML form (`password: hunter2hunter2hunter2`) and `key: value` with a colon in general; only `=`, JSON `"k":"v"`, headers and CLI flags are covered.
 - JSON values that are not a string (`"token": 12345678901234567890`) or that span a nested object (`"credentials": {...}`).
+- JSON escaped more than once (`\\\"password\\\"`, a JSON string inside a JSON string inside a JSON string) and, in the once-escaped form, a value that itself contains an escaped quote: the value is cut at the inner `\"` and the rest stays visible.
+- A quoted env value is masked up to the next matching quote, across newlines; a `KEY="` with no closing quote on its line can swallow text up to a later quote in the body (over-masking, not a leak).
 - Vendor tokens without a listed prefix (Stripe `rk_`, Twilio, SendGrid `SG.`, Google OAuth `ya29.`), AWS secret access keys (no prefix), database connection strings without `user:pass@`, and hex or base64 blobs with no context.
 - A JWT or vendor key glued to a word character on the left (`idsk-…`) fails the `\b` check. A PEM body whose header and footer names differ is not matched.
 - A value split across two JSON strings, or across a tool call and its result, is masked in neither half.

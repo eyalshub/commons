@@ -29,13 +29,14 @@ const notSecret = (m: RegExpExecArray) => m[1].startsWith("PUBLIC") || /^[$<]/.t
 
 const RULES: [RegExp, number, ((m: RegExpExecArray) => boolean)?, ((value: string) => string)?][] = [
   [/:\/\/[^\s/:@]+:([^\s@/]+)@/gd, 1],
-  // KEY="v", KEY='v', KEY=\"v\" (escaped inside a JSON string); group 2 is the delimiter.
-  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:(?!\\2).)*?)\\2`, "gd"), 3, notSecret],
-  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=([^\\s"'\\\\]+)`, "gd"), 2, notSecret],
-  [/"([^"]*(?:key|token|secret|password|authorization|cookie)[^"]*)"\s*:\s*"((?:[^"\\]|\\.)*)"/gdi, 2],
+  // KEY="v", KEY='v', KEY=\"v\" (escaped inside a JSON string); group 2 is the delimiter, escapes and newlines are part of the value.
+  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:\\\\.|(?!\\2)[\\s\\S])*?)\\2`, "gd"), 3, notSecret],
+  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=([^\\s"'\\\\;,]+)`, "gd"), 2, notSecret],
+  // "k":"v" bare, or \"k\":\"v\" when the JSON is itself inside a JSON string; group 1 is the delimiter.
+  [/(\\?")([^"\\]*(?:key|token|secret|password|authorization|cookie)[^"\\]*)\1\s*:\s*\1((?:(?!\1)(?:[^"\\]|\\.))*)\1/gdi, 3],
   [/--[\w-]*(?:token|password|secret|key)[= ]["']?([^\s"']+)/gd, 1],
   [/\bAuthorization:\s*(?:Bearer|Basic)\s+([^\s"',]+)/gdi, 1],
-  [/\b(?:Set-Cookie|Cookie):\s*([^\r\n"]*)/gdi, 1, undefined, (v) => maskGroup(v, /([^=;\s]+)=([^;\s]+)/gd, 2)],
+  [/\bCookie:\s*([^\r\n"]*)/gdi, 1, undefined, (v) => maskGroup(v, /([^=;\s]+)=([^;\s]+)/gd, 2)],
   [/-----BEGIN ([A-Z ]+)-----\s*([\s\S]*?)\s*-----END \1-----/gd, 2],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/gd, 0],
   [/\b(?:sk-|sk_live_|ghp_|github_pat_|xox[a-z]-|AIza|AKIA|npm_|glpat-|hf_)[\w-]{10,}/gd, 0],
