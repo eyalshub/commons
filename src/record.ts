@@ -76,7 +76,7 @@ type Opts = { trajectoriesDir: string; storeBodies: "full" | "delta" | "none"; m
 
 const UPSERT_CONVERSATION = `insert into conversations(id, session_id, conversation_key, client, client_version, project, first_at, last_at, request_count)
   values (?, ?, ?, ?, ?, ?, ?, ?, 1)
-  on conflict(id) do update set last_at = excluded.last_at, request_count = request_count + 1
+  on conflict(id) do update set last_at = excluded.last_at, request_count = request_count + 1, project = coalesce(project, excluded.project)
   returning request_count`;
 const INSERT_REQUEST = `insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream,
   request_json, response_json, delta_json, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, error_json)

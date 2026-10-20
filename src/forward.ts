@@ -22,6 +22,7 @@ export type Captured = {
   firstByteMs: number | null;
   responseBody: unknown | null;
   error: TypedError | null;
+  parseFault: TypedError | null; // a frame Commons could not assemble; the caller logs it, the row is not an error
 };
 
 type Sink = { writeHead(status: number, headers: Record<string, string>): void; write(chunk: Uint8Array): void; end(): void };
@@ -142,7 +143,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
   const stream = req.body.stream === true;
   const cap: Captured = {
     status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
-    servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null,
+    servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null, parseFault: null,
   };
   const t0 = Date.now();
   const aborted = (): TypedError | null => (req.signal.aborted ? { code: "client.aborted", owner: "client", retry: "never" } : null);
@@ -161,7 +162,11 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     if (isSse) {
       const a = assembler(kind);
       try {
-        for await (const ev of sseEvents(tapped)) a.feed(ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data));
+        for await (const ev of sseEvents(tapped)) {
+          // a frame the assembler cannot take is a Commons fault, never a reason to stop draining the client's bytes
+          try { a.feed(ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data)); }
+          catch { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; }
+        }
       } catch (e) {
         if (!aborted()) cap.error = { code: "upstream.stream_closed", owner: "provider", retry: "unknown" };
       }

@@ -68,7 +68,7 @@ test("write assigns seq per conversation and upserts the conversation row", () =
     conversation_key: identity.conversationKey,
     client: "claude_code",
     client_version: "2.0.1",
-    project: "shop", // resolved once, at the first request
+    project: "shop", // the first non-null value wins
     first_at: "2026-10-20T10:00:00.000Z",
     last_at: "2026-10-20T10:01:00.000Z",
     request_count: 2,
@@ -186,4 +186,15 @@ test("a write failure throws a TypedError with code record.write_failed", () => 
   }
   expect(caught).toMatchObject({ code: "record.write_failed", owner: "commons", retry: "unknown" });
   expect(existsSync(join(dir, `${identity.conversationId}.jsonl`))).toBe(false);
+});
+
+test("project: the first non-null value wins, a later one never changes it", () => {
+  const { store } = setup();
+  const id = (project: string | undefined) => ({ ...identity, project });
+  store.write(record({ identity: id(undefined) })); // a title side call with no working directory in its system prompt
+  expect(store.conversation(identity.conversationId)!.project).toBeNull();
+  store.write(record({ identity: id("shop") }));
+  expect(store.conversation(identity.conversationId)!.project).toBe("shop");
+  store.write(record({ identity: id("other") }));
+  expect(store.conversation(identity.conversationId)!.project).toBe("shop");
 });

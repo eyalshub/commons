@@ -15,7 +15,7 @@ From `src/sse.ts`:
 
 From `src/forward.ts`:
 - `type UpstreamRequest = { resolved, format, body, headers, signal, endpoint? }` (see §3 for `endpoint`).
-- `type Captured = { status, stream, summary, usage, costUsd, servedProvider, firstByteMs, responseBody, error }` exactly as the plan lists. `stream` means "received as `text/event-stream`": it is `false` when a `stream: true` request was answered with a JSON body or an error status.
+- `type Captured = { status, stream, summary, usage, costUsd, servedProvider, firstByteMs, responseBody, error, parseFault }`: the plan's fields plus `parseFault` (branch review), a `TypedError` `{ code: "commons.parse_failed", owner: "commons", retry: "never" }` set once when a frame could not be parsed or assembled; the caller logs it, the row keeps whatever was assembled and is not an error. `stream` means "received as `text/event-stream`": it is `false` when a `stream: true` request was answered with a JSON body or an error status.
 - `prepareBody(req): Record<string, unknown>`: a shallow copy of `req.body` with `model = resolved.model`; plus `stream_options.include_usage: true` when the provider kind is `openai` and `body.stream === true`; plus `usage.include: true` when the provider url contains `openrouter.ai`. The input object is not modified.
 - `forward(req, sink): Promise<Captured>`: always calls `sink.writeHead` once and `sink.end` once, except when the client aborted before the upstream answered (then only `end`). Never throws. Used by the request path (Task 9), which passes the `node:http` response as the sink and then builds the `RequestRecord` from the `Captured`.
 
@@ -50,7 +50,7 @@ Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. `stopReason` is
 npm test
 ```
 
-Passing output ends with `Test Files  8 passed (8)` and `Tests  111 passed (111)` (16 in `forward.test.ts`: 3 prepareBody, 1 headers, 3 streams incl. CRLF, 1 OpenRouter, 1 non-stream, 1 count_tokens, 1 json answer to a stream request, 1 stream death, 1 4xx/5xx with `retry-after`, 1 first byte, 1 client abort, 1 unreachable). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
+Passing output ends with `Test Files  8 passed (8)` and `Tests  111 passed (111)` (16 in `forward.test.ts`: 3 prepareBody, 1 headers, 3 streams incl. CRLF, 1 OpenRouter, 1 non-stream, 1 count_tokens, 1 json answer to a stream request, 1 stream death, 1 4xx/5xx with `retry-after`, 1 first byte, 1 client abort, 1 unreachable; the branch review added 1 parse fault, 17 now). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
 
 ```bash
 node -e "import('./src/sse.ts').then(()=>import('./src/forward.ts'))"
@@ -67,7 +67,7 @@ The tests start one `node:http` mock upstream on `127.0.0.1` in `beforeAll`; eac
 - **No timeout.** A provider that accepts the connection and never answers holds the request until the client aborts (`client.aborted`); the spec's "no retry in version 1" is honoured, but there is also no upstream deadline.
 - **Response headers:** only `content-type`, `retry-after`, `request-id` and `x-request-id` reach the client; rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`) do not, so a client that paces itself on them cannot. Upstream `content-encoding` and `content-length` are intentionally dropped because `fetch` has already decompressed the body.
 - **Body re-serialisation:** the forwarded body is `JSON.stringify(prepareBody(req))`, so key order and whitespace of the client's JSON are not preserved (values are). `prepareBody` on an `openai` provider with `url` containing `openrouter.ai` but no `stream` adds only `usage.include`.
-- **`forward` never rejects**, so a bug inside the parser surfaces as `upstream.unreachable` with the exception message, after the client already got the headers and bytes; that path is not tested.
+- **A frame the assembler cannot take** (non-JSON `data:`, a `content_block_delta` for an index with no start) sets `parseFault` once and the loop keeps draining, so the client gets every byte and usage from later frames is still captured (tested); the frames lost to the fault are missing from `summary` and `responseBody` with no marker on the row beyond the log line. A bug outside the per-event feed still surfaces as `upstream.unreachable` with the exception message, after the client already got the headers and bytes; that path is not tested.
 
 ## 6. What the next stage needs to know
 

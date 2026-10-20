@@ -108,6 +108,7 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
   const captured = await forward({ resolved, format, body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
   if (captured.error) log(captured.error);
+  if (captured.parseFault) log(captured.parseFault);
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
   const rec: RequestRecord = {

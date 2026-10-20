@@ -33,7 +33,7 @@ From `src/turns.ts`:
 - **Turn-close rule:** a response whose `stopReason` is `tool_use` or `tool_calls` (OpenAI's name) keeps the turn open; `null` also keeps it open (no stop reason means the response never finished, so the client will retry); every other string closes it as `completed` with `ended_seq = seq`.
 - **A `null` response changes no turn state** (see §5), so a failed first request opens no turn, as Review Focus 2 requires.
 - **`turn_count` counts opened turns**, incremented when a turn opens (so it equals the new turn's `idx`), abandoned ones included. An abandoned turn keeps `ended_seq = null`.
-- **`project` is written once**, at the conversation's first request; the upsert updates only `last_at` and `request_count`.
+- **`project` is the first non-null value seen**: the upsert sets `project = coalesce(project, excluded.project)` (branch review), because a Claude Code session's first request is the title side call, whose system prompt may lack the working directory; a later, different value never replaces it. The upsert otherwise updates only `last_at` and `request_count`.
 - **`TurnTracker.apply` masks what it stores** (`turns.prompt_text`, `tool_calls.arguments_json`, `tool_calls.result_text`) through `store.mask`, and `result_text` is masked before it is cut to 300 characters (review round 1: a Bash command can carry a bearer token, a read `.env` lands in a tool result; the Global Constraint is masked before any truncation).
 - **Constructor parameter properties are not used** (`constructor(readonly db)`): Node's strip-only TypeScript mode rejects them, so `node src/cli.ts` could not import the module. Vitest's esbuild transform hides this; the import check in §4 catches it.
 

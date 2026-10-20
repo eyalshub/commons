@@ -337,3 +337,16 @@ test("upstream unreachable: 502 to the client, error upstream.unreachable retry 
   expect(cap.status).toBe(502);
   expect(cap.error).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff" });
 });
+
+test("a frame the assembler cannot parse is logged as commons.parse_failed; the rest of the stream is still drained and assembled", async () => {
+  const frames = [...anthropicScript.slice(0, 5), "data: not-json\n\n", ...anthropicScript.slice(5)];
+  script = { contentType: "text/event-stream", frames };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.text()).toBe(frames.join(""));
+  expect(s.ended).toBe(true);
+  expect(cap.error).toBeNull();
+  expect(cap.parseFault).toEqual({ code: "commons.parse_failed", owner: "commons", retry: "never" });
+  expect(cap.usage).toEqual({ input: 10, output: 7, cache_read: 90, cache_write: 5 });
+  expect(cap.summary).toEqual({ text: "Hello", toolCalls: [{ id: "toolu_1", name: "add", arguments: { a: 1 } }], stopReason: "tool_use" });
+});
