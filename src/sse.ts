@@ -17,10 +17,14 @@ export async function* sseEvents(stream: ReadableStream<Uint8Array>): AsyncGener
   };
   for await (const chunk of stream) {
     buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
-    let at: number;
-    while ((at = buf.indexOf("\n\n")) !== -1) {
-      const ev = parse(buf.subarray(0, at + 2));
-      buf = buf.subarray(at + 2);
+    for (;;) {
+      // LF or CRLF blank line, whichever comes first
+      const lf = buf.indexOf("\n\n"), crlf = buf.indexOf("\r\n\r\n");
+      const at = lf === -1 ? crlf : crlf === -1 ? lf : Math.min(lf, crlf);
+      if (at === -1) break;
+      const end = at + (at === crlf ? 4 : 2);
+      const ev = parse(buf.subarray(0, end));
+      buf = buf.subarray(end);
       if (ev) yield ev;
     }
   }

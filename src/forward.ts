@@ -150,13 +150,14 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req)), signal: req.signal });
     cap.status = res.status;
     const outHeaders: Record<string, string> = {};
-    for (const name of ["content-type", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
+    for (const name of ["content-type", "retry-after", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
     sink.writeHead(res.status, outHeaders);
     // every byte goes to the sink first; the same bytes are then parsed
     const tapped = (res.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() })).pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, ctrl) { cap.firstByteMs ??= Date.now() - t0; sink.write(chunk); ctrl.enqueue(chunk); } }),
     );
     const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
+    cap.stream = isSse; // "received as a stream"
     if (isSse) {
       const a = assembler(kind);
       try {

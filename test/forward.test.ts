@@ -8,6 +8,7 @@ import { forward, prepareBody, type Captured, type UpstreamRequest } from "../sr
 type Script = {
   status?: number;
   contentType?: string;
+  headers?: Record<string, string>;
   body?: string; // whole body
   frames?: string[]; // written one by one
   delayMs?: number; // before the headers
@@ -27,7 +28,7 @@ beforeAll(async () => {
     req.on("end", () => {
       received = { url: req.url ?? "", headers: req.headers, body: raw ? JSON.parse(raw) : null };
       setTimeout(() => {
-        res.writeHead(script.status ?? 200, { "content-type": script.contentType ?? "application/json" });
+        res.writeHead(script.status ?? 200, { "content-type": script.contentType ?? "application/json", ...script.headers });
         if (script.body !== undefined) res.write(script.body);
         for (const f of script.frames ?? []) res.write(f);
         if (script.hang) return;
@@ -169,6 +170,17 @@ test("anthropic stream: captures text, tool_use input (joined json deltas), stop
   expect(cap.responseBody).toMatchObject({ type: "message", stop_reason: "tool_use", content: [{ type: "text", text: "Hello" }, { type: "tool_use", id: "toolu_1", name: "add", input: { a: 1 } }], usage: { input_tokens: 10, output_tokens: 7 } });
 });
 
+test("anthropic stream with CRLF delimiters: same capture, bytes unchanged", async () => {
+  const crlf = anthropicScript.map((f) => f.replaceAll("\n", "\r\n"));
+  script = { contentType: "text/event-stream", frames: crlf };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.text()).toBe(crlf.join(""));
+  expect(cap.error).toBeNull();
+  expect(cap.summary).toEqual({ text: "Hello", toolCalls: [{ id: "toolu_1", name: "add", arguments: { a: 1 } }], stopReason: "tool_use" });
+  expect(cap.usage).toEqual({ input: 10, output: 7, cache_read: 90, cache_write: 5 });
+});
+
 test("openai stream: accumulates tool_calls by index, reads usage from the final chunk, stops at [DONE]", async () => {
   script = { contentType: "text/event-stream", frames: openaiScript };
   const s = sink();
@@ -221,6 +233,27 @@ test("non-stream json: usage and stop reason from the body; responseBody kept", 
   expect(cap2.usage).toEqual({ input: 5, output: 2, cache_read: null, cache_write: null });
 });
 
+test("count_tokens: upstream path is /v1/messages/count_tokens; usage stays null", async () => {
+  script = { body: JSON.stringify({ input_tokens: 42 }) };
+  const cap = await forward(req({ endpoint: "count_tokens", body: { model: "x", messages: [] } }), sink());
+  expect(received?.url).toBe("/v1/messages/count_tokens");
+  expect(cap.usage).toEqual(nullUsage);
+  expect(cap.responseBody).toEqual({ input_tokens: 42 });
+  expect(cap.error).toBeNull();
+});
+
+test("stream request answered with json: stream is false, body kept, no error", async () => {
+  const body = { type: "message", content: [{ type: "text", text: "plain" }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1 } };
+  script = { body: JSON.stringify(body) };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.text()).toBe(JSON.stringify(body));
+  expect(cap.stream).toBe(false);
+  expect(cap.error).toBeNull();
+  expect(cap.summary.text).toBe("plain");
+  expect(cap.usage).toEqual({ input: 2, output: 1, cache_read: null, cache_write: null });
+});
+
 // --- failures -----------------------------------------------------------------
 
 test("stream dies before usage: usage all null, stopReason 'aborted', error upstream.stream_closed owner provider retry unknown", async () => {
@@ -244,10 +277,11 @@ test("stream dies before usage: usage all null, stopReason 'aborted', error upst
 
 test("upstream 429: status and body pass through unchanged; error upstream.http_429 retry backoff; 400 → retry never", async () => {
   const body = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } });
-  script = { status: 429, body };
+  script = { status: 429, body, headers: { "retry-after": "7" } };
   const s = sink();
   const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
   expect(s.status).toBe(429);
+  expect(s.headers["retry-after"]).toBe("7");
   expect(s.text()).toBe(body);
   expect(s.ended).toBe(true);
   expect(cap.status).toBe(429);

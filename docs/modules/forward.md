@@ -11,27 +11,27 @@ Files: `src/forward.ts`, `src/sse.ts`. Tests: `test/forward.test.ts`. Plan: Task
 ## 2. What it exports and who uses it
 
 From `src/sse.ts`:
-- `sseEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<{ event?, data, raw }>`: one item per blank-line-delimited block that has a `data:` line; several `data:` lines are joined with `\n`; `raw` is the block's exact bytes. Comment blocks (OpenRouter's `: OPENROUTER PROCESSING` keep-alives) are skipped. Used by `forward`.
+- `sseEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<{ event?, data, raw }>`: one item per blank-line-delimited block (`\n\n` or `\r\n\r\n`, whichever comes first) that has a `data:` line; several `data:` lines are joined with `\n`; `raw` is the block's exact bytes. Comment blocks (OpenRouter's `: OPENROUTER PROCESSING` keep-alives) are skipped. Used by `forward`.
 
 From `src/forward.ts`:
 - `type UpstreamRequest = { resolved, format, body, headers, signal, endpoint? }` (see §3 for `endpoint`).
-- `type Captured = { status, stream, summary, usage, costUsd, servedProvider, firstByteMs, responseBody, error }` exactly as the plan lists.
+- `type Captured = { status, stream, summary, usage, costUsd, servedProvider, firstByteMs, responseBody, error }` exactly as the plan lists. `stream` means "received as `text/event-stream`": it is `false` when a `stream: true` request was answered with a JSON body or an error status.
 - `prepareBody(req): Record<string, unknown>`: a shallow copy of `req.body` with `model = resolved.model`; plus `stream_options.include_usage: true` when the provider kind is `openai` and `body.stream === true`; plus `usage.include: true` when the provider url contains `openrouter.ai`. The input object is not modified.
 - `forward(req, sink): Promise<Captured>`: always calls `sink.writeHead` once and `sink.end` once, except when the client aborted before the upstream answered (then only `end`). Never throws. Used by the request path (Task 9), which passes the `node:http` response as the sink and then builds the `RequestRecord` from the `Captured`.
 
 Upstream URL: anthropic `${url ?? "https://api.anthropic.com"}/v1/messages` (`/count_tokens` appended for that endpoint); openai `${url ?? "https://api.openai.com/v1"}/chat/completions`.
-Outbound headers: `content-type` (default `application/json`), `accept` (default `*/*`), and for anthropic `anthropic-version` (default `2023-06-01`) and `anthropic-beta` when present; the key goes in `x-api-key` (anthropic) or `authorization: Bearer` (openai). Inbound `x-api-key` and `authorization` are not read at all, so they are never forwarded, stored or logged. The client sees upstream `content-type`, `request-id` and `x-request-id` only.
+Outbound headers: `content-type` (default `application/json`), `accept` (default `*/*`), and for anthropic `anthropic-version` (default `2023-06-01`) and `anthropic-beta` when present; the key goes in `x-api-key` (anthropic) or `authorization: Bearer` (openai). Inbound `x-api-key` and `authorization` are not read at all, so they are never forwarded, stored or logged. The client sees upstream `content-type`, `retry-after`, `request-id` and `x-request-id` only.
 
-Error table (`error` on `Captured`; `stopReason` becomes `aborted` and usage/cost are reset to null in every error case):
+Error table (`error` on `Captured`; usage and cost are reset to null in every error case):
 
 | case | code | owner | retry | client gets |
 |---|---|---|---|---|
 | upstream status not 2xx | `upstream.http_<status>` (`status` set) | provider | 429 or 5xx → backoff, else never | status and body unchanged |
 | stream ended or socket died before its terminal frame | `upstream.stream_closed` | provider | unknown | the bytes that arrived |
 | client signal aborted (before or during) | `client.aborted` | client | never | whatever arrived; upstream fetch is aborted |
-| fetch itself failed (DNS, refused) | `upstream.unreachable` (`message` set) | provider | backoff | 502 with `{ type: "error", error: { type, message } }` |
+| fetch itself failed (DNS, refused), or the socket died mid-body on the non-SSE path | `upstream.unreachable` (`message` set) | provider | backoff | 502 with `{ type: "error", error: { type, message } }`; or the status and bytes already sent |
 
-Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. For a 4xx/5xx, `stopReason` stays `null` (nothing was aborted; the request never ran).
+Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. `stopReason` is `aborted` for `client.aborted` and `upstream.stream_closed`; for a 4xx/5xx it stays `null` (nothing was aborted; the request never ran).
 
 ## 3. Decisions that were not in the plan, and why
 
@@ -50,7 +50,7 @@ Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. For a 4xx/5xx, 
 npm test
 ```
 
-Passing output ends with `Test Files  8 passed (8)` and `Tests  108 passed (108)` (13 in `forward.test.ts`: 3 prepareBody, 1 headers, 2 streams, 1 OpenRouter, 1 non-stream, 1 stream death, 1 4xx/5xx, 1 first byte, 1 client abort, 1 unreachable). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
+Passing output ends with `Test Files  8 passed (8)` and `Tests  111 passed (111)` (16 in `forward.test.ts`: 3 prepareBody, 1 headers, 3 streams incl. CRLF, 1 OpenRouter, 1 non-stream, 1 count_tokens, 1 json answer to a stream request, 1 stream death, 1 4xx/5xx with `retry-after`, 1 first byte, 1 client abort, 1 unreachable). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
 
 ```bash
 node -e "import('./src/sse.ts').then(()=>import('./src/forward.ts'))"
@@ -63,9 +63,9 @@ The tests start one `node:http` mock upstream on `127.0.0.1` in `beforeAll`; eac
 - **A stream request answered without `text/event-stream`** (a provider that ignores `stream: true`, or a proxy error page with 200) is treated as a non-stream body: bytes pass through unchanged, the body is parsed as JSON if it is JSON, else kept as a string with an empty summary and null usage. No error is raised, so the row looks like a completed call with no usage.
 - **Usage frames are read from fixed places only.** Anthropic: `message_start.message.usage` and `message_delta.usage`. OpenAI: any chunk's `usage` object (the last one wins). A provider that reports usage elsewhere (a custom event, a trailing JSON line, response headers) yields null usage and, if it also never sends `[DONE]` or `message_stop`, `upstream.stream_closed`. OpenRouter's `cache_write` is not read because its field name was not verified; `cache_read` is `prompt_tokens_details.cached_tokens`.
 - **Not supported:** the OpenAI Responses API (only `/chat/completions`); translation between formats (`format !== provider.kind` is not checked: the body goes to the provider's URL as is and the parser follows the provider's kind, so a mismatch produces a provider error, not a Commons one); Anthropic `thinking`/`redacted_thinking` blocks are kept in `content` but contribute nothing to `summary.text`; OpenAI `n > 1` (only `choices[0]` is assembled); OpenAI `delta.refusal` and `logprobs` are dropped from the assembled message; streamed `error` events inside a 200 SSE stream (Anthropic `event: error`) are not recognised, so they end as `upstream.stream_closed`.
-- **SSE parsing** splits on `\n\n` only (`\r` stripped from lines); `\r\r` delimiters are not handled. `id:` and `retry:` lines are ignored. A trailing block without a blank line is still yielded. The parser re-serialises nothing: the sink has the original bytes.
+- **SSE parsing** splits on `\n\n` and `\r\n\r\n` (a trailing `\r` is stripped from each line); bare `\r\r` delimiters are not handled. A socket that dies mid-body on the non-SSE path (a 429 body cut short) is reported as `upstream.unreachable` even though a status was already received and sent to the client. `id:` and `retry:` lines are ignored. A trailing block without a blank line is still yielded. The parser re-serialises nothing: the sink has the original bytes.
 - **No timeout.** A provider that accepts the connection and never answers holds the request until the client aborts (`client.aborted`); the spec's "no retry in version 1" is honoured, but there is also no upstream deadline.
-- **Response headers:** only `content-type`, `request-id` and `x-request-id` reach the client; rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`) do not, so a client that paces itself on them cannot. Upstream `content-encoding` and `content-length` are intentionally dropped because `fetch` has already decompressed the body.
+- **Response headers:** only `content-type`, `retry-after`, `request-id` and `x-request-id` reach the client; rate-limit headers (`anthropic-ratelimit-*`, `x-ratelimit-*`) do not, so a client that paces itself on them cannot. Upstream `content-encoding` and `content-length` are intentionally dropped because `fetch` has already decompressed the body.
 - **Body re-serialisation:** the forwarded body is `JSON.stringify(prepareBody(req))`, so key order and whitespace of the client's JSON are not preserved (values are). `prepareBody` on an `openai` provider with `url` containing `openrouter.ai` but no `stream` adds only `usage.include`.
 - **`forward` never rejects**, so a bug inside the parser surfaces as `upstream.unreachable` with the exception message, after the client already got the headers and bytes; that path is not tested.
 
