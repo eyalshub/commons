@@ -56,7 +56,7 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
     req.on("end", async () => {
       const body: Obj = JSON.parse(raw);
       const line = fixture[Math.min(calls.length, fixture.length - 1)]!;
-      const call: Obj = { url: req.url, headers: req.headers, body, aborted: false, response: "" };
+      const call: Obj = { url: req.url, headers: req.headers, raw, body, aborted: false, response: "" };
       calls.push(call);
       res.on("close", () => {
         if (!res.writableFinished) call.aborted = true;
@@ -119,7 +119,7 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
 export const PROVIDER_KEYS = { anthropic: "sk-ant-fake1", openai: "sk-oa-fake2" }; // obviously fake, under 18 chars
 
 /** The real server on a random port, wired to a mock upstream, an in-memory db and a temp trajectories dir. */
-export async function startCommons(fixture: FixtureLine[], opts: MockOptions = {}) {
+export async function startCommons(fixture: FixtureLine[], opts: MockOptions & { maskSecrets?: boolean } = {}) {
   const mock = await startMockUpstream(fixture, opts);
   const dir = mkdtempSync(join(tmpdir(), "commons-test-"));
   const config: Config = {
@@ -137,7 +137,7 @@ export async function startCommons(fixture: FixtureLine[], opts: MockOptions = {
   };
   const db = openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
-  const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: true, ownSecrets: Object.values(PROVIDER_KEYS) });
+  const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
   const logs: TypedError[] = [];
   const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), log: (e) => logs.push(e) });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

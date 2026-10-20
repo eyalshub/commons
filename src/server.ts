@@ -44,7 +44,12 @@ function readBody(req: IncomingMessage): Promise<string | null> {
       else chunks.push(c);
     });
     req.on("end", () => resolve(size > BODY_LIMIT ? null : Buffer.concat(chunks).toString()));
-    req.on("error", reject);
+    // a client that drops the connection mid-upload (ECONNRESET, aborted) is a client.aborted, nothing more
+    const aborted = () => reject({ code: "client.aborted", owner: "client", retry: "never" } satisfies TypedError);
+    req.on("error", aborted);
+    req.on("close", () => {
+      if (!req.complete) aborted();
+    });
   });
 }
 
@@ -53,8 +58,9 @@ const typed = (e: unknown, code: string): TypedError => {
   return { code: t.code ?? code, owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: t.message };
 };
 
-async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const log = deps.log ?? ((e) => console.error(JSON.stringify(e)));
+const defaultLog = (e: TypedError) => console.error(JSON.stringify(e));
+
+async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = (req.url ?? "").split("?")[0]!;
   if (req.method === "GET" && url === "/health") {
     res.writeHead(200, JSON_HDR);
@@ -79,7 +85,8 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const issue = checked.error.issues[0]!;
     return reply(res, format, 400, "invalid_request", `${issue.path.join(".") || "body"}: ${issue.message}`);
   }
-  const body = checked.data as Record<string, unknown> & { model: string };
+  // the original object goes upstream, not zod's output: `.passthrough()` reorders keys, and the provider's cache may key on the bytes
+  const body = json as Record<string, unknown> & { model: string };
 
   // 2. identity, 3. route
   const identity = identify(req.headers, body, format);
@@ -120,9 +127,12 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
 
 /** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
+  const log = deps.log ?? defaultLog;
   return createHttpServer((req, res) => {
-    handle(deps, req, res).catch((e) => {
-      (deps.log ?? ((x) => console.error(JSON.stringify(x))))(typed(e, "server.internal"));
+    handle(deps, log, req, res).catch((e) => {
+      const err = typed(e, "server.internal");
+      log(err);
+      if (err.code === "client.aborted") return; // nobody is listening
       if (!res.headersSent) reply(res, "anthropic", 500, "internal_error", "unexpected failure");
       else res.end();
     });

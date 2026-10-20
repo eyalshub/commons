@@ -1,5 +1,6 @@
 import { test, expect, beforeEach, afterEach, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { PROVIDER_KEYS, startCommons, type MockOptions } from "./helpers/mock-upstream.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
@@ -8,7 +9,7 @@ type Obj = Record<string, any>;
 
 const SESSION_A = "11111111-aaaa-4aaa-8aaa-111111111111";
 const SESSION_B = "22222222-bbbb-4bbb-8bbb-222222222222";
-const INBOUND_KEY = "sk-inb-fake77";
+const INBOUND_KEY = "plain-cred-value-1234567"; // matches no masking rule on purpose
 const JSON_HDR = { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" };
 
 /** A fixture line with an Anthropic end_turn text answer unless overridden. */
@@ -83,11 +84,12 @@ test("unknown route → 404", async () => {
 });
 
 test("POST /v1/messages passthrough: upstream receives identical body except model; client receives identical bytes; one row with seq 1, turn opened", async () => {
-  const sent = body();
-  const res = await post("/v1/messages", JSON.stringify(sent));
+  const sentText = JSON.stringify(body());
+  const res = await post("/v1/messages", sentText);
   expect(res.status).toBe(200);
   expect(c.mock.calls).toHaveLength(1);
-  expect(c.mock.calls[0]!.body).toEqual({ ...sent, model: "claude-sonnet-4-5" });
+  // the exact bytes, key order included, with only the model name replaced
+  expect(c.mock.calls[0]!.raw).toBe(sentText.replace('"model":"sonnet"', '"model":"claude-sonnet-4-5"'));
   expect((c.mock.calls[0]!.headers as Obj)["x-api-key"]).toBe(PROVIDER_KEYS.anthropic);
   expect(await res.text()).toBe(c.mock.calls[0]!.response);
   const [row] = rows();
@@ -96,6 +98,24 @@ test("POST /v1/messages passthrough: upstream receives identical body except mod
   expect(row!.usage_input).toBeGreaterThan(0);
   expect(turns()).toEqual([expect.objectContaining({ id: row!.turn_id, started_seq: 1, ended_seq: 1, status: "completed" })]);
   expect(c.store.conversation(row!.conversation_id)).toMatchObject({ session_id: SESSION_A, client: "claude_code", client_version: "2.0.14" });
+  // OpenAI stream: the same bytes plus the one usage edit, appended after the client's keys
+  const oaText = JSON.stringify({ model: "gpt-5-codex", stream: true, messages: [{ role: "user", content: "hi" }], tools: [], extra: 1 });
+  await (await post("/v1/chat/completions", oaText)).text();
+  expect(c.mock.calls[1]!.raw).toBe(oaText.slice(0, -1) + ',"stream_options":{"include_usage":true}}');
+});
+
+test("client disconnect mid-upload: logged as client.aborted only, no row, no 500", async () => {
+  const { port } = new URL(c.base);
+  await new Promise<void>((done) => {
+    const sock = connect(Number(port), "127.0.0.1", () => {
+      sock.write("POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 5000\r\n\r\n{\"model\":");
+      setTimeout(() => sock.destroy(), 30);
+    });
+    sock.on("close", () => done());
+  });
+  await vi.waitFor(() => expect(c.logs).toHaveLength(1));
+  expect(c.logs).toEqual([{ code: "client.aborted", owner: "client", retry: "never", message: undefined }]);
+  expect(rows()).toHaveLength(0);
 });
 
 test("count_tokens is recorded with endpoint count_tokens and no turn", async () => {
@@ -160,6 +180,9 @@ test("two sessions interleaved: separate conversations, seq 1..n each, turns not
 });
 
 test("the inbound x-api-key is not in request_json, the JSONL, or the log", async () => {
+  // masking off, and a value no masking rule matches: a leak would show as itself
+  await c.close();
+  c = await startCommons(script, { maskSecrets: false });
   script[0] = line({ response: { status: 500 } }); // so the log has at least one entry
   await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, "x-api-key": INBOUND_KEY, authorization: `Bearer ${INBOUND_KEY}` });
   await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, "x-api-key": INBOUND_KEY });
@@ -167,9 +190,12 @@ test("the inbound x-api-key is not in request_json, the JSONL, or the log", asyn
     JSON.stringify(rows()),
     ...readdirSync(c.trajectoriesDir).map((f) => readFileSync(join(c.trajectoriesDir, f), "utf8")),
     JSON.stringify(c.logs),
-  ].join("\n");
+  ].join("\n").toLowerCase();
   expect(c.logs.length).toBeGreaterThan(0);
+  expect(rows()[0]!.request_json).toContain("unknown_future_field"); // bodies really are stored unmasked here
   expect(everything).not.toContain(INBOUND_KEY);
+  expect(everything).not.toContain("x-api-key");
+  expect(everything).not.toContain("authorization");
   for (const call of c.mock.calls) {
     expect((call.headers as Obj)["x-api-key"]).toBe(PROVIDER_KEYS.anthropic); // replaced, not forwarded
     expect((call.headers as Obj).authorization).toBeUndefined();

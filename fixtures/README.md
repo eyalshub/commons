@@ -19,6 +19,8 @@ The 529 and 429 rows are there on purpose: the provider overload path (Review Fo
 - `{ "kind": "tool_results", "results": [{ "id", "content", "approxTokens" }] }`: the client returned tool results for the tool calls of the previous response; `id` matches a `tool_use` id (Anthropic) or `tool_call_id` (OpenAI) in the previous line's `response.content`.
 - `{ "kind": "side_call" }`: a request without tools (title generation); it opens and closes no turn and carries no text, so the replay harness gives it a fixed one-line prompt.
 
+Two differences from a line the server records, kept as they are (no loader unwraps them): a fixture's `new` is a **single object**, while a recorded line's `new` is a **one-element array** holding that object (the store wraps the delta); and a fixture may **omit** `client.version` and `client.sessionId`, while a recorded line writes `null` for them.
+
 The full request body is **not** stored. `rebuildRequests` in `test/helpers/replay.ts` reconstructs it: a synthetic system prompt of `systemTokens × 4` characters, `toolCount` synthetic tools (named `Bash`, `Edit`, … or `shell`, …), and the message history accumulated from every earlier line's `new` and `response.content` (a failed line adds nothing to the history, so its retry rebuilds the same body). `messageCount` must equal the length of that rebuilt history; the replay test checks it.
 
 ## Other fields
