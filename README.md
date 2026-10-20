@@ -1,11 +1,91 @@
 # Commons
 
-Commons is a local gateway that sits between a coding agent (Claude Code, or any OpenAI-chat client) and the model providers, using your own API keys. It forwards every request unchanged and records each call as a trajectory in SQLite and JSONL, with turns, tool joins, token usage and cost, so you can see what your agent did and what it cost. Memory and routing are built on top of those records in later milestones.
+Commons is a local gateway between a coding agent (Claude Code, or any client that speaks the OpenAI chat format) and the model providers, using your own API keys. It forwards every request unchanged and records each call as a trajectory in SQLite and JSONL: turns, tool calls joined to their results, token usage and cost. Memory and routing come in later milestones and build on these records.
+
+## Install
+
+Node 22 or newer. No build step: Node runs the TypeScript sources directly.
 
 ```bash
 npm install
-npm test
-npm run check
 ```
 
-Not supported yet: subscription login (Claude Max / ChatGPT), the OpenAI Responses API, and memory (arrives in M2).
+## Set up
+
+```bash
+npx commons init
+```
+
+This writes `commons.yaml` in the current directory from the example configuration and refuses to overwrite an existing file. Providers whose key is not in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are commented out; the local Ollama entry is always on. Keys are referenced as `$NAME` and read from the environment at start; they never land in the SQLite file. Edit the `models` list to add the models you use with their prices in USD per million tokens, and declare a `tier` for each one (Commons never guesses it from the name). `commons.example.yaml` shows every option.
+
+## Run
+
+```bash
+npx commons serve
+```
+
+`serve` loads `commons.yaml` (or `--config path`), fails before opening the port when a referenced key is missing (naming the variable), and prints the lines to set:
+
+```
+commons listening on http://localhost:4000
+  ANTHROPIC_BASE_URL=http://localhost:4000
+  OPENAI_BASE_URL=http://localhost:4000/v1
+```
+
+Recordings go to `data_dir` (default `~/.commons`): `commons.db` and one `trajectories/<conversation>.jsonl` per conversation. The port listens on loopback only.
+
+## Point Claude Code at it
+
+Claude Code must authenticate with an API key, not a claude.ai subscription login (see "Not supported yet"). Then, in the shell that starts it:
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:4000
+```
+
+Whatever credential the client sends is dropped at the edge and replaced with the configured provider's key: it is never forwarded, stored or logged. To tag every session in a repository with a project name, add once to that repository's `.claude/settings.json`:
+
+```json
+{ "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }
+```
+
+OpenAI-format clients use `OPENAI_BASE_URL=http://localhost:4000/v1` instead; the `session-id` header, when the client sends one, keeps a session's requests in one conversation.
+
+## See what it cost
+
+```bash
+npx commons cost --last            # the most recent conversation
+npx commons cost <conversation>    # one by id
+npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.75
+```
+
+The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself, none yet in this milestone). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running.
+
+## What is recorded, and what is masked
+
+Each request row keeps the masked request and response bodies (`trajectory.store_bodies: full | delta | none`), the delta since the previous request, usage, stop reason, latency and any typed error. Before anything is stored or truncated, secrets are masked: your own provider keys and the credential shapes listed in [docs/modules/redact-and-identity.md](docs/modules/redact-and-identity.md). Set `trajectory.mask_secrets: false` only for a throwaway database.
+
+## Not supported yet
+
+- Subscription login (Claude Code signed in with a claude.ai account, ChatGPT login): Commons replaces the inbound credential with a configured API key, so a client without one gets the provider's 401.
+- The OpenAI Responses API (`/v1/responses` is a 404).
+- Memory, routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
+- `commons check` runs the repository's private-material check only; it does not yet report configuration problems.
+
+## Verified with
+
+Live smoke on 2026-10-20 against Claude Code 2.1.302 (user agent `claude-cli/2.1.302 (external, claude-desktop, agent-sdk/0.3.299)`), one `claude -p "say hi"` with `ANTHROPIC_BASE_URL` pointed at `commons serve`:
+
+- **Session signal: both, and the header is the one that works.** Every `POST /v1/messages?beta=true` carried `x-claude-code-session-id: <uuid>` and a `metadata.user_id`. The `user_id` is now a JSON string, `{"device_id": …, "account_uuid": …, "session_id": "<uuid>"}`, not the `…__session_<uuid>` form the design assumed, so the `metadata.user_id` fallback would not have matched; the header set `conversations.session_id`, and all nine requests of the run landed in one conversation with `client = claude_code`, `client_version = 2.1.302` and `project` taken from `ANTHROPIC_CUSTOM_HEADERS`. No `count_tokens` call was made in this run.
+- **Cost line: not obtained.** This machine has no `ANTHROPIC_API_KEY` in any environment scope and its Claude Code signs in with a claude.ai subscription, which Commons does not support, so `serve` ran with a placeholder key. Anthropic answered 401 to each call and Claude Code retried for two minutes; nine rows were recorded with `error_json = { code: "upstream.http_401", owner: "provider", retry: "never" }` and `NULL` usage, and `commons cost --last` printed nine `unknown` lines and `agent $0.000000`, `overhead $0.000000`. Repeat the smoke with a real key to record a priced row.
+
+## Development
+
+```bash
+npm test            # vitest: fixtures replayed through the real server against a mock provider
+npm run typecheck
+npm run check       # fails if any file mentions the private study material
+```
+
+The build process (stages, independent review, one document per module) is in [docs/process.md](docs/process.md); module notes are in `docs/modules/`. Every fixture under `fixtures/` is invented for this repository: no line was recorded from a real session and nothing in it comes from any other project.
+
+MIT licence.

@@ -65,7 +65,7 @@ function serve(): void {
   const { dbPath, opts } = storage(config);
   const store = new RecordStore(openDb(dbPath), opts);
   const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store) });
-  server.listen(config.port, () => {
+  server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     const port = (server.address() as AddressInfo).port;
     console.log(
       `commons listening on http://localhost:${port}\n` +

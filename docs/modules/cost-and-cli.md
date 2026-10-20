@@ -1,0 +1,65 @@
+# Module notes: cost and cli
+
+Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §14, §9 step 8, §8 (prices), §18.
+
+## 1. What it does
+
+`cost.ts` prices recorded request rows: catalog price or an override per row, a provider-reported cost winning over the computed one, `unknown` for anything it cannot price, and two totals (`agent` for the client's rows, `overhead` for `origin = 'commons'` rows).
+`cli.ts` is the `commons` binary: `init` writes `commons.yaml`, `serve` wires config, catalog, store, turns and server together and listens, `cost` prints a conversation's table, `check` runs the private-material script.
+Both run under Node's strip-only TypeScript mode: no build, no bundler, `node:util.parseArgs` for the flags.
+
+## 2. What it exports and who uses it
+
+From `src/cost.ts` (the four names the plan lists, nothing else):
+- `type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>`.
+- `type CostLine = { seq, model, usage: Usage, reported: number | null, computed: number | null, unknown: boolean }`.
+- `priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): { lines, agent, overhead, unknownModels }`. `computed = (input×in + output×out + cache_read×cache_read + cache_write×cache_write) / 1e6`, `null` when any usage field is `NULL` or no price is known; the row's cost is `reported ?? computed`; `unknown` is true when both are `null`, and such rows are left out of both totals. `unknownModels` lists, once each in first-seen order, the served models that have no catalog price, when no override was given and the row carried no reported cost.
+- `renderCostTable(result): string`: a column-aligned table (`seq model input output cache_read cache_write cost`, `-` for a `NULL` usage field, `unknown` or `$0.001234`, with ` (reported)` after a provider-reported cost), a blank line, `agent $…` and `overhead $…` to six decimals, and, when `unknownModels` is non-empty, one line naming them and the two ways to price them.
+
+`src/cli.ts` exports nothing; it runs on import. Commands and exit codes: `init` (1 when `commons.yaml` exists), `serve [--config path]` (1 with the `ConfigError` message on stderr before anything is opened or bound), `cost [<conversation> | --last] [--config path] [--input N] [--output N] [--cache-read N] [--cache-write N]` (1 when the database or the conversation does not exist), `check` (the script's own exit code), anything else prints the usage line and exits 2. Used by `package.json` `bin` and the `serve` script.
+
+## 3. Decisions not in the plan, and why
+
+- **Prices are looked up by `served_model`**, not `requested_model`: it is the model that was billed, and it is what an alias or a later `commons-auto` re-pick resolves to.
+- **An override merges over the catalog price per field** (`{ ...catalogPrice, ...override }`), so `--output 100` alone changes only the output rate; a full override prices every row, catalogued or not, and empties `unknownModels`. The plan said "applies to every request regardless of model" and left partial overrides open.
+- **A reported cost makes a row known even when its model is uncatalogued**, and keeps the model out of `unknownModels`: the number on the table is real, nothing is missing.
+- **`cost` builds a `RecordStore`** to reuse `conversation(id)` and `requests(id)` (the plan's interface) instead of repeating their SQL; the only cost is that `storage()` creates `data_dir/trajectories` before `cost` checks whether the database exists.
+- **`--last` is the conversation with the greatest `last_at`**; a positional id wins over `--last`; `cost` with neither also takes the last one.
+- **`serve` binds `127.0.0.1`**, not every interface: the printed URL says `localhost` and the provider keys sit behind that port. `listen(port)` alone would have exposed them on the LAN.
+- **Relative `data_dir` resolves against the current directory** (`path.resolve`), as config-and-catalog.md §6 asked the caller to do; `~` was already expanded by `loadConfig`.
+- **`check` runs the script on the current directory**, which is this repository in every intended use; the script's path is taken relative to `cli.ts`, so `npx commons check` from elsewhere still finds it.
+- **`init` writes with the `wx` flag** and turns `EEXIST` into the refusal, instead of a check-then-write; it also prints which providers were commented out and the next command.
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Test Files  13 passed (13)` and `Tests  142 passed (142)` (127 before this stage, 9 cost, 6 cli). The cost tests build `RequestRow`s by hand for each pricing rule and, for the fixture total, replay `fixtures/claude-code-loop.jsonl` through the real server against the mock upstream, pin the nine rows' usage, and compare `agent` with the hand sum written in the test (`0.0237506` USD at the spec §8 prices, six decimals). The cli tests spawn `node src/cli.ts` in a temp directory with an environment holding no provider keys; the `serve` test waits for the `listening` line, fetches `/health` and kills the child. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which prints the usage line and exits 2:
+
+```bash
+node src/cli.ts
+```
+
+The live smoke is in README "Verified with": `node src/cli.ts serve --config <file>` with a real `ANTHROPIC_API_KEY`, one `claude -p "say hi"` with `ANTHROPIC_BASE_URL` set, then `node src/cli.ts cost --last --config <file>`.
+
+## 5. Known limits
+
+- **`cost` needs every provider key in the environment**, because it goes through `loadConfig`, which expands `$NAME` and fails on an unset one. A report should not need credentials; the fix is a config load that tolerates missing keys for read-only commands.
+- **No way to list conversations.** `cost` takes an id or `--last`; finding an older conversation's id means opening the database or the `trajectories/` directory.
+- **No grouping by turn, date range or model**, and no per-conversation summary beyond the two totals; `turn_id` is not printed.
+- **`check` does not print configuration problems**, although spec §14 says it should; it runs the marker script only.
+- **Totals are plain floating-point sums** printed with `toFixed(6)`; the test compares to six decimals for that reason.
+- **Concurrent access.** `cost` opens the database read-write (`openDb` runs `create table if not exists`) with no `busy_timeout`, so a `cost` run that collides with a `serve` write can see `SQLITE_BUSY` on either side (record-and-turns.md §5).
+- **`serve` has no graceful shutdown**: Ctrl-C ends the process at once, and an in-flight request's row is never written (server.md §5). It also never logs its own startup failures beyond the config message: a port in use surfaces as Node's uncaught `EADDRINUSE`.
+- **`init` writes only to the current directory** and reads only `process.env`; there is no `--force` and no `--path`.
+- **The smoke produced no priced row** (no API key on the author's machine; see README). The cost path on real provider usage is covered by the fixture replay only.
+- **Session fallback is stale for current Claude Code.** `identify` still looks for `session_<uuid>` inside `metadata.user_id`; Claude Code 2.1.302 sends a JSON string there with a `session_id` field. The header makes this moot today; a client that sends only the new `user_id` form would fall back to the content hash.
+
+## 6. What the next stage needs to know
+
+- `origin = 'commons'` rows (reflection, judge, embedding, compare) already sum into `overhead`; set `origin` and `purpose` on the `RequestRecord` and the report needs no change. Rows priced from a provider's `cost_usd` (OpenRouter's `usage.cost`) print ` (reported)`.
+- `priceRequests` is pure and takes any `RequestRow[]`; a future `cost --project` or `--since` only needs a different query in `cli.ts`.
+- `cli.ts` runs its command at import time, so nothing in `src/` may import it; tests spawn it.
+- Observed from Claude Code 2.1.302 through the gateway: path `/v1/messages?beta=true`; headers `authorization` (dropped at the edge), `x-claude-code-session-id`, `anthropic-version`, `x-app`, `user-agent: claude-cli/2.1.302 (external, claude-desktop, agent-sdk/0.3.299)`, and `x-commons-project` when `ANTHROPIC_CUSTOM_HEADERS` is set; `metadata.user_id` is `{"device_id", "account_uuid", "session_id"}` as a JSON string; a `GET /api/hello` probe (404 from Commons, harmless); and nine retries within two minutes when the upstream answers 401, so a wrong key looks like a hang to the user. Consider having `identify` parse the JSON `user_id` and having `serve` print a one-line hint on repeated `upstream.http_401`.

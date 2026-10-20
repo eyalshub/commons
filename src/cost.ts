@@ -3,7 +3,7 @@ import type { RequestRow, Usage } from "./record.ts";
 
 export type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>;
 export type CostLine = { seq: number; model: string; usage: Usage; reported: number | null; computed: number | null; unknown: boolean };
-export type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownModels: string[] };
+type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownModels: string[] };
 
 const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usage_output, cache_read: r.cache_read, cache_write: r.cache_write });
 
