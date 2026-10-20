@@ -1,0 +1,177 @@
+import { test, expect, beforeEach, afterEach, vi } from "vitest";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { PROVIDER_KEYS, startCommons, type MockOptions } from "./helpers/mock-upstream.ts";
+import type { FixtureLine } from "./helpers/replay.ts";
+
+type Obj = Record<string, any>;
+
+const SESSION_A = "11111111-aaaa-4aaa-8aaa-111111111111";
+const SESSION_B = "22222222-bbbb-4bbb-8bbb-222222222222";
+const INBOUND_KEY = "sk-inb-fake77";
+const JSON_HDR = { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" };
+
+/** A fixture line with an Anthropic end_turn text answer unless overridden. */
+function line(over: Omit<Partial<FixtureLine>, "response"> & { response?: Partial<FixtureLine["response"]> } = {}): FixtureLine {
+  return {
+    seq: 1, at: "2026-10-18T10:00:00Z", endpoint: "/v1/messages", client: { name: "claude_code" },
+    model: { requested: "sonnet", served: "claude-sonnet-4-5", provider: "anthropic" }, stream: false,
+    request: { toolCount: 1, messageCount: 1, new: { kind: "user_text", text: "hi" } },
+    ...over,
+    response: {
+      status: 200, stopReason: "end_turn", content: [{ type: "text", text: "hello" }],
+      usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 }, firstByteMs: 1, durationMs: 2,
+      ...over.response,
+    },
+  };
+}
+
+function body(over: Obj = {}, session = SESSION_A): Obj {
+  return {
+    model: "sonnet", max_tokens: 1024, stream: false,
+    system: [{ type: "text", text: "You are terse.", cache_control: { type: "ephemeral" } }],
+    tools: [{ name: "Bash", description: "run", input_schema: { type: "object", properties: {} } }],
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    metadata: { user_id: `user_x__session_${session}` },
+    temperature: 0, unknown_future_field: { keep: true },
+    ...over,
+  };
+}
+
+const script: FixtureLine[] = [];
+let hold: MockOptions["hold"];
+let c: Awaited<ReturnType<typeof startCommons>>;
+
+beforeEach(async () => {
+  script.splice(0, script.length, line());
+  hold = undefined;
+  c = await startCommons(script, { hold: (b) => hold?.(b) });
+});
+afterEach(() => c.close());
+
+const post = (path: string, raw: string, headers: Record<string, string> = JSON_HDR) => fetch(c.base + path, { method: "POST", headers, body: raw });
+const rows = () => c.db.prepare("select * from requests order by conversation_id, seq").all() as Obj[];
+const turns = () => c.db.prepare("select * from turns").all() as Obj[];
+
+test("GET /health → 200 {ok:true}", async () => {
+  const res = await fetch(`${c.base}/health`);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ ok: true });
+});
+
+test("invalid JSON → 400 in anthropic error format, no row written", async () => {
+  const res = await post("/v1/messages", "{not json");
+  expect(res.status).toBe(400);
+  expect(await res.json()).toMatchObject({ type: "error", error: { type: "invalid_json", message: expect.any(String) } });
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+});
+
+test("missing messages → 400 with the zod path in message", async () => {
+  const res = await post("/v1/messages", JSON.stringify({ model: "sonnet" }));
+  expect(res.status).toBe(400);
+  expect((await res.json()).error.message).toMatch(/^messages: /);
+  const oa = await post("/v1/chat/completions", JSON.stringify({ model: "gpt-5-codex" }));
+  expect(oa.status).toBe(400);
+  expect(await oa.json()).toMatchObject({ error: { type: "invalid_request_error", message: expect.stringMatching(/^messages: /) } });
+  expect(rows()).toHaveLength(0);
+});
+
+test("unknown route → 404", async () => {
+  expect((await post("/v1/complete", "{}")).status).toBe(404);
+  expect((await fetch(`${c.base}/v1/messages`)).status).toBe(404); // GET on a POST route
+});
+
+test("POST /v1/messages passthrough: upstream receives identical body except model; client receives identical bytes; one row with seq 1, turn opened", async () => {
+  const sent = body();
+  const res = await post("/v1/messages", JSON.stringify(sent));
+  expect(res.status).toBe(200);
+  expect(c.mock.calls).toHaveLength(1);
+  expect(c.mock.calls[0]!.body).toEqual({ ...sent, model: "claude-sonnet-4-5" });
+  expect((c.mock.calls[0]!.headers as Obj)["x-api-key"]).toBe(PROVIDER_KEYS.anthropic);
+  expect(await res.text()).toBe(c.mock.calls[0]!.response);
+  const [row] = rows();
+  expect(rows()).toHaveLength(1);
+  expect(row).toMatchObject({ seq: 1, endpoint: "messages", requested_model: "sonnet", served_model: "claude-sonnet-4-5", stop_reason: "end_turn", usage_output: 5, error_json: null });
+  expect(row!.usage_input).toBeGreaterThan(0);
+  expect(turns()).toEqual([expect.objectContaining({ id: row!.turn_id, started_seq: 1, ended_seq: 1, status: "completed" })]);
+  expect(c.store.conversation(row!.conversation_id)).toMatchObject({ session_id: SESSION_A, client: "claude_code", client_version: "2.0.14" });
+});
+
+test("count_tokens is recorded with endpoint count_tokens and no turn", async () => {
+  const res = await post("/v1/messages/count_tokens", JSON.stringify(body({ stream: undefined })));
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ input_tokens: expect.any(Number) });
+  expect(c.mock.calls[0]!.url).toBe("/v1/messages/count_tokens");
+  expect(rows()).toEqual([expect.objectContaining({ endpoint: "count_tokens", turn_id: null, usage_input: null, usage_output: null, stop_reason: null })]);
+  expect(turns()).toHaveLength(0);
+});
+
+test("upstream 500 passes through and is recorded as upstream.http_500 with no turn", async () => {
+  script[0] = line({ response: { status: 500 } });
+  const res = await post("/v1/messages", JSON.stringify(body()));
+  expect(res.status).toBe(500);
+  expect(await res.text()).toBe(c.mock.calls[0]!.response);
+  const [row] = rows();
+  expect(JSON.parse(row!.error_json)).toEqual({ code: "upstream.http_500", owner: "provider", retry: "backoff", status: 500 });
+  expect(row).toMatchObject({ turn_id: null, usage_input: null, cache_read: null, stop_reason: null });
+  expect(turns()).toHaveLength(0);
+  expect(c.logs).toEqual([expect.objectContaining({ code: "upstream.http_500" })]);
+});
+
+test("client disconnect mid-stream: row has client.aborted, stop_reason aborted, usage null", async () => {
+  hold = () => new Promise(() => {}); // the upstream never finishes the stream
+  const ac = new AbortController();
+  const res = await fetch(`${c.base}/v1/messages`, { method: "POST", headers: JSON_HDR, body: JSON.stringify(body({ stream: true })), signal: ac.signal });
+  expect(res.headers.get("content-type")).toBe("text/event-stream");
+  const first = await res.body!.getReader().read(); // the first frame arrived: we are mid-stream
+  expect(first.done).toBe(false);
+  ac.abort();
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  const [row] = rows();
+  expect(JSON.parse(row!.error_json)).toEqual({ code: "client.aborted", owner: "client", retry: "never" });
+  expect(row).toMatchObject({ stop_reason: "aborted", usage_input: null, usage_output: null, cache_read: null, cache_write: null, turn_id: null });
+  await vi.waitFor(() => expect(c.mock.calls[0]!.aborted).toBe(true)); // the upstream fetch was aborted too
+});
+
+test("two sessions interleaved: separate conversations, seq 1..n each, turns not mixed", async () => {
+  let release!: () => void;
+  const gate = { promise: new Promise<void>((r) => (release = r)), resolve: () => release() };
+  hold = (b) => (String(b.metadata?.user_id).includes(SESSION_A) ? gate.promise : undefined);
+  script.splice(0, 1, line({ response: { stopReason: "tool_use", content: [{ type: "tool_use", id: "toolu_a1", name: "Bash", input: { command: "ls" } }] } }), line(), line());
+  const a = post("/v1/messages", JSON.stringify(body({ stream: true }, SESSION_A)));
+  await vi.waitFor(() => expect(c.mock.calls).toHaveLength(1)); // A is streaming and held
+  await (await post("/v1/messages", JSON.stringify(body({}, SESSION_B)))).text();
+  await (await post("/v1/messages", JSON.stringify(body({ messages: [...body().messages, { role: "assistant", content: "hello" }, { role: "user", content: "more" }] }, SESSION_B)))).text();
+  expect(rows().map((r) => r.seq)).toEqual([1, 2]); // B finished while A is still open
+  gate.resolve();
+  const aText = await (await a).text();
+  expect(aText).toBe(c.mock.calls[0]!.response);
+  const all = rows();
+  expect(all).toHaveLength(3);
+  const convA = c.db.prepare("select id from conversations where session_id = ?").get(SESSION_A) as Obj;
+  const convB = c.db.prepare("select id from conversations where session_id = ?").get(SESSION_B) as Obj;
+  expect(all.filter((r) => r.conversation_id === convA.id).map((r) => r.seq)).toEqual([1]);
+  expect(all.filter((r) => r.conversation_id === convB.id).map((r) => r.seq)).toEqual([1, 2]);
+  const ts = turns();
+  expect(ts.filter((t) => t.conversation_id === convA.id)).toEqual([expect.objectContaining({ status: "open", started_seq: 1 })]);
+  expect(ts.filter((t) => t.conversation_id === convB.id).map((t) => [t.status, t.started_seq, t.ended_seq])).toEqual([["completed", 1, 1], ["completed", 2, 2]]);
+  for (const r of all) expect(ts.find((t) => t.id === r.turn_id)!.conversation_id).toBe(r.conversation_id);
+});
+
+test("the inbound x-api-key is not in request_json, the JSONL, or the log", async () => {
+  script[0] = line({ response: { status: 500 } }); // so the log has at least one entry
+  await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, "x-api-key": INBOUND_KEY, authorization: `Bearer ${INBOUND_KEY}` });
+  await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, "x-api-key": INBOUND_KEY });
+  const everything = [
+    JSON.stringify(rows()),
+    ...readdirSync(c.trajectoriesDir).map((f) => readFileSync(join(c.trajectoriesDir, f), "utf8")),
+    JSON.stringify(c.logs),
+  ].join("\n");
+  expect(c.logs.length).toBeGreaterThan(0);
+  expect(everything).not.toContain(INBOUND_KEY);
+  for (const call of c.mock.calls) {
+    expect((call.headers as Obj)["x-api-key"]).toBe(PROVIDER_KEYS.anthropic); // replaced, not forwarded
+    expect((call.headers as Obj).authorization).toBeUndefined();
+  }
+});

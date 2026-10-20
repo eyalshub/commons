@@ -1,0 +1,158 @@
+import { createServer as createHttpServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Catalog } from "../../src/catalog.ts";
+import type { Config } from "../../src/config.ts";
+import { openDb } from "../../src/db.ts";
+import { errorBody } from "../../src/errors.ts";
+import { RecordStore, type TypedError } from "../../src/record.ts";
+import { createServer } from "../../src/server.ts";
+import { TurnTracker } from "../../src/turns.ts";
+import { simulateCache, type FixtureLine } from "./replay.ts";
+
+type Obj = Record<string, any>;
+export type MockOptions = { hold?: (body: Obj) => Promise<void> | undefined }; // awaited after the first streamed frame
+
+const JSON_HDR = { "content-type": "application/json" };
+const codeFor = (status: number) => (status === 529 ? "overloaded_error" : status === 429 ? "rate_limit_error" : "api_error");
+const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+function anthropicFrames(model: string, content: Obj[], stopReason: string | null, usage: Obj): string[] {
+  const message = { id: "msg_mock", type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } };
+  const frames = [sse("message_start", { type: "message_start", message })];
+  content.forEach((block, index) => {
+    const start = block.type === "tool_use" ? { ...block, input: {} } : { ...block, text: "" };
+    frames.push(sse("content_block_start", { type: "content_block_start", index, content_block: start }));
+    const delta = block.type === "tool_use" ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) } : { type: "text_delta", text: block.text };
+    frames.push(sse("content_block_delta", { type: "content_block_delta", index, delta }));
+    frames.push(sse("content_block_stop", { type: "content_block_stop", index }));
+  });
+  frames.push(sse("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } }));
+  frames.push(sse("message_stop", { type: "message_stop" }));
+  return frames;
+}
+
+function openaiFrames(model: string, message: Obj, finishReason: string | null, usage: Obj, withUsage: boolean): string[] {
+  const chunk = (choices: unknown[], extra: Obj = {}) =>
+    `data: ${JSON.stringify({ id: "chatcmpl_mock", object: "chat.completion.chunk", created: 1760000000, model, choices, ...extra })}\n\n`;
+  const frames = [chunk([{ index: 0, delta: { role: "assistant" }, finish_reason: null }])];
+  if (typeof message.content === "string") frames.push(chunk([{ index: 0, delta: { content: message.content }, finish_reason: null }]));
+  (message.tool_calls ?? []).forEach((t: Obj, index: number) => frames.push(chunk([{ index: 0, delta: { tool_calls: [{ index, ...t }] }, finish_reason: null }])));
+  frames.push(chunk([{ index: 0, delta: {}, finish_reason: finishReason }]));
+  if (withUsage) frames.push(chunk([], { usage }));
+  frames.push("data: [DONE]\n\n");
+  return frames;
+}
+
+/** A provider that answers each call from the next fixture line (the last line repeats), with a simulated prompt cache. */
+export async function startMockUpstream(fixture: FixtureLine[], opts: MockOptions = {}): Promise<{ url: string; close(): Promise<void>; calls: Record<string, unknown>[] }> {
+  const calls: Record<string, unknown>[] = [];
+  const prev = new Map<string, Obj>(); // last body per model
+  const server = createHttpServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", async () => {
+      const body: Obj = JSON.parse(raw);
+      const line = fixture[Math.min(calls.length, fixture.length - 1)]!;
+      const call: Obj = { url: req.url, headers: req.headers, body, aborted: false, response: "" };
+      calls.push(call);
+      res.on("close", () => {
+        if (!res.writableFinished) call.aborted = true;
+      });
+      const send = (s: string) => {
+        call.response += s;
+        res.write(s);
+      };
+      const openai = (req.url ?? "").includes("/chat/completions");
+      const cache = simulateCache(prev.get(body.model), body);
+      prev.set(body.model, body);
+      if ((req.url ?? "").endsWith("/count_tokens")) {
+        res.writeHead(200, JSON_HDR);
+        send(JSON.stringify({ input_tokens: cache.input + cache.cache_read + cache.cache_write }));
+        return res.end();
+      }
+      const { status, stopReason, content } = line.response;
+      if (status !== 200) {
+        res.writeHead(status, JSON_HDR);
+        send(errorBody(openai ? "openai" : "anthropic", status, codeFor(status), `mock upstream answered ${status}`));
+        return res.end();
+      }
+      const output = line.response.usage.output ?? Math.ceil(JSON.stringify(content).length / 4);
+      const usage = openai
+        ? { prompt_tokens: cache.input + cache.cache_read + cache.cache_write, completion_tokens: output, prompt_tokens_details: { cached_tokens: cache.cache_read } }
+        : { input_tokens: cache.input, cache_read_input_tokens: cache.cache_read, cache_creation_input_tokens: cache.cache_write, output_tokens: output };
+      if (body.stream !== true) {
+        res.writeHead(200, JSON_HDR);
+        send(
+          JSON.stringify(
+            openai
+              ? { id: "chatcmpl_mock", object: "chat.completion", created: 1760000000, model: body.model, choices: [{ index: 0, message: content[0], finish_reason: stopReason }], usage }
+              : { id: "msg_mock", type: "message", role: "assistant", model: body.model, content, stop_reason: stopReason, stop_sequence: null, usage },
+          ),
+        );
+        return res.end();
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const frames = openai
+        ? openaiFrames(body.model, (content[0] as Obj) ?? {}, stopReason, usage, body.stream_options?.include_usage === true)
+        : anthropicFrames(body.model, content as Obj[], stopReason, usage);
+      send(frames[0]!);
+      await opts.hold?.(body);
+      for (const f of frames.slice(1)) send(f);
+      res.end();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    calls,
+    close: () =>
+      new Promise((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+  };
+}
+
+export const PROVIDER_KEYS = { anthropic: "sk-ant-fake1", openai: "sk-oa-fake2" }; // obviously fake, under 18 chars
+
+/** The real server on a random port, wired to a mock upstream, an in-memory db and a temp trajectories dir. */
+export async function startCommons(fixture: FixtureLine[], opts: MockOptions = {}) {
+  const mock = await startMockUpstream(fixture, opts);
+  const dir = mkdtempSync(join(tmpdir(), "commons-test-"));
+  const config: Config = {
+    port: 0,
+    data_dir: dir,
+    providers: { anthropic: { kind: "anthropic", key: PROVIDER_KEYS.anthropic, url: mock.url }, openai: { kind: "openai", key: PROVIDER_KEYS.openai, url: `${mock.url}/v1` } },
+    models: [
+      { name: "claude-sonnet-4-5", provider: "anthropic", tier: "code", price: { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 } },
+      { name: "claude-haiku-4-5", provider: "anthropic", tier: "fast", price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } },
+      { name: "gpt-5-codex", provider: "openai", tier: "code", price: { in: 1.25, out: 10, cache_read: 0.125 } },
+    ],
+    aliases: { sonnet: { model: "claude-sonnet-4-5" } },
+    defaults: { anthropic: "anthropic", openai: "openai" },
+    trajectory: { store_bodies: "full", mask_secrets: true },
+  };
+  const db = openDb(":memory:");
+  const trajectoriesDir = join(dir, "trajectories");
+  const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: true, ownSecrets: Object.values(PROVIDER_KEYS) });
+  const logs: TypedError[] = [];
+  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), log: (e) => logs.push(e) });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    mock,
+    db,
+    store,
+    logs,
+    trajectoriesDir,
+    async close() {
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+      await mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}

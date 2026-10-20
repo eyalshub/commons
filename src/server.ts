@@ -1,0 +1,130 @@
+import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { z } from "zod";
+import type { Catalog, Format, Resolved } from "./catalog.ts";
+import type { Config } from "./config.ts";
+import { errorBody } from "./errors.ts";
+import { forward } from "./forward.ts";
+import { identify } from "./identity.ts";
+import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
+import { deltaOf, type TurnTracker } from "./turns.ts";
+
+export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; log?: (e: TypedError) => void };
+
+const BODY_LIMIT = 20 * 1024 * 1024;
+const JSON_HDR = { "content-type": "application/json" };
+
+const ROUTES: Record<string, { format: Format; endpoint: RequestRecord["endpoint"] }> = {
+  "/v1/messages": { format: "anthropic", endpoint: "messages" },
+  "/v1/messages/count_tokens": { format: "anthropic", endpoint: "count_tokens" },
+  "/v1/chat/completions": { format: "openai", endpoint: "chat_completions" },
+};
+
+// unknown fields pass through untouched: the body is forwarded, not reshaped
+const SCHEMAS: Record<Format, z.ZodTypeAny> = {
+  anthropic: z
+    .object({ model: z.string(), messages: z.array(z.unknown()), system: z.unknown().optional(), tools: z.array(z.unknown()).optional(), stream: z.boolean().optional(), metadata: z.unknown().optional() })
+    .passthrough(),
+  openai: z.object({ model: z.string(), messages: z.array(z.unknown()), tools: z.array(z.unknown()).optional(), stream: z.boolean().optional() }).passthrough(),
+};
+
+function reply(res: ServerResponse, format: Format, status: number, code: string, message: string): void {
+  res.writeHead(status, JSON_HDR);
+  res.end(errorBody(format, status, code, message));
+}
+
+/** The whole body as text, or null once it passes the limit (the rest is drained and ignored). */
+function readBody(req: IncomingMessage): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      if (size > BODY_LIMIT) return;
+      size += c.length;
+      if (size > BODY_LIMIT) resolve(null);
+      else chunks.push(c);
+    });
+    req.on("end", () => resolve(size > BODY_LIMIT ? null : Buffer.concat(chunks).toString()));
+    req.on("error", reject);
+  });
+}
+
+const typed = (e: unknown, code: string): TypedError => {
+  const t = e as Partial<TypedError> & { message?: string };
+  return { code: t.code ?? code, owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: t.message };
+};
+
+async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const log = deps.log ?? ((e) => console.error(JSON.stringify(e)));
+  const url = (req.url ?? "").split("?")[0]!;
+  if (req.method === "GET" && url === "/health") {
+    res.writeHead(200, JSON_HDR);
+    return void res.end('{"ok":true}');
+  }
+  const route = req.method === "POST" ? ROUTES[url] : undefined;
+  if (!route) return reply(res, "anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
+  const { format, endpoint } = route;
+  const t0 = Date.now();
+
+  // 1. parse
+  const raw = await readBody(req);
+  if (raw === null) return reply(res, format, 413, "request_too_large", `body is over ${BODY_LIMIT} bytes`);
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return reply(res, format, 400, "invalid_json", "body is not valid JSON");
+  }
+  const checked = SCHEMAS[format].safeParse(json);
+  if (!checked.success) {
+    const issue = checked.error.issues[0]!;
+    return reply(res, format, 400, "invalid_request", `${issue.path.join(".") || "body"}: ${issue.message}`);
+  }
+  const body = checked.data as Record<string, unknown> & { model: string };
+
+  // 2. identity, 3. route
+  const identity = identify(req.headers, body, format);
+  let resolved: Resolved;
+  try {
+    resolved = deps.catalog.resolve(body.model, format);
+  } catch (e) {
+    return reply(res, format, 400, "model_unresolved", e instanceof Error ? e.message : String(e));
+  }
+  const delta = deltaOf(body, format);
+
+  // 5. forward; the inbound credential is dropped here. A client disconnect before the response ends aborts the upstream
+  // call: on Node 24 req "close" no longer fires once the body was consumed, so the response is watched instead.
+  const ac = new AbortController();
+  res.on("close", () => {
+    if (!res.writableFinished) ac.abort();
+  });
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
+  const captured = await forward({ resolved, format, body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
+  if (captured.error) log(captured.error);
+
+  // 6. record, 7. turns; failures here are logged, never sent to the client
+  const rec: RequestRecord = {
+    identity, at: new Date(t0).toISOString(), endpoint, origin: "client",
+    requestedModel: body.model, servedModel: resolved.model, servedProvider: captured.servedProvider, stream: captured.stream,
+    requestBody: body, responseBody: captured.responseBody, delta,
+    usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
+    stopReason: captured.summary.stopReason, error: captured.error,
+  };
+  try {
+    const { requestId, seq, conversationId } = deps.store.write(rec);
+    if (endpoint !== "count_tokens" && !captured.error && delta.kind !== "side_call") deps.turns.apply(conversationId, requestId, seq, delta, captured.summary);
+  } catch (e) {
+    log(typed(e, "record.turn_failed"));
+  }
+}
+
+/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health. Not listening yet. */
+export function createServer(deps: ServerDeps): Server {
+  return createHttpServer((req, res) => {
+    handle(deps, req, res).catch((e) => {
+      (deps.log ?? ((x) => console.error(JSON.stringify(x))))(typed(e, "server.internal"));
+      if (!res.headersSent) reply(res, "anthropic", 500, "internal_error", "unexpected failure");
+      else res.end();
+    });
+  });
+}
