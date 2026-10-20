@@ -11,7 +11,7 @@ The test helpers run fixtures through the real server against a mock provider wi
 ## 2. What it exports and who uses it
 
 From `src/server.ts`:
-- `type ServerDeps = { config, catalog, store, turns, log? }`; `log` defaults to one JSON line per `TypedError` on stderr.
+- `type ServerDeps = { config, catalog, store, turns, log?, onRequest? }`; `log` defaults to one JSON line per `TypedError` on stderr; `onRequest(status, rec)` (branch review) is called once per forwarded request with the upstream status and the `RequestRecord` about to be written, before the write, so `commons serve` can print a traffic line; it is not called for requests refused before forwarding.
 - `createServer(deps): http.Server`: not listening; `commons serve` (Task 10) calls `listen(config.port)`. Routes: `GET /health` → `{"ok":true}`; `POST /v1/messages`, `POST /v1/messages/count_tokens` (Anthropic format), `POST /v1/chat/completions` (OpenAI format); anything else 404.
 
 Request flow (spec §9), per POST: read body (20 MB limit) → `JSON.parse` → zod schema per format (`model: string`, `messages: array`, optional `system`/`tools`/`stream`/`metadata`; unknown fields pass through) on the parsed object, which is then forwarded **as parsed**, not as zod's output (`.passthrough()` reorders keys) → `identify` → `catalog.resolve` → `deltaOf` → `forward` with the `ServerResponse` as sink and an `AbortSignal` tied to the response's `close` → `store.write` → `turns.apply`, skipped for `count_tokens`, for any `captured.error`, and for side calls. The inbound `x-api-key` and `authorization` headers are removed before `forward` sees the headers; `forward` never reads them anyway.

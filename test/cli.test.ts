@@ -2,6 +2,7 @@ import { test, expect, vi } from "vitest";
 vi.setConfig({ testTimeout: 30_000 }); // each test spawns node, which can take several seconds on a busy Windows box
 import { execFileSync, spawn, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfigText } from "../src/config.ts";
@@ -173,4 +174,20 @@ test("cli: cost --last works in a shell without the provider key", () => {
   expect(r.status).toBe(0);
   expect(r.stderr).toBe("");
   expect(r.stdout).toMatch(/agent\s+\$0\.00/);
+});
+
+test("cli: serve on a port in use prints one line and exits 1", async () => {
+  const dir = tmp();
+  const blocker = createNetServer().listen(0, "127.0.0.1");
+  await new Promise((r) => blocker.once("listening", r));
+  const port = (blocker.address() as { port: number }).port;
+  writeFileSync(join(dir, "commons.yaml"), `port: ${port}\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value }\n`);
+  try {
+    const r = run(dir, "serve");
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toBe(`port ${port} is in use`);
+    expect(r.stdout).not.toMatch(/listening/);
+  } finally {
+    blocker.close();
+  }
 });

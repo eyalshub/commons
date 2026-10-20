@@ -198,3 +198,11 @@ test("project: the first non-null value wins, a later one never changes it", () 
   store.write(record({ identity: id("other") }));
   expect(store.conversation(identity.conversationId)!.project).toBe("shop");
 });
+
+test("error_json is masked like the bodies", () => {
+  const { store } = setup();
+  store.write(record({ error: { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: "connect OWNSECRETVALUE123456 failed" } }));
+  const [row] = store.requests(identity.conversationId);
+  expect(row!.error_json).not.toContain("OWNSECRETVALUE123456");
+  expect(JSON.parse(row!.error_json!)).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff" });
+});

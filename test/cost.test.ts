@@ -146,3 +146,10 @@ test("a partial override on an uncatalogued model leaves the row unknown and lis
   expect(z.lines[0]!.computed).toBeCloseTo(0.003, 9);
   expect(z.unknownModels).toEqual([]);
 });
+
+test("count_tokens rows are left out of the table, the totals and unknownModels", () => {
+  const r = priceRequests([row(1), row(2, { endpoint: "count_tokens", served_model: "mystery-9", usage_input: null, usage_output: null, cache_read: null, cache_write: null })], catalog);
+  expect(r.lines.map((l) => l.seq)).toEqual([1]);
+  expect(r.unknownModels).toEqual([]);
+  expect(renderCostTable(r)).not.toMatch(/mystery-9/);
+});

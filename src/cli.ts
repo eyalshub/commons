@@ -71,7 +71,12 @@ function serve(): void {
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
   const store = new RecordStore(openDb(dbPath), opts);
-  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store) });
+  const server = createServer({
+    config, catalog: new Catalog(config), store, turns: new TurnTracker(store),
+    // one line per completed request so traffic is visible without `cost`; never a body or a header
+    onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
+  });
+  server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     const port = (server.address() as AddressInfo).port;
     console.log(

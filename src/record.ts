@@ -153,7 +153,7 @@ export class RecordStore {
         opts.storeBodies === "full" ? responseJson : null,
         opts.storeBodies === "none" ? null : deltaJson,
         rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.costUsd,
-        rec.firstByteMs, rec.durationMs, rec.stopReason, rec.error ? JSON.stringify(rec.error) : null,
+        rec.firstByteMs, rec.durationMs, rec.stopReason, rec.error ? this.json(rec.error) : null, // masked: upstream.unreachable carries the fetch message
       );
       line.seq = seq;
       mkdirSync(opts.trajectoriesDir, { recursive: true });

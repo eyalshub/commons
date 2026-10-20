@@ -8,7 +8,7 @@ import { identify } from "./identity.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
-export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; log?: (e: TypedError) => void };
+export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; log?: (e: TypedError) => void; onRequest?: (status: number, rec: RequestRecord) => void };
 
 const BODY_LIMIT = 20 * 1024 * 1024;
 const JSON_HDR = { "content-type": "application/json" };
@@ -118,6 +118,7 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error,
   };
+  deps.onRequest?.(captured.status, rec);
   try {
     const { requestId, seq, conversationId } = deps.store.write(rec);
     if (endpoint !== "count_tokens" && !captured.error && delta.kind !== "side_call") deps.turns.apply(conversationId, requestId, seq, delta, captured.summary);

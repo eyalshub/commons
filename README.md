@@ -16,7 +16,7 @@ npm install
 npx commons init
 ```
 
-This writes `commons.yaml` in the current directory from the example configuration and refuses to overwrite an existing file. Providers whose key is not in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`) are commented out; the local Ollama entry is always on. Keys are referenced as `$NAME` and read from the environment at start; they never land in the SQLite file. Edit the `models` list to add the models you use with their prices in USD per million tokens, and declare a `tier` for each one (Commons never guesses it from the name). `commons.example.yaml` shows every option.
+Export your provider key first (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`): `init` writes `commons.yaml` in the current directory from the example configuration, comments out every provider whose key is not in your environment, and refuses to overwrite an existing file; the local Ollama entry is always on. Keys are referenced as `$NAME` and read from the environment at start; they never land in the SQLite file. `serve` needs the key, `cost` does not. The model names in the generated file are examples: the first `commons cost` prints the exact model ids your agent used, so you can add them to the `models` list with their prices in USD per million tokens and a `tier` for each one (Commons never guesses it from the name). `commons.example.yaml` shows every option.
 
 ## Run
 
@@ -32,7 +32,7 @@ commons listening on http://localhost:4000
   OPENAI_BASE_URL=http://localhost:4000/v1
 ```
 
-Recordings go to `data_dir` (default `~/.commons`): `commons.db` and one `trajectories/<conversation>.jsonl` per conversation. The port listens on loopback only.
+Recordings go to `data_dir` (default `~/.commons`): `commons.db` and one `trajectories/<conversation>.jsonl` per conversation. The port listens on loopback only, and a port already in use exits with `port <n> is in use`. Each completed request prints one line, `<status> <model> <input|cache_read|output> tokens <ms> ms`, so you can watch traffic without running `cost`; bodies and headers are never printed.
 
 ## Point Claude Code at it
 

@@ -22,6 +22,7 @@ function compute(u: Usage, price: PriceOverride | undefined): number | null {
 export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): CostResult {
   const result: CostResult = { lines: [], agent: 0, overhead: 0, unknownModels: [] };
   for (const r of rows) {
+    if (r.endpoint === "count_tokens") continue; // a token count has no usage and is never spend
     const price = catalog.price(r.served_model);
     const usage = usageOf(r);
     const merged = override ? { ...price, ...override } : price;

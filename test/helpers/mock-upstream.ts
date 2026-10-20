@@ -8,12 +8,12 @@ import type { Config } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { errorBody } from "../../src/errors.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
-import { createServer } from "../../src/server.ts";
+import { createServer, type ServerDeps } from "../../src/server.ts";
 import { TurnTracker } from "../../src/turns.ts";
 import { simulateCache, type FixtureLine } from "./replay.ts";
 
 type Obj = Record<string, any>;
-export type MockOptions = { hold?: (body: Obj) => Promise<void> | undefined }; // awaited after the first streamed frame
+export type MockOptions = { hold?: (body: Obj) => Promise<void> | undefined; onRequest?: ServerDeps["onRequest"] }; // awaited after the first streamed frame
 
 const JSON_HDR = { "content-type": "application/json" };
 const codeFor = (status: number) => (status === 529 ? "overloaded_error" : status === 429 ? "rate_limit_error" : "api_error");
@@ -139,7 +139,7 @@ export async function startCommons(fixture: FixtureLine[], opts: MockOptions & {
   const trajectoriesDir = join(dir, "trajectories");
   const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
   const logs: TypedError[] = [];
-  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), log: (e) => logs.push(e) });
+  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), log: (e) => logs.push(e), onRequest: opts.onRequest });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return {
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,

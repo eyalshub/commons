@@ -42,11 +42,13 @@ function body(over: Obj = {}, session = SESSION_A): Obj {
 const script: FixtureLine[] = [];
 let hold: MockOptions["hold"];
 let c: Awaited<ReturnType<typeof startCommons>>;
+const seen: [number, string][] = []; // what `serve` prints per completed request: status and served model
 
 beforeEach(async () => {
   script.splice(0, script.length, line());
   hold = undefined;
-  c = await startCommons(script, { hold: (b) => hold?.(b) });
+  seen.length = 0;
+  c = await startCommons(script, { hold: (b) => hold?.(b), onRequest: (status, rec) => seen.push([status, rec.servedModel]) });
 });
 afterEach(() => c.close());
 
@@ -200,4 +202,10 @@ test("the inbound x-api-key is not in request_json, the JSONL, or the log", asyn
     expect((call.headers as Obj)["x-api-key"]).toBe(PROVIDER_KEYS.anthropic); // replaced, not forwarded
     expect((call.headers as Obj).authorization).toBeUndefined();
   }
+});
+
+test("onRequest is called once per completed request with the upstream status and the served model", async () => {
+  await post("/v1/messages", JSON.stringify(body()));
+  await post("/v1/messages", "{not json");
+  expect(seen).toEqual([[200, "claude-sonnet-4-5"]]);
 });
