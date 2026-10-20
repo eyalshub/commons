@@ -1,0 +1,203 @@
+import type { Format, Resolved } from "./catalog.ts";
+import type { TypedError, Usage } from "./record.ts";
+import { sseEvents } from "./sse.ts";
+import type { ResponseSummary } from "./turns.ts";
+
+export type UpstreamRequest = {
+  resolved: Resolved;
+  format: Format;
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+  signal: AbortSignal;
+  endpoint?: "messages" | "count_tokens"; // anthropic only; default messages
+};
+
+export type Captured = {
+  status: number;
+  stream: boolean;
+  summary: ResponseSummary;
+  usage: Usage;
+  costUsd: number | null;
+  servedProvider: string;
+  firstByteMs: number | null;
+  responseBody: unknown | null;
+  error: TypedError | null;
+};
+
+type Sink = { writeHead(status: number, headers: Record<string, string>): void; write(chunk: Uint8Array): void; end(): void };
+type Obj = Record<string, any>;
+
+const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+const nullUsage = (): Usage => ({ input: null, output: null, cache_read: null, cache_write: null });
+const parseArgs = (s: string): unknown => { try { return JSON.parse(s); } catch { return s; } };
+
+/** The body as sent upstream: the plan's allowed edits only; the input is not touched. */
+export function prepareBody(req: UpstreamRequest): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...req.body, model: req.resolved.model };
+  const { kind, url } = req.resolved.provider;
+  if (kind === "openai" && out.stream === true) out.stream_options = { ...(out.stream_options as Obj), include_usage: true };
+  if (url?.includes("openrouter.ai")) out.usage = { ...(out.usage as Obj), include: true };
+  return out;
+}
+
+function upstreamUrl(req: UpstreamRequest): string {
+  const { kind, url } = req.resolved.provider;
+  if (kind === "anthropic") return `${url ?? "https://api.anthropic.com"}/v1/messages${req.endpoint === "count_tokens" ? "/count_tokens" : ""}`;
+  return `${url ?? "https://api.openai.com/v1"}/chat/completions`;
+}
+
+/** Outbound headers: the inbound credential is dropped here and never seen again. */
+function upstreamHeaders(req: UpstreamRequest): Record<string, string> {
+  const { kind, key } = req.resolved.provider;
+  const h: Record<string, string> = { "content-type": req.headers["content-type"] ?? "application/json", accept: req.headers.accept ?? "*/*" };
+  if (kind === "anthropic") {
+    h["anthropic-version"] = req.headers["anthropic-version"] ?? "2023-06-01";
+    if (req.headers["anthropic-beta"]) h["anthropic-beta"] = req.headers["anthropic-beta"];
+    if (key) h["x-api-key"] = key;
+  } else if (key) h.authorization = `Bearer ${key}`;
+  return h;
+}
+
+/** Usage from an Anthropic `usage` object or an OpenAI one; fields absent stay as they were. */
+function fillUsage(u: Usage, raw: Obj | undefined) {
+  if (!raw) return;
+  u.input = num(raw.input_tokens) ?? num(raw.prompt_tokens) ?? u.input;
+  u.output = num(raw.output_tokens) ?? num(raw.completion_tokens) ?? u.output;
+  u.cache_write = num(raw.cache_creation_input_tokens) ?? u.cache_write;
+  u.cache_read = num(raw.cache_read_input_tokens) ?? num(raw.prompt_tokens_details?.cached_tokens) ?? u.cache_read;
+}
+
+/** Summary of a complete (non-stream shaped) body of either format. */
+function summarize(body: Obj, kind: Format): ResponseSummary {
+  if (kind === "anthropic") {
+    const content: Obj[] = Array.isArray(body.content) ? body.content : [];
+    return {
+      text: content.filter((b) => b.type === "text").map((b) => b.text ?? "").join(""),
+      toolCalls: content.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, name: b.name, arguments: b.input })),
+      stopReason: typeof body.stop_reason === "string" ? body.stop_reason : null,
+    };
+  }
+  const choice: Obj = body.choices?.[0] ?? {};
+  const msg: Obj = choice.message ?? {};
+  return {
+    text: typeof msg.content === "string" ? msg.content : "",
+    toolCalls: (msg.tool_calls ?? []).map((t: Obj) => ({ id: t.id, name: t.function?.name, arguments: parseArgs(t.function?.arguments ?? "") })),
+    stopReason: typeof choice.finish_reason === "string" ? choice.finish_reason : null,
+  };
+}
+
+/** Assembles a stream into the non-stream body shape. `done` is true once the terminal frame was seen. */
+function assembler(kind: Format) {
+  const usage = nullUsage();
+  let done = false;
+  let cost: number | null = null;
+  let provider: string | null = null;
+  if (kind === "anthropic") {
+    const body: Obj = { content: [] };
+    const partial: string[] = [];
+    return {
+      usage, body, get done() { return done; }, get cost() { return cost; }, get provider() { return provider; },
+      feed(ev: Obj | "[DONE]") {
+        if (ev === "[DONE]") return;
+        switch (ev.type) {
+          case "message_start": Object.assign(body, ev.message, { content: [] }); fillUsage(usage, ev.message?.usage); break;
+          case "content_block_start": body.content[ev.index] = { ...ev.content_block }; partial[ev.index] = ""; break;
+          case "content_block_delta":
+            if (ev.delta?.type === "text_delta") body.content[ev.index].text += ev.delta.text;
+            else if (ev.delta?.type === "input_json_delta") partial[ev.index] += ev.delta.partial_json;
+            break;
+          case "content_block_stop": if (body.content[ev.index]?.type === "tool_use" && partial[ev.index]) body.content[ev.index].input = parseArgs(partial[ev.index]); break;
+          case "message_delta": Object.assign(body, ev.delta); Object.assign((body.usage ??= {}), ev.usage); fillUsage(usage, ev.usage); break;
+          case "message_stop": done = true; break;
+        }
+      },
+    };
+  }
+  const message: Obj = { role: "assistant", content: null };
+  const body: Obj = { object: "chat.completion", choices: [{ index: 0, message, finish_reason: null }] };
+  return {
+    usage, body, get done() { return done; }, get cost() { return cost; }, get provider() { return provider; },
+    feed(ev: Obj | "[DONE]") {
+      if (ev === "[DONE]") { done = true; return; }
+      const { choices, usage: u, ...rest } = ev;
+      Object.assign(body, rest, { object: "chat.completion" });
+      if (typeof rest.provider === "string") provider = rest.provider;
+      if (u) { fillUsage(usage, u); cost = num(u.cost) ?? cost; body.usage = u; }
+      const delta: Obj = choices?.[0]?.delta ?? {};
+      if (typeof delta.content === "string") message.content = (message.content ?? "") + delta.content;
+      for (const t of delta.tool_calls ?? []) {
+        const calls: Obj[] = (message.tool_calls ??= []);
+        const cur = (calls[t.index] ??= { id: t.id, type: "function", function: { name: "", arguments: "" } });
+        if (t.id) cur.id = t.id;
+        if (t.function?.name) cur.function.name = t.function.name;
+        cur.function.arguments += t.function?.arguments ?? "";
+      }
+      if (choices?.[0]?.finish_reason) body.choices[0].finish_reason = choices[0].finish_reason;
+    },
+  };
+}
+
+export async function forward(req: UpstreamRequest, sink: Sink): Promise<Captured> {
+  const kind = req.resolved.provider.kind;
+  const stream = req.body.stream === true;
+  const cap: Captured = {
+    status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
+    servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null,
+  };
+  const t0 = Date.now();
+  const aborted = (): TypedError | null => (req.signal.aborted ? { code: "client.aborted", owner: "client", retry: "never" } : null);
+  try {
+    const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req)), signal: req.signal });
+    cap.status = res.status;
+    const outHeaders: Record<string, string> = {};
+    for (const name of ["content-type", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
+    sink.writeHead(res.status, outHeaders);
+    // every byte goes to the sink first; the same bytes are then parsed
+    const tapped = (res.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() })).pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, ctrl) { cap.firstByteMs ??= Date.now() - t0; sink.write(chunk); ctrl.enqueue(chunk); } }),
+    );
+    const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
+    if (isSse) {
+      const a = assembler(kind);
+      try {
+        for await (const ev of sseEvents(tapped)) a.feed(ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data));
+      } catch (e) {
+        if (!aborted()) cap.error = { code: "upstream.stream_closed", owner: "provider", retry: "unknown" };
+      }
+      cap.responseBody = a.body;
+      cap.summary = summarize(a.body, kind);
+      cap.usage = a.usage;
+      cap.costUsd = a.cost;
+      if (a.provider) cap.servedProvider = a.provider;
+      if (!a.done && !cap.error) cap.error = aborted() ?? { code: "upstream.stream_closed", owner: "provider", retry: "unknown" };
+    } else {
+      const parts: Uint8Array[] = [];
+      for await (const c of tapped) parts.push(c);
+      const text = Buffer.concat(parts).toString();
+      try { cap.responseBody = JSON.parse(text); } catch { cap.responseBody = text; }
+      if (!res.ok) {
+        cap.error = { code: `upstream.http_${res.status}`, owner: "provider", retry: res.status === 429 || res.status >= 500 ? "backoff" : "never", status: res.status };
+      } else if (req.endpoint !== "count_tokens" && cap.responseBody && typeof cap.responseBody === "object") {
+        const body = cap.responseBody as Obj;
+        cap.summary = summarize(body, kind);
+        fillUsage(cap.usage, body.usage);
+        cap.costUsd = num(body.usage?.cost);
+        if (typeof body.provider === "string") cap.servedProvider = body.provider;
+      }
+    }
+  } catch (e) {
+    cap.error = aborted() ?? { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: e instanceof Error ? e.message : String(e) };
+    if (cap.status === 0 && !aborted()) {
+      cap.status = 502;
+      sink.writeHead(502, { "content-type": "application/json" });
+      sink.write(Buffer.from(JSON.stringify({ type: "error", error: { type: cap.error.code, message: cap.error.message } })));
+    }
+  }
+  if (cap.error) {
+    if (cap.error.code === "client.aborted" || cap.error.code === "upstream.stream_closed") cap.summary.stopReason = "aborted";
+    cap.usage = nullUsage();
+    cap.costUsd = null;
+  }
+  sink.end();
+  return cap;
+}

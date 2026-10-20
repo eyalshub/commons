@@ -1,0 +1,305 @@
+import { test, expect, beforeAll, afterAll } from "vitest";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Resolved } from "../src/catalog.ts";
+import { forward, prepareBody, type Captured, type UpstreamRequest } from "../src/forward.ts";
+
+// --- mock upstream: one script at a time, set by each test -----------------
+
+type Script = {
+  status?: number;
+  contentType?: string;
+  body?: string; // whole body
+  frames?: string[]; // written one by one
+  delayMs?: number; // before the headers
+  dieAfterFrames?: boolean; // destroy the socket after the frames instead of ending
+  hang?: boolean; // never end
+};
+
+let server: Server;
+let base: string;
+let script: Script = {};
+let received: { url: string; headers: IncomingMessage["headers"]; body: unknown } | null = null;
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      received = { url: req.url ?? "", headers: req.headers, body: raw ? JSON.parse(raw) : null };
+      setTimeout(() => {
+        res.writeHead(script.status ?? 200, { "content-type": script.contentType ?? "application/json" });
+        if (script.body !== undefined) res.write(script.body);
+        for (const f of script.frames ?? []) res.write(f);
+        if (script.hang) return;
+        if (script.dieAfterFrames) setTimeout(() => res.destroy(), 30); // headers and frames are flushed first
+        else res.end();
+      }, script.delayMs ?? 0);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+});
+
+afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+});
+
+// --- helpers ----------------------------------------------------------------
+
+function resolved(kind: "anthropic" | "openai", url = base, providerName: string = kind): Resolved {
+  return { requested: "x", model: "served-model", providerName, provider: { kind, key: "sk-test-provider-key", url }, source: "catalog" };
+}
+
+function req(over: Partial<UpstreamRequest> & { kind?: "anthropic" | "openai"; url?: string }): UpstreamRequest {
+  const kind = over.kind ?? "anthropic";
+  return {
+    resolved: resolved(kind, over.url ?? base, over.url?.includes("openrouter") ? "openrouter" : kind),
+    format: kind,
+    body: { model: "x", messages: [{ role: "user", content: "hi" }] },
+    headers: { "content-type": "application/json" },
+    signal: new AbortController().signal,
+    ...over,
+  };
+}
+
+function sink() {
+  const chunks: Uint8Array[] = [];
+  const s = {
+    status: 0,
+    headers: {} as Record<string, string>,
+    ended: false,
+    writeHead(status: number, headers: Record<string, string>) { s.status = status; s.headers = headers; },
+    write(c: Uint8Array) { chunks.push(c); },
+    end() { s.ended = true; },
+    text: () => Buffer.concat(chunks).toString(),
+  };
+  return s;
+}
+
+const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const chunk = (data: unknown) => `data: ${typeof data === "string" ? data : JSON.stringify(data)}\n\n`;
+
+const anthropicScript = [
+  sse("message_start", { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "served-model", content: [], usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 90, output_tokens: 1 } } }),
+  sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+  sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } }),
+  sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } }),
+  sse("content_block_stop", { type: "content_block_stop", index: 0 }),
+  sse("content_block_start", { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "add", input: {} } }),
+  sse("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"a":' } }),
+  sse("content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "1}" } }),
+  sse("content_block_stop", { type: "content_block_stop", index: 1 }),
+  sse("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 7 } }),
+  sse("message_stop", { type: "message_stop" }),
+];
+
+const openaiScript = [
+  chunk({ id: "c1", object: "chat.completion.chunk", model: "served-model", choices: [{ index: 0, delta: { role: "assistant", content: "Hi" }, finish_reason: null }] }),
+  chunk({ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "add", arguments: '{"a"' } }] }, finish_reason: null }] }),
+  chunk({ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: "call_2", type: "function", function: { name: "sub", arguments: "{}" } }] }, finish_reason: null }] }),
+  chunk({ id: "c1", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ":1}" } }] }, finish_reason: null }] }),
+  chunk({ id: "c1", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+  chunk({ id: "c1", choices: [], usage: { prompt_tokens: 12, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 4 } } }),
+  chunk("[DONE]"),
+];
+
+const nullUsage = { input: null, output: null, cache_read: null, cache_write: null };
+
+// --- prepareBody --------------------------------------------------------------
+
+test("prepareBody: anthropic passthrough changes only the model", () => {
+  const body = { model: "sonnet", max_tokens: 5, stream: true, messages: [{ role: "user", content: "hi" }], tools: [{ name: "t" }], metadata: { user_id: "u" } };
+  const out = prepareBody(req({ body }));
+  expect(out).toEqual({ ...body, model: "served-model" });
+  expect(body.model).toBe("sonnet"); // input untouched
+});
+
+test("prepareBody: openai stream adds stream_options.include_usage=true; non-stream adds nothing", () => {
+  const streamed = prepareBody(req({ kind: "openai", body: { model: "x", stream: true, messages: [] } }));
+  expect(streamed).toEqual({ model: "served-model", stream: true, messages: [], stream_options: { include_usage: true } });
+  const plain = prepareBody(req({ kind: "openai", body: { model: "x", messages: [] } }));
+  expect(plain).toEqual({ model: "served-model", messages: [] });
+});
+
+test("prepareBody: openrouter adds usage.include=true", () => {
+  const out = prepareBody(req({ kind: "openai", url: "https://openrouter.ai/api/v1", body: { model: "x", messages: [] } }));
+  expect(out).toEqual({ model: "served-model", messages: [], usage: { include: true } });
+});
+
+// --- headers ------------------------------------------------------------------
+
+test("headers: inbound x-api-key and authorization are replaced by the provider key; anthropic-version and anthropic-beta pass through", async () => {
+  script = { body: JSON.stringify({ type: "message", content: [], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) };
+  await forward(req({ headers: { "content-type": "application/json", "x-api-key": "client-secret", authorization: "Bearer client-secret", "anthropic-version": "2024-01-01", "anthropic-beta": "tools-2024" } }), sink());
+  expect(received?.headers["x-api-key"]).toBe("sk-test-provider-key");
+  expect(received?.headers.authorization).toBeUndefined();
+  expect(received?.headers["anthropic-version"]).toBe("2024-01-01");
+  expect(received?.headers["anthropic-beta"]).toBe("tools-2024");
+  expect(received?.url).toBe("/v1/messages");
+
+  await forward(req({ kind: "openai", headers: { "content-type": "application/json", authorization: "Bearer client-secret" } }), sink());
+  expect(received?.headers.authorization).toBe("Bearer sk-test-provider-key");
+  expect(received?.headers["x-api-key"]).toBeUndefined();
+  expect(received?.headers["anthropic-version"]).toBeUndefined();
+  expect(received?.url).toBe("/chat/completions");
+
+  await forward(req({ headers: { "content-type": "application/json" } }), sink());
+  expect(received?.headers["anthropic-version"]).toBe("2023-06-01");
+});
+
+// --- streams ----------------------------------------------------------------
+
+test("anthropic stream: captures text, tool_use input (joined json deltas), stop_reason, usage from message_start + message_delta; bytes reach the sink unchanged", async () => {
+  script = { contentType: "text/event-stream", frames: anthropicScript };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.status).toBe(200);
+  expect(s.headers["content-type"]).toBe("text/event-stream");
+  expect(s.ended).toBe(true);
+  expect(s.text()).toBe(anthropicScript.join(""));
+  expect(cap.status).toBe(200);
+  expect(cap.stream).toBe(true);
+  expect(cap.summary).toEqual({ text: "Hello", toolCalls: [{ id: "toolu_1", name: "add", arguments: { a: 1 } }], stopReason: "tool_use" });
+  expect(cap.usage).toEqual({ input: 10, output: 7, cache_read: 90, cache_write: 5 });
+  expect(cap.error).toBeNull();
+  expect(cap.costUsd).toBeNull();
+  expect(cap.servedProvider).toBe("anthropic");
+  expect(cap.responseBody).toMatchObject({ type: "message", stop_reason: "tool_use", content: [{ type: "text", text: "Hello" }, { type: "tool_use", id: "toolu_1", name: "add", input: { a: 1 } }], usage: { input_tokens: 10, output_tokens: 7 } });
+});
+
+test("openai stream: accumulates tool_calls by index, reads usage from the final chunk, stops at [DONE]", async () => {
+  script = { contentType: "text/event-stream", frames: openaiScript };
+  const s = sink();
+  const cap = await forward(req({ kind: "openai", body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.text()).toBe(openaiScript.join(""));
+  expect(cap.summary).toEqual({ text: "Hi", toolCalls: [{ id: "call_1", name: "add", arguments: { a: 1 } }, { id: "call_2", name: "sub", arguments: {} }], stopReason: "tool_calls" });
+  expect(cap.usage).toEqual({ input: 12, output: 8, cache_read: 4, cache_write: null });
+  expect(cap.error).toBeNull();
+  expect(cap.responseBody).toMatchObject({ object: "chat.completion", choices: [{ message: { role: "assistant", content: "Hi", tool_calls: [{ id: "call_1", function: { name: "add", arguments: '{"a":1}' } }, { id: "call_2" }] }, finish_reason: "tool_calls" }] });
+});
+
+test("openrouter: servedProvider from the response `provider` field and costUsd from usage.cost", async () => {
+  const url = `${base}/openrouter.ai`;
+  script = { contentType: "text/event-stream", frames: [
+    chunk({ id: "c1", provider: "DeepInfra", choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }),
+    chunk({ id: "c1", provider: "DeepInfra", choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, cost: 0.00042 } }),
+    chunk("[DONE]"),
+  ] };
+  const cap = await forward(req({ kind: "openai", url, body: { model: "x", stream: true, messages: [] } }), sink());
+  expect(received?.body).toMatchObject({ usage: { include: true }, stream_options: { include_usage: true } });
+  expect(cap.servedProvider).toBe("DeepInfra");
+  expect(cap.costUsd).toBe(0.00042);
+  expect(cap.usage).toEqual({ input: 3, output: 1, cache_read: null, cache_write: null });
+
+  script = { body: JSON.stringify({ id: "c2", provider: "Fireworks", choices: [{ index: 0, message: { role: "assistant", content: "x" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 1, cost: 0.001 } }) };
+  const plain = await forward(req({ kind: "openai", url, body: { model: "x", messages: [] } }), sink());
+  expect(plain.servedProvider).toBe("Fireworks");
+  expect(plain.costUsd).toBe(0.001);
+});
+
+// --- non-stream ---------------------------------------------------------------
+
+test("non-stream json: usage and stop reason from the body; responseBody kept", async () => {
+  const body = { id: "msg_2", type: "message", role: "assistant", content: [{ type: "text", text: "Hey" }, { type: "tool_use", id: "toolu_2", name: "add", input: { a: 2 } }], stop_reason: "tool_use", usage: { input_tokens: 4, output_tokens: 3 } };
+  script = { body: JSON.stringify(body) };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", messages: [] } }), s);
+  expect(s.status).toBe(200);
+  expect(s.text()).toBe(JSON.stringify(body));
+  expect(cap.stream).toBe(false);
+  expect(cap.responseBody).toEqual(body);
+  expect(cap.summary).toEqual({ text: "Hey", toolCalls: [{ id: "toolu_2", name: "add", arguments: { a: 2 } }], stopReason: "tool_use" });
+  expect(cap.usage).toEqual({ input: 4, output: 3, cache_read: null, cache_write: null });
+  expect(cap.servedProvider).toBe("anthropic");
+
+  const oa = { id: "c3", choices: [{ index: 0, message: { role: "assistant", content: "Yo", tool_calls: [{ id: "call_3", type: "function", function: { name: "sub", arguments: '{"b":3}' } }] }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2 } };
+  script = { body: JSON.stringify(oa) };
+  const cap2 = await forward(req({ kind: "openai", body: { model: "x", messages: [] } }), sink());
+  expect(cap2.summary).toEqual({ text: "Yo", toolCalls: [{ id: "call_3", name: "sub", arguments: { b: 3 } }], stopReason: "stop" });
+  expect(cap2.usage).toEqual({ input: 5, output: 2, cache_read: null, cache_write: null });
+});
+
+// --- failures -----------------------------------------------------------------
+
+test("stream dies before usage: usage all null, stopReason 'aborted', error upstream.stream_closed owner provider retry unknown", async () => {
+  script = { contentType: "text/event-stream", frames: anthropicScript.slice(0, 4), dieAfterFrames: true };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.text()).toBe(anthropicScript.slice(0, 4).join(""));
+  expect(s.ended).toBe(true);
+  expect(cap.usage).toEqual(nullUsage);
+  expect(cap.summary.stopReason).toBe("aborted");
+  expect(cap.summary.text).toBe("Hello");
+  expect(cap.error).toEqual({ code: "upstream.stream_closed", owner: "provider", retry: "unknown" });
+
+  // an openai stream that ends cleanly but before [DONE] is the same case
+  script = { contentType: "text/event-stream", frames: openaiScript.slice(0, 2) };
+  const cap2 = await forward(req({ kind: "openai", body: { model: "x", stream: true, messages: [] } }), sink());
+  expect(cap2.usage).toEqual(nullUsage);
+  expect(cap2.summary.stopReason).toBe("aborted");
+  expect(cap2.error?.code).toBe("upstream.stream_closed");
+});
+
+test("upstream 429: status and body pass through unchanged; error upstream.http_429 retry backoff; 400 → retry never", async () => {
+  const body = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } });
+  script = { status: 429, body };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(s.status).toBe(429);
+  expect(s.text()).toBe(body);
+  expect(s.ended).toBe(true);
+  expect(cap.status).toBe(429);
+  expect(cap.error).toEqual({ code: "upstream.http_429", owner: "provider", retry: "backoff", status: 429 });
+  expect(cap.usage).toEqual(nullUsage);
+  expect(cap.summary.stopReason).toBeNull();
+  expect(cap.responseBody).toEqual(JSON.parse(body));
+
+  script = { status: 400, body: "nope" };
+  const cap2 = await forward(req({}), sink());
+  expect(cap2.error).toEqual({ code: "upstream.http_400", owner: "provider", retry: "never", status: 400 });
+  expect(cap2.responseBody).toBe("nope");
+
+  script = { status: 503, body: "" };
+  const cap3 = await forward(req({}), sink());
+  expect(cap3.error?.retry).toBe("backoff");
+});
+
+test("firstByteMs measured at the first upstream byte", async () => {
+  script = { body: JSON.stringify({ type: "message", content: [], stop_reason: "end_turn", usage: {} }), delayMs: 80 };
+  const cap = await forward(req({}), sink());
+  expect(cap.firstByteMs).toBeGreaterThanOrEqual(60);
+  expect(cap.firstByteMs).toBeLessThan(2000);
+  expect(cap.usage).toEqual(nullUsage); // empty usage object fills nothing
+});
+
+test("client abort: signal aborts the upstream fetch; error client.aborted", async () => {
+  script = { contentType: "text/event-stream", frames: anthropicScript.slice(0, 3), hang: true };
+  const ac = new AbortController();
+  const s = sink();
+  const original = s.write;
+  s.write = (c) => { original(c); ac.abort(); }; // abort as soon as the first bytes arrive
+  const cap: Captured = await forward(req({ body: { model: "x", stream: true, messages: [] }, signal: ac.signal }), s);
+  expect(cap.error).toEqual({ code: "client.aborted", owner: "client", retry: "never" });
+  expect(cap.summary.stopReason).toBe("aborted");
+  expect(cap.usage).toEqual(nullUsage);
+  expect(s.ended).toBe(true);
+
+  // already aborted before the call: nothing is sent upstream
+  received = null;
+  const pre = new AbortController();
+  pre.abort();
+  const cap2 = await forward(req({ signal: pre.signal }), sink());
+  expect(cap2.error?.code).toBe("client.aborted");
+  expect(received).toBeNull();
+});
+
+test("upstream unreachable: 502 to the client, error upstream.unreachable retry backoff", async () => {
+  const s = sink();
+  const cap = await forward(req({ url: "http://127.0.0.1:1" }), s);
+  expect(s.status).toBe(502);
+  expect(s.ended).toBe(true);
+  expect(cap.status).toBe(502);
+  expect(cap.error).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff" });
+});
