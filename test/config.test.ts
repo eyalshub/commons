@@ -151,3 +151,9 @@ test("defaultConfigText contains a memory block with embedding commented out", (
   // without the anthropic key its model lines are off and the first fast model is openrouter's
   expect(loadConfig(write(defaultConfigText({ OPENROUTER_API_KEY: "x" })), { OPENROUTER_API_KEY: "x" }).memory.judge_model).toBe("deepseek/deepseek-v4-flash");
 });
+
+test("quiet_minutes, max_memories_per_pass and inject_limit must be positive integers", () => {
+  expect(() => loadConfig(write(base + "memory: { inject_limit: 0 }\n"), { A: "k" })).toThrow(/^memory\.inject_limit: /);
+  expect(() => loadConfig(write(base + "memory: { quiet_minutes: -1 }\n"), { A: "k" })).toThrow(/^memory\.quiet_minutes: /);
+  expect(() => loadConfig(write(base + "memory: { max_memories_per_pass: 1.5 }\n"), { A: "k" })).toThrow(/^memory\.max_memories_per_pass: /);
+});

@@ -65,12 +65,12 @@ const schema = z
     memory: z
       .object({
         enabled: z.boolean().default(true),
-        quiet_minutes: z.number().int().default(15),
+        quiet_minutes: z.number().int().positive().default(15),
         judge_model: z.string().optional(),
         reflection_model: z.string().optional(),
         embedding: z.object({ provider: z.string(), model: z.string() }).optional(),
-        max_memories_per_pass: z.number().int().default(5),
-        inject_limit: z.number().int().default(5),
+        max_memories_per_pass: z.number().int().positive().default(5),
+        inject_limit: z.number().int().positive().default(5),
       })
       .default({}),
     trajectory: z

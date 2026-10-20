@@ -19,6 +19,7 @@ type Call = {
   body: Obj;
   timeoutMs: number;
   signal?: AbortSignal;
+  check: (body: Obj) => boolean; // false: a 2xx without the expected shape, recorded as upstream.bad_response
 };
 type Outcome = { body: unknown; usage: Usage; error: TypedError | null; ms: number };
 
@@ -51,6 +52,7 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
     if (body) out.body = body;
     if (!res.ok) out.error = { code: `upstream.http_${res.status}`, owner: "provider", retry: res.status === 429 || res.status >= 500 ? "backoff" : "never", status: res.status };
     else if (!body || typeof body !== "object") out.error = { code: "upstream.bad_response", owner: "provider", retry: "unknown", message: `not a JSON object: ${text.slice(0, 80)}` };
+    else if (!c.check(body)) out.error = { code: "upstream.bad_response", owner: "provider", retry: "never", message: "answer without the expected content" };
     else {
       const u: Obj = body.usage ?? {};
       out.usage.input = num(u.input_tokens) ?? num(u.prompt_tokens);
@@ -112,6 +114,7 @@ export async function complete(
       : { model: r.model, max_tokens: req.maxTokens, messages: [{ role: "system", content: req.system }, { role: "user", content: req.user }] },
     timeoutMs: req.timeoutMs,
     signal: req.signal,
+    check: (b) => (anthropic ? Array.isArray(b.content) : Array.isArray(b.choices)),
   });
   if (out.error) throw Object.assign(new Error(out.error.message ?? out.error.code), out.error);
   const body = out.body as Obj;
@@ -139,9 +142,8 @@ export async function embed(deps: OwnCallDeps, req: { provider: string; model: s
     served: req.model,
     body: { model: req.model, input: req.text },
     timeoutMs: req.timeoutMs,
+    check: (b) => Array.isArray(b.data?.[0]?.embedding) && b.data[0].embedding.length > 0 && b.data[0].embedding.every((x: unknown) => typeof x === "number"),
   });
   if (out.error) return fail(out.error);
-  const v = (out.body as Obj).data?.[0]?.embedding;
-  if (!Array.isArray(v) || v.length === 0) return fail({ code: "upstream.bad_response", owner: "provider", retry: "unknown", message: "no embedding in the answer" });
-  return Float32Array.from(v);
+  return Float32Array.from((out.body as Obj).data[0].embedding);
 }

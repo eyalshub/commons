@@ -17,7 +17,7 @@ const JSON_HDR = { "content-type": "application/json" };
 
 let server: Server;
 let url = "";
-let mode: "ok" | "hang" | "429" | "sse" = "ok";
+let mode: "ok" | "hang" | "429" | "sse" | "empty" = "ok";
 const calls: Call[] = [];
 
 beforeAll(async () => {
@@ -41,6 +41,7 @@ beforeAll(async () => {
         return res.end('event: message_start\ndata: {"type":"message_start"}\n\n');
       }
       res.writeHead(200, JSON_HDR);
+      if (mode === "empty") return res.end(JSON.stringify({ object: "list", data: [], usage: { prompt_tokens: 4 } })); // 2xx, nothing usable in it
       if (call.url.endsWith("/embeddings"))
         return res.end(JSON.stringify({ object: "list", data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }], model: body.model, usage: { prompt_tokens: 4, total_tokens: 4 } }));
       if (call.url.endsWith("/chat/completions"))
@@ -203,4 +204,17 @@ test("the provider key is sent and never appears in request_json or the JSONL", 
     for (const r of rows) expect(`${r.request_json}${r.response_json}${r.delta_json}`).not.toContain(key);
     expect(jsonl).not.toContain(key);
   }
+});
+
+test("embed: a 2xx with no embedding (data: []) → null, and the row says so: error upstream.bad_response, NULL usage", async () => {
+  mode = "empty";
+  const { deps, store, db, logs } = setup();
+  expect(await embed(deps, { provider: "openai", model: "e", text: "x", timeoutMs: 2000 })).toBeNull();
+  expect(logs[0]).toMatchObject({ code: "commons.embed_failed" });
+  const [row] = store.requests(COMMONS_CONVERSATION);
+  expect(JSON.parse(row!.error_json!)).toMatchObject({ code: "upstream.bad_response", owner: "provider", retry: "never" });
+  expect((db.prepare("select usage_input is null as i from requests").get() as Obj).i).toBe(1);
+  // complete on a body of the wrong shape (no content array) records the same error and throws
+  await expect(complete(deps, { model: "claude-haiku-4-5", ...judge })).rejects.toMatchObject({ code: "upstream.bad_response", owner: "provider", retry: "never" });
+  expect(JSON.parse(store.requests(COMMONS_CONVERSATION)[1]!.error_json!)).toMatchObject({ code: "upstream.bad_response" });
 });
