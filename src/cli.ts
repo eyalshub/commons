@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { Catalog } from "./catalog.ts";
+import { type Config, defaultConfigText, loadConfig } from "./config.ts";
+import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
+import { openDb } from "./db.ts";
+import { RecordStore } from "./record.ts";
+import { createServer } from "./server.ts";
+import { TurnTracker } from "./turns.ts";
+
+const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check`;
+
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    config: { type: "string", default: "commons.yaml" },
+    last: { type: "boolean", default: false },
+    input: { type: "string" },
+    output: { type: "string" },
+    "cache-read": { type: "string" },
+    "cache-write": { type: "string" },
+  },
+});
+const [command, arg] = positionals;
+
+function fail(message: string, code = 1): never {
+  console.error(message);
+  process.exit(code);
+}
+
+function load(): Config {
+  try {
+    return loadConfig(flags.config);
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+}
+
+/** data_dir resolved against cwd, with the trajectories dir created; returns the db path and the store's options. */
+function storage(config: Config) {
+  const dataDir = resolve(config.data_dir);
+  const trajectoriesDir = join(dataDir, "trajectories");
+  mkdirSync(trajectoriesDir, { recursive: true });
+  const ownSecrets = Object.values(config.providers).map((p) => p.key).filter((k): k is string => !!k);
+  return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets } };
+}
+
+function init(): void {
+  try {
+    writeFileSync("commons.yaml", defaultConfigText(process.env), { flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") fail("commons.yaml already exists; delete it first to start over");
+    throw e;
+  }
+  console.log("wrote commons.yaml (providers whose key is not in the environment are commented out)\nnext: commons serve");
+}
+
+function serve(): void {
+  const config = load(); // exits 1 naming the missing variable before anything is opened or bound
+  const { dbPath, opts } = storage(config);
+  const store = new RecordStore(openDb(dbPath), opts);
+  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store) });
+  server.listen(config.port, () => {
+    const port = (server.address() as AddressInfo).port;
+    console.log(
+      `commons listening on http://localhost:${port}\n` +
+        `point your agent at it:\n  ANTHROPIC_BASE_URL=http://localhost:${port}\n  OPENAI_BASE_URL=http://localhost:${port}/v1\n` +
+        `name the project once per repository, in .claude/settings.json:\n  { "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }`,
+    );
+  });
+}
+
+function cost(): void {
+  const config = load();
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) fail(`no recordings yet at ${dbPath}`);
+  const store = new RecordStore(openDb(dbPath), opts);
+  const id = arg ?? (store.db.prepare("select id from conversations order by last_at desc limit 1").get() as { id: string } | undefined)?.id;
+  if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
+  if (!store.conversation(id)) fail(`no conversation ${id} in ${dbPath}`);
+  const given: [keyof PriceOverride, string | undefined][] = [["in", flags.input], ["out", flags.output], ["cache_read", flags["cache-read"]], ["cache_write", flags["cache-write"]]];
+  const override: PriceOverride = {};
+  for (const [k, v] of given) {
+    if (v === undefined) continue;
+    if (Number.isNaN(Number(v))) fail(`--${k}: ${v} is not a number`);
+    override[k] = Number(v);
+  }
+  process.stdout.write(renderCostTable(priceRequests(store.requests(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
+}
+
+function check(): void {
+  const script = fileURLToPath(new URL("../scripts/check-no-private-material.mjs", import.meta.url));
+  process.exit(spawnSync(process.execPath, [script, process.cwd()], { stdio: "inherit" }).status ?? 1);
+}
+
+const commands: Record<string, () => void> = { init, serve, cost, check };
+(commands[command ?? ""] ?? (() => fail(USAGE, 2)))();
