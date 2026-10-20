@@ -96,3 +96,8 @@ test("an alias naming a model outside the catalog fails at load", () => {
   const file = write(base + "aliases: { a: { model: ghost } }\n");
   expect(() => loadConfig(file, { A: "k" })).toThrow(/aliases\.a: no catalog model named ghost/);
 });
+
+test("a top level that is not a mapping names the file", () => {
+  expect(() => loadConfig(write("- a\n"), {})).toThrow(/^commons\.yaml: top level must be a mapping$/);
+  expect(() => loadConfig(write("just text\n"), {})).toThrow(ConfigError);
+});

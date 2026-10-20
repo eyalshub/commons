@@ -97,6 +97,7 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env): 
   } catch (e) {
     throw new ConfigError(`commons.yaml: ${(e as Error).message}`);
   }
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new ConfigError("commons.yaml: top level must be a mapping");
   const result = schema.safeParse(expand(raw, env, ""));
   if (!result.success)
     throw new ConfigError(result.error.issues.map((i) => `${dotted(i.path)}: ${i.message}`).join("\n"));
