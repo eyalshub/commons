@@ -16,7 +16,7 @@ export type TypedError = {
 export type RequestRecord = {
   identity: Identity;
   at: string;
-  endpoint: "messages" | "count_tokens" | "chat_completions";
+  endpoint: "messages" | "count_tokens" | "chat_completions" | "embeddings";
   origin: "client" | "commons";
   purpose?: string;
   requestedModel: string;

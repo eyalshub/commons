@@ -44,4 +44,9 @@ export class Catalog {
   price(model: string): Price | undefined {
     return this.config.models.find((m) => m.name === model)?.price;
   }
+
+  /** A configured provider by name (the embedding provider is named, not resolved through a model). */
+  provider(name: string): Provider | undefined {
+    return this.config.providers[name];
+  }
 }

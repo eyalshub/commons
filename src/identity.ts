@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Format } from "./catalog.ts";
 
-export type ClientName = "claude_code" | "codex" | "other";
+export type ClientName = "claude_code" | "codex" | "other" | "commons"; // commons: own calls (M2)
 export type Identity = {
   conversationId: string; // "cv_" + first 22 base64url chars of sha256(sessionId ?? conversationKey)
   conversationKey: string; // hex sha256
