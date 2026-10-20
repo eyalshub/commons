@@ -1,0 +1,189 @@
+import { test, expect } from "vitest";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import { RecordStore, type RequestRecord } from "../src/record.ts";
+import type { Identity } from "../src/identity.ts";
+
+const identity: Identity = {
+  conversationId: "cv_test0000000000000000",
+  conversationKey: "k".repeat(64),
+  sessionId: "sess-1",
+  client: "claude_code",
+  clientVersion: "2.0.1",
+  project: "shop",
+};
+
+function record(over: Partial<RequestRecord> = {}): RequestRecord {
+  return {
+    identity,
+    at: "2026-10-20T10:00:00.000Z",
+    endpoint: "messages",
+    origin: "client",
+    requestedModel: "sonnet",
+    servedModel: "claude-sonnet-4-5",
+    servedProvider: "anthropic",
+    stream: true,
+    requestBody: { model: "sonnet", messages: [{ role: "user", content: "hi" }], tools: [{ name: "t" }] },
+    responseBody: { content: [{ type: "text", text: "hello" }], stop_reason: "end_turn" },
+    delta: { kind: "user_text", text: "hi" },
+    usage: { input: 10, output: 5, cache_read: null, cache_write: null },
+    costUsd: 0.001,
+    firstByteMs: 120,
+    durationMs: 900,
+    stopReason: "end_turn",
+    error: null,
+    ...over,
+  };
+}
+
+function setup(storeBodies: "full" | "delta" | "none" = "full") {
+  const db = openDb(":memory:");
+  const dir = join(mkdtempSync(join(tmpdir(), "commons-rec-")), "trajectories");
+  const store = new RecordStore(db, { trajectoriesDir: dir, storeBodies, maskSecrets: true, ownSecrets: ["OWNSECRETVALUE123456"] });
+  return { db, dir, store };
+}
+
+test("schema creates conversations, requests, turns, tool_calls", () => {
+  const db = openDb(":memory:");
+  const names = db
+    .prepare("select name from sqlite_master where type = 'table' order by name")
+    .all()
+    .map((r) => (r as { name: string }).name);
+  expect(names).toEqual(["conversations", "requests", "tool_calls", "turns"]);
+  openDb(":memory:"); // idempotent: `if not exists`
+});
+
+test("write assigns seq per conversation and upserts the conversation row", () => {
+  const { store } = setup();
+  const a = store.write(record({ at: "2026-10-20T10:00:00.000Z" }));
+  const b = store.write(record({ at: "2026-10-20T10:01:00.000Z", identity: { ...identity, project: "other" } }));
+  expect(a).toEqual({ requestId: expect.stringMatching(/^rq_[0-9a-f]{16}$/), seq: 1, conversationId: identity.conversationId });
+  expect(b.seq).toBe(2);
+  expect(b.requestId).not.toBe(a.requestId);
+  const c = store.conversation(identity.conversationId)!;
+  expect(c).toMatchObject({
+    session_id: "sess-1",
+    conversation_key: identity.conversationKey,
+    client: "claude_code",
+    client_version: "2.0.1",
+    project: "shop", // resolved once, at the first request
+    first_at: "2026-10-20T10:00:00.000Z",
+    last_at: "2026-10-20T10:01:00.000Z",
+    request_count: 2,
+    turn_count: 0,
+  });
+  const rows = store.requests(identity.conversationId);
+  expect(rows.map((r) => r.seq)).toEqual([1, 2]);
+  expect(rows[0]).toMatchObject({ id: a.requestId, endpoint: "messages", origin: "client", purpose: null, stream: 1, served_provider: "anthropic", turn_id: null, error_json: null });
+  // another conversation starts at seq 1
+  const other = store.write(record({ identity: { ...identity, conversationId: "cv_other00000000000000000", sessionId: undefined, project: undefined } }));
+  expect(other.seq).toBe(1);
+  expect(store.conversation("cv_other00000000000000000")).toMatchObject({ session_id: null, project: null });
+  expect(store.conversation("cv_missing")).toBeUndefined();
+});
+
+test("bodies are masked before storing and before the JSONL line", () => {
+  const { store, dir } = setup();
+  const text = "API_KEY=abcdefghijklmnopqrstuvwx and OWNSECRETVALUE123456";
+  store.write(record({ requestBody: { messages: [{ role: "user", content: text }] }, delta: { kind: "user_text", text } }));
+  const row = store.requests(identity.conversationId)[0]!;
+  expect(row.request_json).toContain("abcdef…uvwx");
+  expect(row.request_json).not.toContain("abcdefghijklmnopqrstuvwx");
+  expect(row.request_json).not.toContain("OWNSECRETVALUE123456");
+  expect(row.delta_json).toContain("abcdef…uvwx");
+  const line = readFileSync(join(dir, `${identity.conversationId}.jsonl`), "utf8");
+  expect(line).toContain("abcdef…uvwx");
+  expect(line).not.toContain("abcdefghijklmnopqrstuvwx");
+  expect(line).not.toContain("OWNSECRETVALUE123456");
+});
+
+test("store_bodies: delta keeps delta_json and nulls request_json/response_json; none keeps neither", () => {
+  const d = setup("delta");
+  d.store.write(record());
+  const dr = d.store.requests(identity.conversationId)[0]!;
+  expect(dr.request_json).toBeNull();
+  expect(dr.response_json).toBeNull();
+  expect(JSON.parse(dr.delta_json!)).toEqual({ kind: "user_text", text: "hi" });
+  const n = setup("none");
+  n.store.write(record());
+  const nr = n.store.requests(identity.conversationId)[0]!;
+  expect([nr.request_json, nr.response_json, nr.delta_json]).toEqual([null, null, null]);
+  const f = setup("full");
+  f.store.write(record());
+  const fr = f.store.requests(identity.conversationId)[0]!;
+  expect(JSON.parse(fr.request_json!).model).toBe("sonnet");
+  expect(JSON.parse(fr.response_json!).stop_reason).toBe("end_turn");
+});
+
+test("usage null stays NULL, not 0", () => {
+  const { store, db } = setup();
+  const { requestId } = store.write(
+    record({ usage: { input: null, output: null, cache_read: null, cache_write: null }, costUsd: null, firstByteMs: null, stopReason: "aborted" }),
+  );
+  const r = db
+    .prepare(
+      "select usage_input is null as ui, usage_output is null as uo, cache_read is null as cr, cache_write is null as cw, cost_usd is null as c, first_byte_ms is null as f from requests where id = ?",
+    )
+    .get(requestId) as Record<string, number>;
+  expect(r).toEqual({ ui: 1, uo: 1, cr: 1, cw: 1, c: 1, f: 1 });
+  const row = store.requests(identity.conversationId)[0]!;
+  expect(row.usage_input).toBeNull();
+  expect(row.cache_read).toBeNull();
+  expect(row.stop_reason).toBe("aborted");
+});
+
+test("JSONL line has the §12 shape", () => {
+  const { store, dir } = setup();
+  store.write(record());
+  store.write(
+    record({
+      responseBody: null,
+      stopReason: null,
+      usage: { input: null, output: null, cache_read: null, cache_write: null },
+      costUsd: null,
+      firstByteMs: null,
+      error: { code: "upstream.http_500", owner: "provider", retry: "backoff", status: 500, message: "boom" },
+    }),
+  );
+  const lines = readFileSync(join(dir, `${identity.conversationId}.jsonl`), "utf8").trimEnd().split("\n");
+  expect(lines).toHaveLength(2);
+  const one = JSON.parse(lines[0]!);
+  expect(one).toEqual({
+    seq: 1,
+    at: "2026-10-20T10:00:00.000Z",
+    endpoint: "messages",
+    client: { name: "claude_code", version: "2.0.1", sessionId: "sess-1" },
+    model: { requested: "sonnet", served: "claude-sonnet-4-5", provider: "anthropic" },
+    stream: true,
+    request: { toolCount: 1, messageCount: 1, new: [{ kind: "user_text", text: "hi" }] },
+    response: {
+      status: 200,
+      stopReason: "end_turn",
+      content: [{ type: "text", text: "hello" }],
+      usage: { input: 10, output: 5, cache_read: null, cache_write: null },
+      costUsd: 0.001,
+      firstByteMs: 120,
+      durationMs: 900,
+    },
+  });
+  expect("error" in one).toBe(false);
+  const two = JSON.parse(lines[1]!);
+  expect(two.seq).toBe(2);
+  expect(two.response).toMatchObject({ status: 500, stopReason: null, content: [], costUsd: null });
+  expect(two.error).toEqual({ code: "upstream.http_500", owner: "provider", retry: "backoff" });
+});
+
+test("a write failure throws a TypedError with code record.write_failed", () => {
+  const { store, db, dir } = setup();
+  db.close();
+  let caught: unknown;
+  try {
+    store.write(record());
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toMatchObject({ code: "record.write_failed", owner: "commons", retry: "unknown" });
+  expect(existsSync(join(dir, `${identity.conversationId}.jsonl`))).toBe(false);
+});
