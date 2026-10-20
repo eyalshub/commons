@@ -11,7 +11,8 @@ Files: `src/config.ts`, `src/catalog.ts`, `commons.example.yaml`. Tests: `test/c
 ## 2. What it exports and who uses it
 
 From `src/config.ts`:
-- `type Tier = fast | balanced | code | deep | long_context`; `type Price = { in?, out?, cache_read?, cache_write? }` (USD per million tokens); `type Provider = { kind: anthropic | openai, key?, url? }`; `type ModelEntry = { name, provider, tier, price? }`; `type Config = { port, data_dir, providers, models, aliases, defaults, trajectory }`.
+- `type Tier = fast | balanced | code | deep | long_context`; `type Price = { in?, out?, cache_read?, cache_write? }` (USD per million tokens); `type Provider = { kind: anthropic | openai, key?, url? }`; `type ModelEntry = { name, provider, tier, price? }`; `type Config = { port, data_dir, providers, models, aliases, defaults, memory, trajectory }`.
+- `type MemoryConfig = { enabled: boolean; quiet_minutes: number; judge_model: string; reflection_model: string; embedding?: { provider: string; model: string }; max_memories_per_pass: number; inject_limit: number }` (M2 Task 1), as `Config.memory`. Defaults: `enabled` true, `quiet_minutes` 15, `judge_model` and `reflection_model` the first catalog model with tier `fast` in file order, `embedding` absent (keyword search only), `max_memories_per_pass` 5, `inject_limit` 5. `loadConfig` rejects with `memory.judge_model: no catalog model with tier fast; set it or disable memory` when memory is enabled, no model is given and no fast model exists; with `memory.judge_model: no catalog model named X` (same for `reflection_model`) when a given name is not in the catalog; with `memory.embedding.provider: X is not a provider` or `X is not kind openai`. When memory is disabled and no fast model exists both model fields are `""`. `defaultConfigText` writes the spec §8 `memory:` block with `embedding` commented out, comments out the two model lines with the Anthropic provider, and writes `enabled: false` when neither the Anthropic nor the OpenRouter key is set (the example catalog has no other fast model). Used by the judge and reflection (M2 Tasks 5–6, M3) and by `commons memory` (Task 7).
 - `loadConfig(path, env = process.env, opts?: { allowMissingKeys?: boolean }): Config`, throws `ConfigError`; with `allowMissingKeys` an unset `$NAME` expands to `""` instead of throwing (for read-only commands). Used by `commons serve`, `commons cost`, `commons check` (Tasks 9–10).
 - `class ConfigError extends Error`.
 - `defaultConfigText(env): string`. Used by `commons init` (Task 10) and by the example-file test.
@@ -46,7 +47,7 @@ Passing output ends with `Test Files  3 passed (3)` and `Tests  24 passed (24)` 
 - `defaults.<kind>` is not checked to be a provider of that kind; `defaults.anthropic: ollama` loads and would send Anthropic-format requests to an OpenAI endpoint.
 - A `$NAME` that happens to appear in a literal string (a url with `$` in it) is expanded or rejected; there is no escape syntax.
 - Zod's own messages are used verbatim after the dotted path (`models[0].tier: Invalid enum value. Expected 'fast' | ...`); only the custom checks have hand-written text.
-- Unknown top-level keys (for example a `memory:` block before M2) are silently dropped, not rejected.
+- Unknown top-level keys are silently dropped, not rejected.
 - `loadConfig` reads the file synchronously and once; no watching, no reload.
 - Duplicate model names: `resolve` and `price` take the first in file order and nothing warns.
 

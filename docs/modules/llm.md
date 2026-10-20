@@ -1,0 +1,63 @@
+# Module notes: own calls (llm)
+
+Files: `src/llm.ts`. Tests: `test/llm.test.ts`. Plan: Task 2 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §9 step 8.
+
+## 1. What it does
+
+`llm.ts` makes Commons's own model calls (judge, reflection, compare, embedding) straight to a configured provider, never through the request path.
+`complete` sends one non-streamed completion to a catalog model in the provider's own format and returns its text and usage; `embed` posts to an OpenAI-compatible `/embeddings` and returns a `Float32Array`.
+Every call, successful or not, is one `requests` row written through `RecordStore.write` with `origin = 'commons'`, a `purpose`, `delta { kind: "side_call" }` and `turn_id` null; `TurnTracker.apply` is never called.
+
+## 2. What it exports and who uses it
+
+- `type OwnCallDeps = { catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void }`. `conversationId` is the client conversation the call serves, or `COMMONS_CONVERSATION`.
+- `type Completion = { text: string; usage: Usage; model: string; ms: number }`.
+- `complete(deps, { model, system, user, maxTokens, purpose: judge | reflection | compare, timeoutMs, signal? }): Promise<Completion>`. Resolves `model` through `Catalog.resolve`; Anthropic body `{ model, max_tokens, system, messages: [user] }` to `<url>/v1/messages`, OpenAI body `{ model, max_tokens, messages: [system, user] }` to `<url>/chat/completions`. Throws an `Error` carrying the `TypedError` fields (`code`, `owner`, `retry`, `status?`, `message?`) on any failure; the row is written first. Used by the judge (Task 5) and later by reflection and compare.
+- `embed(deps, { provider, model, text, timeoutMs }): Promise<Float32Array | null>`. `provider` is a `providers.*` name; posts `{ model, input: text }` to `<url>/embeddings`. `null` on any failure, logged as `commons.embed_failed` (with the cause in `message`); `null` with no call and no row when the provider name is not configured. Used by search and save (Tasks 4–5).
+- `COMMONS_CONVERSATION = "cv_commons"`: the conversation row for own calls not tied to a client conversation, created by the first write with `client: "commons"`, `conversation_key: "commons"`.
+- Error codes a row or a thrown error can carry: `upstream.timeout` (provider, backoff), `upstream.http_<status>` (provider; backoff for 429 and 5xx, else never; `status` set), `upstream.unreachable` (provider, backoff, fetch's message), `upstream.bad_response` (provider, unknown: the body is not a JSON object, or no embedding in it), `commons.aborted` (commons, never: the caller's `signal` fired), plus `record.write_failed` from the store.
+
+Supporting changes in M1 modules: `ClientName` gains `"commons"` (`src/identity.ts`), `RequestRecord.endpoint` gains `"embeddings"` (`src/record.ts`), and `Catalog.provider(name): Provider | undefined` is new (`src/catalog.ts`).
+
+## 3. Decisions not in the plan, and why
+
+- **`Catalog.provider(name)`.** `embed` takes a provider name, not a model, and `Catalog.resolve` would route an uncatalogued embedding model to `defaults.<format>`, the wrong provider. The catalog holds the config privately, so a one-line accessor was the smallest way to the named provider without widening `OwnCallDeps`.
+- **`endpoint: "embeddings"`.** The plan says "endpoint as in M1", but M1's union has no value for an embeddings call and the column is free text; a fourth literal is more honest than filing embeddings under `chat_completions`.
+- **`Catalog.resolve(model, "anthropic")`.** `resolve` needs a format only for passthrough names; `loadConfig` rejects a `judge_model` or `reflection_model` outside the catalog, so the format never applies. A hand-built config with an uncatalogued name would route to `defaults.anthropic`.
+- **A caller's aborted `signal` is `commons.aborted`** (owner commons, retry never), not `client.aborted`: no client is involved. The plan only said the signal is combined with the timeout.
+- **`upstream.bad_response`** for a 2xx whose body is not a JSON object (a provider that streams despite no `stream`, an HTML error page). The raw text is kept in `response_json`.
+- **`costUsd` is null** on every own-call row: `commons cost` derives cost from usage and catalog price at report time and reads `cost_usd` only when the provider reported one, so filling it here would double the logic.
+- **Usage on an error is NULL** even if the provider's error body carried numbers, matching `forward.ts`.
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Test Files  14 passed (14)` and `Tests  171 passed (171)` (162 before this task: M1's 155 plus Task 1's 5 config and 2 record tests; 9 llm). The llm tests start one `node:http` mock in `beforeAll` that answers `/v1/messages`, `/v1/chat/completions` and `/v1/embeddings` with non-stream JSON, and per test switches to never answering (timeout), answering 429, or answering with `text/event-stream`; a provider named `down` points at `127.0.0.1:1` for the unreachable case. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+
+```bash
+node -e "import('./src/llm.ts')"
+```
+
+## 5. Known limits
+
+- **A provider that streams anyway.** `complete` never sets `stream`, but a proxy that streams regardless answers `text/event-stream`; the body is not a JSON object, so the call fails with `upstream.bad_response`, the row keeps the raw SSE text in `response_json`, and the judge or reflection that needed the answer gets nothing. There is no SSE assembly here (tested: "a provider that streams anyway").
+- **An embeddings endpoint whose dimension changes between calls** (the model was swapped in `commons.yaml`, or the provider upgraded it) is not detected: `embed` returns whatever length comes back, and nothing compares it with the vectors already stored in `memories.embedding`. Cosine similarity over two lengths is meaningless; the search stage must skip rows whose stored length differs from the query vector's and the module that stores vectors should record the dimension or the model with them. Re-embedding the store is the only repair.
+- **Anthropic has no embeddings endpoint.** `loadConfig` rejects `memory.embedding.provider` unless its kind is `openai`, and `embed` only ever builds `<url>/embeddings` with a bearer header; pointing it at an Anthropic provider through a hand-built config gets a 404, logged as `commons.embed_failed`, and keyword-only search.
+- **No retry, no backoff.** One attempt per call; the caller decides what a `retry: backoff` means (the judge falls back to `same` or `distinct`, search goes keyword-only).
+- **`max_tokens` on OpenAI-format requests.** OpenAI's own API deprecates it for `max_completion_tokens` and its reasoning models reject it; compatible endpoints (OpenRouter, Ollama, vLLM) accept it. A reasoning model as judge would fail with `upstream.http_400`.
+- **Only text content is read.** Anthropic `text` blocks are joined, OpenAI `choices[0].message.content` must be a string; tool use, refusals or multi-part content give `""`, not an error. A 2xx with an empty `text` is a success.
+- **The timeout covers the whole call** (connect, headers and body) through `AbortSignal.timeout`; a slow body read past `timeoutMs` is `upstream.timeout` even though the provider answered.
+- **Every own call appends a line to `<trajectories>/<conversationId>.jsonl`** with `request.new: [{ kind: "side_call" }]`, and bumps the conversation's `request_count` and `last_at`; `cv_commons.jsonl` grows with every unbound call. With `store_bodies: delta` or `none` the judge prompt and answer are kept nowhere.
+- **A `record.write_failed`** from the store surfaces as the thrown error even when the provider answered; the completion is lost.
+
+## 6. What the next stage needs to know
+
+- Build one `OwnCallDeps` per use with the conversation the call serves (`conversationId` from the request path, or `COMMONS_CONVERSATION` for CLI and background work); `log` gets `commons.embed_failed` only; `complete` reports through its thrown error.
+- Catch `complete` errors as `catch (e) { (e as TypedError).code }`; `upstream.timeout` and `commons.aborted` are the expected judge-deadline outcomes. Pass the judge's 5-second deadline as `timeoutMs` and an `AbortController` as `signal` when one deadline covers several candidates.
+- `embed` returns `null` without a call when `memory.embedding` is unset: pass `memory.embedding.provider` and `.model` straight from the config, and treat `null` as "keyword-only", never as an error.
+- Store the returned `Float32Array` as `Buffer.from(v.buffer, v.byteOffset, v.byteLength)` and read it back with `new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)`; check the length against the query vector before a dot product (see §5).
+- Memory text goes through `store.mask` before it is passed as `text` or inside `user`: `call` masks the stored bodies, not what it sends.
+- FTS caveat from Task 1: `memories.id` is `text primary key`, so the table has an implicit rowid; `VACUUM` may renumber rowids and silently desynchronise `memories_fts`. The store or CLI that runs `VACUUM` must follow it with `insert into memories_fts(memories_fts) values('rebuild')`; `insert into memories_fts(memories_fts) values('integrity-check')` throws when they disagree.
