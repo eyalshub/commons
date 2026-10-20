@@ -40,7 +40,7 @@ From `src/identity.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  5 passed (5)` and `Tests  74 passed (74)` (2 scaffold, 16 config, 7 catalog, 42 redact, 7 identity). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
+Passing output ends with `Test Files  5 passed (5)` and `Tests  75 passed (75)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
 
 ## 5. Known limits
 
@@ -56,7 +56,8 @@ Secret shapes not covered:
 - A JWT or vendor key glued to a word character on the left (`idsk-…`) fails the `\b` check. A PEM body whose header and footer names differ is not matched.
 - A value split across two JSON strings, or across a tool call and its result, is masked in neither half.
 - `maskToken` keeps 10 characters of any value 18 or longer, including PEM bodies and own secrets inside other rules' matches (own secrets themselves are fully `***`). For a 20-character token, half of it stays visible; that is the spec's rule, not a bug.
-- Over-masking: any JSON key containing `key` (`monkey`, `primary_key`, `keyboard`) has its string value masked; any upper-case `…KEY=` assignment too (`PUBLIC_` is the only exception). Cookie attributes (`Path=/`) are masked.
+- A quoted env value ending in a lone backslash before the closing quote (`KEY="C:\dir\"`) is not matched since review round 2: the backslash now always consumes the next character, which keeps an unclosed `KEY="` followed by many backslashes linear instead of exponential (tested with 40 backslashes under 100 ms).
+- Over-masking: any JSON key containing `key` (`monkey`, `primary_key`, `keyboard`, `public_key`; the JSON rule has no `PUBLIC` exception, only the env rule does) has its string value masked; any upper-case `…KEY=` assignment too (`PUBLIC_` is the only exception). Cookie attributes (`Path=/`) are masked.
 - Each rule is a separate pass, so ten passes over a body; fine for request bodies (a 40,000-character text is in the tests), untested at megabytes.
 
 Identity:

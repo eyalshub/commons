@@ -30,7 +30,8 @@ const notSecret = (m: RegExpExecArray) => m[1].startsWith("PUBLIC") || /^[$<]/.t
 const RULES: [RegExp, number, ((m: RegExpExecArray) => boolean)?, ((value: string) => string)?][] = [
   [/:\/\/[^\s/:@]+:([^\s@/]+)@/gd, 1],
   // KEY="v", KEY='v', KEY=\"v\" (escaped inside a JSON string); group 2 is the delimiter, escapes and newlines are part of the value.
-  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:\\\\.|(?!\\2)[\\s\\S])*?)\\2`, "gd"), 3, notSecret],
+  // A backslash has exactly one parse (`\\[\s\S]`), so an unclosed quote cannot backtrack exponentially.
+  [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:\\\\[\\s\\S]|(?!\\2)[^\\\\])*?)\\2`, "gd"), 3, notSecret],
   [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=([^\\s"'\\\\;,]+)`, "gd"), 2, notSecret],
   // "k":"v" bare, or \"k\":\"v\" when the JSON is itself inside a JSON string; group 1 is the delimiter.
   [/(\\?")([^"\\]*(?:key|token|secret|password|authorization|cookie)[^"\\]*)\1\s*:\s*\1((?:(?!\1)(?:[^"\\]|\\.))*)\1/gdi, 3],

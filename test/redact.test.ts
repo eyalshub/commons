@@ -86,6 +86,13 @@ test.each([
   expect(redactSecrets(input)).toBe(input);
 });
 
+test("an unclosed quote followed by backslashes returns unchanged in linear time", () => {
+  const input = 'KEY="' + "\\".repeat(40);
+  const t0 = performance.now();
+  expect(redactSecrets(input)).toBe(input);
+  expect(performance.now() - t0).toBeLessThan(100);
+});
+
 test("boundary fixture is 40,000 characters and spans 32,768", () => {
   expect(BOUNDARY_TEXT.length).toBe(40000);
   const at = BOUNDARY_TEXT.indexOf(BOUNDARY_KEY);
