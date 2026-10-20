@@ -15,12 +15,12 @@ From `src/db.ts`:
 
 From `src/record.ts`:
 - Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them.
-- `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets })` with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`. It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
+- `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets })` with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`, `mask(text): string` (the masking `write` applies to bodies, for text stored by other modules). It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
 
 From `src/turns.ts`:
 - `type Delta`, `type ResponseSummary` as in the plan.
 - `deltaOf(body, format): Delta`: `side_call` when `tools` is missing or empty; otherwise looks at the newest message after skipping trailing `role: system` messages. Anthropic: a user message with person text → `user_text`; with only `tool_result` blocks → `tool_results` (`approxTokens = ceil(chars / 4)`); anything else → `continue`. OpenAI: the trailing run of `role: tool` messages → `tool_results` keyed by `tool_call_id`; `role: user` → `user_text`.
-- `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder>…</system-reminder>` removed, trimmed; `""` when nothing is left.
+- `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 
 ## 3. Decisions that were not in the plan, and why
@@ -34,6 +34,7 @@ From `src/turns.ts`:
 - **A `null` response changes no turn state** (see §5), so a failed first request opens no turn, as Review Focus 2 requires.
 - **`turn_count` counts opened turns**, incremented when a turn opens (so it equals the new turn's `idx`), abandoned ones included. An abandoned turn keeps `ended_seq = null`.
 - **`project` is written once**, at the conversation's first request; the upsert updates only `last_at` and `request_count`.
+- **`TurnTracker.apply` masks what it stores** (`turns.prompt_text`, `tool_calls.arguments_json`, `tool_calls.result_text`) through `store.mask`, and `result_text` is masked before it is cut to 300 characters (review round 1: a Bash command can carry a bearer token, a read `.env` lands in a tool result; the Global Constraint is masked before any truncation).
 - **Constructor parameter properties are not used** (`constructor(readonly db)`): Node's strip-only TypeScript mode rejects them, so `node src/cli.ts` could not import the module. Vitest's esbuild transform hides this; the import check in §4 catches it.
 
 ## 4. How to test
@@ -42,7 +43,7 @@ From `src/turns.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  7 passed (7)` and `Tests  94 passed (94)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity, 7 record, 12 turns). Also run `npm run typecheck` (prints nothing), `npm run check` (prints nothing), and the no-build import check, which must print nothing and exit 0:
+Passing output ends with `Test Files  7 passed (7)` and `Tests  95 passed (95)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity, 7 record, 13 turns). Also run `npm run typecheck` (prints nothing), `npm run check` (prints nothing), and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/db.ts').then(()=>import('./src/record.ts')).then(()=>import('./src/turns.ts'))"
@@ -66,7 +67,7 @@ The record tests use `:memory:` and a fresh temp directory per test; the JSONL f
 
 ## 6. What the next stage needs to know
 
-- Call order per request: `identify` → forward → build `RequestRecord` → `store.write(rec)` → `tracker.apply(conversationId, requestId, seq, deltaOf(body, format), summary)`. Both are synchronous; `apply` writes `turn_id` on the request row itself.
+- Call order per request: `identify` → forward → build `RequestRecord` → `store.write(rec)` → `tracker.apply(conversationId, requestId, seq, deltaOf(body, format), summary)`. Both are synchronous; `apply` writes `turn_id` on the request row itself. Pass the raw body, delta and summary: `write` and `apply` mask internally (the same `redactSecrets` with the config's own keys), so callers never pre-mask, and never cut text before handing it over.
 - Pass `response: null` whenever there is no completed response (typed error set, or the stream died); pass a `ResponseSummary` with `stopReason: null` only when the provider finished without reporting one. `ResponseSummary.toolCalls` is read from the assembled response: Anthropic `tool_use` blocks (`id`, `name`, `input`), OpenAI `tool_calls` (`id`, `function.name`, parsed `function.arguments`).
 - `RequestRecord.usage` fields must be `null` when the provider did not report them; the store binds them as SQL `NULL` and never substitutes `0`. Same for `costUsd` and `firstByteMs`.
 - `RequestRecord.responseBody` for an OpenAI stream must be the assembled non-stream shape (`choices[0].message`) for the JSONL `content` to be filled; otherwise it is `[]`, which is harmless.

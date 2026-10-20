@@ -24,7 +24,7 @@ function textOf(content: unknown): string {
 
 /** The person's own text: text blocks minus client scaffolding (`<system-reminder>…</system-reminder>`); "" if none. */
 export function personText(content: unknown): string {
-  return textOf(content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+  return textOf(content).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").trim();
 }
 
 const toolResult = (id: string, content: unknown) => {
@@ -78,7 +78,7 @@ export class TurnTracker {
             .prepare("update conversations set turn_count = turn_count + 1 where id = ? returning turn_count")
             .get(conversationId) as { turn_count: number };
           db.prepare("insert into turns(id, conversation_id, idx, started_seq, prompt_text, status) values (?, ?, ?, ?, ?, 'open')").run(
-            turnId, conversationId, idx, seq, delta.text,
+            turnId, conversationId, idx, seq, this.store.mask(delta.text),
           );
         }
         if (delta.kind === "tool_results") {
@@ -86,11 +86,11 @@ export class TurnTracker {
             `update tool_calls set result_request_id = ?, result_text = ? where tool_use_id = ? and result_request_id is null
              and request_id in (select id from requests where conversation_id = ?)`,
           );
-          for (const r of delta.results) join.run(requestId, r.content.slice(0, 300), r.id, conversationId);
+          for (const r of delta.results) join.run(requestId, this.store.mask(r.content).slice(0, 300), r.id, conversationId); // mask first, then cut
         }
         if (response) {
           const call = db.prepare("insert or replace into tool_calls(request_id, tool_use_id, name, arguments_json) values (?, ?, ?, ?)");
-          for (const c of response.toolCalls) call.run(requestId, c.id, c.name, JSON.stringify(c.arguments) ?? null);
+          for (const c of response.toolCalls) call.run(requestId, c.id, c.name, this.store.mask(JSON.stringify(c.arguments) ?? "null"));
           if (turnId && response.stopReason !== null && !KEEPS_OPEN.has(response.stopReason)) {
             db.prepare("update turns set status = 'completed', ended_seq = ? where id = ?").run(seq, turnId);
           }

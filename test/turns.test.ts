@@ -17,6 +17,9 @@ test("personText strips system-reminder blocks from strings and text blocks", ()
   expect(personText([{ type: "text", text: "a" }, { type: "image", source: {} }, { type: "text", text: "b" }])).toBe("a\nb");
   expect(personText([{ type: "tool_result", tool_use_id: "t1", content: "x" }])).toBe("");
   expect(personText(undefined)).toBe("");
+  expect(personText(`<SYSTEM-REMINDER kind="env">
+x
+</System-Reminder>fix`)).toBe("fix"); // attributes and case variants
 });
 
 test("deltaOf: newest user message with text → user_text, scaffolding stripped", () => {
@@ -110,12 +113,12 @@ test("deltaOf (openai): last message role user → user_text; role tool → tool
 
 const identity: Identity = { conversationId: "cv_turns000000000000000000", conversationKey: "k".repeat(64), client: "claude_code" };
 
-function setup() {
+function setup(maskSecrets = false) {
   const db = openDb(":memory:");
   const store = new RecordStore(db, {
     trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-turns-")), "t"),
     storeBodies: "none",
-    maskSecrets: false,
+    maskSecrets,
     ownSecrets: [],
   });
   const tracker = new TurnTracker(store);
@@ -227,4 +230,19 @@ test("turn prompt_text is the opening user_text", () => {
   step(user("fix the bug in a.ts"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
   step(results("toolu_1"), reply("end_turn"));
   expect(turns()).toMatchObject([{ prompt_text: "fix the bug in a.ts" }]);
+});
+
+test("apply masks prompt_text, tool-call arguments and result_text before storing (mask first, then cut)", () => {
+  const { step, db, turns } = setup(true);
+  const secret = "API_KEY=abcdefghijklmnopqrstuvwx";
+  step(user(`run with ${secret}`), reply("tool_use", { id: "toolu_1", name: "bash", arguments: { command: `export ${secret}` } }));
+  step({ kind: "tool_results", results: [{ id: "toolu_1", content: `${secret}
+` + "x".repeat(400), approxTokens: 100 }] }, reply("end_turn"));
+  const call = db.prepare("select arguments_json, result_text from tool_calls").get() as { arguments_json: string; result_text: string };
+  const prompt = turns()[0]!.prompt_text as string;
+  for (const col of [prompt, call.arguments_json, call.result_text]) {
+    expect(col).not.toContain("abcdefghijklmnopqrstuvwx");
+    expect(col).toContain("abcdef…uvwx");
+  }
+  expect(call.result_text).toHaveLength(300);
 });

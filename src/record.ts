@@ -98,10 +98,13 @@ export class RecordStore {
     this.opts = opts;
   }
 
-  /** Masked JSON of a body; secrets are masked on the serialised string, before anything else touches it. */
-  private json(body: unknown): string {
-    const text = JSON.stringify(body ?? null);
+  /** The masking `write` applies to every stored body; run it on any text before it is stored or cut. */
+  mask(text: string): string {
     return this.opts.maskSecrets ? redactSecrets(text, this.opts.ownSecrets) : text;
+  }
+
+  private json(body: unknown): string {
+    return this.mask(JSON.stringify(body ?? null));
   }
 
   write(rec: RequestRecord): { requestId: string; seq: number; conversationId: string } {
