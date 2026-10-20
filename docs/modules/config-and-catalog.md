@@ -39,7 +39,7 @@ From `src/catalog.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  14 passed (14)` and `Tests  173 passed (173)` (22 config, 7 catalog; the rest belong to later modules). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). To check the no-build import path: `node -e "import('./src/config.ts').then(()=>import('./src/catalog.ts'))"` must exit 0.
+Passing output ends with `Test Files  14 passed (14)` and `Tests  173 passed (173)` (23 config, 7 catalog; the rest belong to later modules). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). To check the no-build import path: `node -e "import('./src/config.ts').then(()=>import('./src/catalog.ts'))"` must exit 0.
 
 ## 5. Known limits
 
