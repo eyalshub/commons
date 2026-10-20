@@ -70,21 +70,22 @@ const dotted = (path: (string | number)[]) =>
   path.map((p, i) => (typeof p === "number" ? `[${p}]` : i ? `.${p}` : p)).join("");
 
 /** Replaces $NAME in every string with env[NAME]; drops nulls so zod defaults apply to empty yaml sections. */
-function expand(v: unknown, env: NodeJS.ProcessEnv, path: string): unknown {
+function expand(v: unknown, env: NodeJS.ProcessEnv, path: string, allowMissing: boolean): unknown {
   if (v == null) return undefined;
   if (typeof v === "string")
     return v.replace(/\$([A-Za-z_]\w*)/g, (_, name: string) => {
       const value = env[name];
-      if (!value) throw new ConfigError(`${path}: $${name} is not set`);
-      return value;
+      if (!value && !allowMissing) throw new ConfigError(`${path}: $${name} is not set`);
+      return value ?? "";
     });
-  if (Array.isArray(v)) return v.map((x, i) => expand(x, env, `${path}[${i}]`));
+  if (Array.isArray(v)) return v.map((x, i) => expand(x, env, `${path}[${i}]`, allowMissing));
   if (typeof v === "object")
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x, env, path ? `${path}.${k}` : k)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, expand(x, env, path ? `${path}.${k}` : k, allowMissing)]));
   return v;
 }
 
-export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env): Config {
+/** `allowMissingKeys` leaves an unset `$NAME` as "" (read-only commands that never call a provider). */
+export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, opts: { allowMissingKeys?: boolean } = {}): Config {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -98,7 +99,7 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env): 
     throw new ConfigError(`commons.yaml: ${(e as Error).message}`);
   }
   if (typeof raw !== "object" || Array.isArray(raw)) throw new ConfigError("commons.yaml: top level must be a mapping");
-  const result = schema.safeParse(expand(raw, env, ""));
+  const result = schema.safeParse(expand(raw, env, "", opts.allowMissingKeys === true));
   if (!result.success)
     throw new ConfigError(result.error.issues.map((i) => `${dotted(i.path)}: ${i.message}`).join("\n"));
   const config: Config = result.data;

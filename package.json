@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "bin": { "commons": "src/cli.ts" },
-  "engines": { "node": ">=22.0.0" },
+  "engines": { "node": ">=22.18.0" },
   "scripts": {
     "test": "vitest run",
     "check": "node scripts/check-no-private-material.mjs .",

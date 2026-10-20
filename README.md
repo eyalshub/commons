@@ -4,7 +4,7 @@ Commons is a local gateway between a coding agent (Claude Code, or any client th
 
 ## Install
 
-Node 22 or newer. No build step: Node runs the TypeScript sources directly.
+Node 22.18 or newer (the first release that runs TypeScript without a flag). No build step: Node runs the TypeScript sources directly.
 
 ```bash
 npm install
@@ -58,7 +58,7 @@ npx commons cost <conversation>    # one by id
 npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.75
 ```
 
-The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself, none yet in this milestone). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running.
+The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself, none yet in this milestone). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
 
 ## What is recorded, and what is masked
 

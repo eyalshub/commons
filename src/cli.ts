@@ -40,9 +40,9 @@ function fail(message: string, code = 1): never {
   process.exit(code);
 }
 
-function load(): Config {
+function load(opts?: { allowMissingKeys: boolean }): Config {
   try {
-    return loadConfig(flags.config);
+    return loadConfig(flags.config, process.env, opts);
   } catch (e) {
     return fail((e as Error).message);
   }
@@ -83,7 +83,7 @@ function serve(): void {
 }
 
 function cost(): void {
-  const config = load();
+  const config = load({ allowMissingKeys: true }); // a report needs the prices, not the credentials
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) fail(`no recordings yet at ${dbPath}`);
   const store = new RecordStore(openDb(dbPath), opts);

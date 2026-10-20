@@ -12,7 +12,7 @@ Files: `src/config.ts`, `src/catalog.ts`, `commons.example.yaml`. Tests: `test/c
 
 From `src/config.ts`:
 - `type Tier = fast | balanced | code | deep | long_context`; `type Price = { in?, out?, cache_read?, cache_write? }` (USD per million tokens); `type Provider = { kind: anthropic | openai, key?, url? }`; `type ModelEntry = { name, provider, tier, price? }`; `type Config = { port, data_dir, providers, models, aliases, defaults, trajectory }`.
-- `loadConfig(path, env = process.env): Config`, throws `ConfigError`. Used by `commons serve`, `commons cost`, `commons check` (Tasks 9–10).
+- `loadConfig(path, env = process.env, opts?: { allowMissingKeys?: boolean }): Config`, throws `ConfigError`; with `allowMissingKeys` an unset `$NAME` expands to `""` instead of throwing (for read-only commands). Used by `commons serve`, `commons cost`, `commons check` (Tasks 9–10).
 - `class ConfigError extends Error`.
 - `defaultConfigText(env): string`. Used by `commons init` (Task 10) and by the example-file test.
 

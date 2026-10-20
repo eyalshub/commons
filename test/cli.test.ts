@@ -161,3 +161,16 @@ test("cli: cost without a database fails and creates nothing", () => {
   expect(r.stderr).toMatch(/no recordings yet/);
   expect(existsSync(join(dir, "trajectories"))).toBe(false);
 });
+
+test("cli: cost --last works in a shell without the provider key", () => {
+  const dir = tmp();
+  writeFileSync(
+    join(dir, "commons.yaml"),
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: $COMMONS_TEST_MISSING_KEY }\nmodels:\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } }\n`,
+  );
+  seed(dir);
+  const r = run(dir, "cost", "--last");
+  expect(r.status).toBe(0);
+  expect(r.stderr).toBe("");
+  expect(r.stdout).toMatch(/agent\s+\$0\.00/);
+});

@@ -101,3 +101,9 @@ test("a top level that is not a mapping names the file", () => {
   expect(() => loadConfig(write("- a\n"), {})).toThrow(/^commons\.yaml: top level must be a mapping$/);
   expect(() => loadConfig(write("just text\n"), {})).toThrow(ConfigError);
 });
+
+test("allowMissingKeys leaves an unset variable as an empty string instead of throwing", () => {
+  const c = loadConfig(write(base), {}, { allowMissingKeys: true });
+  expect(c.providers.anthropic!.key).toBe("");
+  expect(() => loadConfig(write(base), {}, { allowMissingKeys: false })).toThrow(/\$A is not set/);
+});
