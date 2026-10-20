@@ -15,7 +15,9 @@ import { TurnTracker } from "./turns.ts";
 
 const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check`;
 
-const { values: flags, positionals } = parseArgs({
+function parse() {
+  try {
+    return parseArgs({
   allowPositionals: true,
   options: {
     config: { type: "string", default: "commons.yaml" },
@@ -23,9 +25,14 @@ const { values: flags, positionals } = parseArgs({
     input: { type: "string" },
     output: { type: "string" },
     "cache-read": { type: "string" },
-    "cache-write": { type: "string" },
-  },
-});
+      "cache-write": { type: "string" },
+    },
+  });
+  } catch {
+    return fail(USAGE, 2); // unknown flag, --help, a flag without its value
+  }
+}
+const { values: flags, positionals } = parse();
 const [command, arg] = positionals;
 
 function fail(message: string, code = 1): never {
@@ -41,11 +48,10 @@ function load(): Config {
   }
 }
 
-/** data_dir resolved against cwd, with the trajectories dir created; returns the db path and the store's options. */
+/** data_dir resolved against cwd; returns the db path and the store's options (nothing is created here). */
 function storage(config: Config) {
   const dataDir = resolve(config.data_dir);
   const trajectoriesDir = join(dataDir, "trajectories");
-  mkdirSync(trajectoriesDir, { recursive: true });
   const ownSecrets = Object.values(config.providers).map((p) => p.key).filter((k): k is string => !!k);
   return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets } };
 }
@@ -63,6 +69,7 @@ function init(): void {
 function serve(): void {
   const config = load(); // exits 1 naming the missing variable before anything is opened or bound
   const { dbPath, opts } = storage(config);
+  mkdirSync(opts.trajectoriesDir, { recursive: true });
   const store = new RecordStore(openDb(dbPath), opts);
   const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store) });
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
@@ -83,11 +90,11 @@ function cost(): void {
   const id = arg ?? (store.db.prepare("select id from conversations order by last_at desc limit 1").get() as { id: string } | undefined)?.id;
   if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
   if (!store.conversation(id)) fail(`no conversation ${id} in ${dbPath}`);
-  const given: [keyof PriceOverride, string | undefined][] = [["in", flags.input], ["out", flags.output], ["cache_read", flags["cache-read"]], ["cache_write", flags["cache-write"]]];
+  const given: [keyof PriceOverride, string, string | undefined][] = [["in", "input", flags.input], ["out", "output", flags.output], ["cache_read", "cache-read", flags["cache-read"]], ["cache_write", "cache-write", flags["cache-write"]]];
   const override: PriceOverride = {};
-  for (const [k, v] of given) {
+  for (const [k, flag, v] of given) {
     if (v === undefined) continue;
-    if (Number.isNaN(Number(v))) fail(`--${k}: ${v} is not a number`);
+    if (Number.isNaN(Number(v))) fail(`--${flag}: ${v} is not a number`);
     override[k] = Number(v);
   }
   process.stdout.write(renderCostTable(priceRequests(store.requests(id), new Catalog(config), Object.keys(override).length ? override : undefined)));

@@ -134,3 +134,15 @@ test("fixture total matches the hand-computed value", async () => {
     await c.close();
   }
 });
+
+test("a partial override on an uncatalogued model leaves the row unknown and lists the model", () => {
+  const u = priceRequests([row(1, { served_model: "mystery-9" })], catalog, { in: 3 });
+  expect(u.lines[0]!.computed).toBeNull(); // output, cache_read and cache_write have no price: never priced as zero
+  expect(u.lines[0]!.unknown).toBe(true);
+  expect(u.agent).toBe(0);
+  expect(u.unknownModels).toEqual(["mystery-9"]);
+  // a missing price field only matters when that usage is non-zero
+  const z = priceRequests([row(1, { served_model: "mystery-9", usage_output: 0, cache_read: 0, cache_write: 0 })], catalog, { in: 3 });
+  expect(z.lines[0]!.computed).toBeCloseTo(0.003, 9);
+  expect(z.unknownModels).toEqual([]);
+});

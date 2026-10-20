@@ -7,11 +7,15 @@ type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownM
 
 const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usage_output, cache_read: r.cache_read, cache_write: r.cache_write });
 
-/** USD for one row, or null when a usage field or a price is missing (never zero for "don't know"). */
+const FIELDS = [["input", "in"], ["output", "out"], ["cache_read", "cache_read"], ["cache_write", "cache_write"]] as const;
+
+/** A price field is missing for usage the row has (NULL usage counts as needing it): the row cannot be priced, never priced as zero. */
+const priceGap = (u: Usage, price: PriceOverride | undefined) => FIELDS.some(([uk, pk]) => price?.[pk] === undefined && u[uk] !== 0);
+
+/** USD for one row, or null when a usage field is NULL or a needed price field is missing. */
 function compute(u: Usage, price: PriceOverride | undefined): number | null {
-  if (!price || u.input === null || u.output === null || u.cache_read === null || u.cache_write === null) return null;
-  const { in: pin = 0, out = 0, cache_read = 0, cache_write = 0 } = price;
-  return (u.input * pin + u.output * out + u.cache_read * cache_read + u.cache_write * cache_write) / 1e6;
+  if (priceGap(u, price) || FIELDS.some(([uk]) => u[uk] === null)) return null;
+  return FIELDS.reduce((sum, [uk, pk]) => sum + u[uk]! * (price?.[pk] ?? 0), 0) / 1e6;
 }
 
 /** Prices every row: a reported cost wins, else the catalog (or override) price; unknown rows are excluded from both totals. */
@@ -20,10 +24,11 @@ export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: P
   for (const r of rows) {
     const price = catalog.price(r.served_model);
     const usage = usageOf(r);
-    const computed = compute(usage, override ? { ...price, ...override } : price);
+    const merged = override ? { ...price, ...override } : price;
+    const computed = compute(usage, merged);
     const reported = r.cost_usd;
     const cost = reported ?? computed;
-    if (!price && !override && reported === null && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
+    if (reported === null && priceGap(usage, merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
     if (cost !== null) result[r.origin === "commons" ? "overhead" : "agent"] += cost;
   }

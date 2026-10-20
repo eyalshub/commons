@@ -133,3 +133,31 @@ test("cli: serve listens, prints the two env lines and the settings snippet, and
     child.kill();
   }
 });
+
+test("cli: an unknown flag exits 2 with the usage line and no stack trace", () => {
+  const dir = tmp();
+  for (const args of [["cost", "--cache_read", "1"], ["--help"]]) {
+    const r = run(dir, ...args);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/^usage: commons init/);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  }
+});
+
+test("cli: a bad number names the flag as typed", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const r = run(dir, "cost", "--last", "--input", "abc");
+  expect(r.status).toBe(1);
+  expect(r.stderr).toMatch(/--input: abc is not a number/);
+});
+
+test("cli: cost without a database fails and creates nothing", () => {
+  const dir = tmp();
+  configWith(dir);
+  const r = run(dir, "cost", "--last");
+  expect(r.status).toBe(1);
+  expect(r.stderr).toMatch(/no recordings yet/);
+  expect(existsSync(join(dir, "trajectories"))).toBe(false);
+});
