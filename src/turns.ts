@@ -1,0 +1,107 @@
+import { randomBytes } from "node:crypto";
+import type { Format } from "./catalog.ts";
+import type { RecordStore } from "./record.ts";
+
+export type Delta =
+  | { kind: "user_text"; text: string }
+  | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number }[] }
+  | { kind: "side_call" } // no tools in the request
+  | { kind: "continue" }; // assistant prefill or empty
+export type ResponseSummary = { text: string; toolCalls: { id: string; name: string; arguments: unknown }[]; stopReason: string | null };
+
+type Block = { type?: string; text?: string; tool_use_id?: string; content?: unknown };
+type Message = { role?: string; content?: unknown; tool_call_id?: string };
+
+/** Text blocks of a message content, joined by newlines. A string is one block. */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return (content as Block[])
+    .filter((b) => b.type === "text" && typeof b.text === "string")
+    .map((b) => b.text)
+    .join("\n");
+}
+
+/** The person's own text: text blocks minus client scaffolding (`<system-reminder>…</system-reminder>`); "" if none. */
+export function personText(content: unknown): string {
+  return textOf(content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+}
+
+const toolResult = (id: string, content: unknown) => {
+  const text = textOf(content);
+  return { id, content: text, approxTokens: Math.ceil(text.length / 4) };
+};
+
+/** What this request adds since the previous one of its conversation (spec §9 step 7). */
+export function deltaOf(body: Record<string, unknown>, format: Format): Delta {
+  if (!Array.isArray(body.tools) || body.tools.length === 0) return { kind: "side_call" };
+  const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
+  let end = messages.length;
+  while (end > 0 && messages[end - 1]!.role === "system") end--; // Claude Code's trailing environment block
+  const last = messages[end - 1];
+  if (!last) return { kind: "continue" };
+  if (format === "openai" && last.role === "tool") {
+    let start = end;
+    while (start > 0 && messages[start - 1]!.role === "tool") start--;
+    return { kind: "tool_results", results: messages.slice(start, end).map((m) => toolResult(m.tool_call_id ?? "", m.content)) };
+  }
+  if (last.role !== "user") return { kind: "continue" };
+  const text = personText(last.content);
+  if (text) return { kind: "user_text", text };
+  const results = (Array.isArray(last.content) ? (last.content as Block[]) : [])
+    .filter((b) => b.type === "tool_result")
+    .map((b) => toolResult(b.tool_use_id ?? "", b.content));
+  return results.length ? { kind: "tool_results", results } : { kind: "continue" };
+}
+
+const KEEPS_OPEN = new Set(["tool_use", "tool_calls"]);
+
+export class TurnTracker {
+  private readonly store: RecordStore;
+  constructor(store: RecordStore) {
+    this.store = store;
+  }
+
+  /** Opens, continues or closes the conversation's turn for one recorded request, and joins tool results to their calls. */
+  apply(conversationId: string, requestId: string, seq: number, delta: Delta, response: ResponseSummary | null): { turnId: string | null } {
+    const { db } = this.store;
+    let turnId: string | null = null;
+    db.exec("begin");
+    try {
+      if (delta.kind !== "side_call") {
+        const open = db.prepare("select id from turns where conversation_id = ? and status = 'open'").get(conversationId) as { id: string } | undefined;
+        turnId = open?.id ?? null;
+        if (delta.kind === "user_text" && response) {
+          if (open) db.prepare("update turns set status = 'abandoned' where id = ?").run(open.id);
+          turnId = `tn_${randomBytes(8).toString("hex")}`;
+          const { turn_count: idx } = db
+            .prepare("update conversations set turn_count = turn_count + 1 where id = ? returning turn_count")
+            .get(conversationId) as { turn_count: number };
+          db.prepare("insert into turns(id, conversation_id, idx, started_seq, prompt_text, status) values (?, ?, ?, ?, ?, 'open')").run(
+            turnId, conversationId, idx, seq, delta.text,
+          );
+        }
+        if (delta.kind === "tool_results") {
+          const join = db.prepare(
+            `update tool_calls set result_request_id = ?, result_text = ? where tool_use_id = ? and result_request_id is null
+             and request_id in (select id from requests where conversation_id = ?)`,
+          );
+          for (const r of delta.results) join.run(requestId, r.content.slice(0, 300), r.id, conversationId);
+        }
+        if (response) {
+          const call = db.prepare("insert or replace into tool_calls(request_id, tool_use_id, name, arguments_json) values (?, ?, ?, ?)");
+          for (const c of response.toolCalls) call.run(requestId, c.id, c.name, JSON.stringify(c.arguments) ?? null);
+          if (turnId && response.stopReason !== null && !KEEPS_OPEN.has(response.stopReason)) {
+            db.prepare("update turns set status = 'completed', ended_seq = ? where id = ?").run(seq, turnId);
+          }
+        }
+      }
+      this.store.updateTurn(requestId, turnId);
+      db.exec("commit");
+    } catch (e) {
+      db.exec("rollback");
+      throw e;
+    }
+    return { turnId };
+  }
+}

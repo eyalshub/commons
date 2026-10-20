@@ -91,10 +91,12 @@ function contentOf(response: unknown): unknown[] {
 }
 
 export class RecordStore {
-  constructor(
-    readonly db: DatabaseSync,
-    private readonly opts: Opts,
-  ) {}
+  readonly db: DatabaseSync;
+  private readonly opts: Opts;
+  constructor(db: DatabaseSync, opts: Opts) {
+    this.db = db;
+    this.opts = opts;
+  }
 
   /** Masked JSON of a body; secrets are masked on the serialised string, before anything else touches it. */
   private json(body: unknown): string {

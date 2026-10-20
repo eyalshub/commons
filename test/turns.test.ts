@@ -1,0 +1,230 @@
+import { test, expect } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import { RecordStore, type RequestRecord } from "../src/record.ts";
+import { deltaOf, personText, TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
+import type { Identity } from "../src/identity.ts";
+
+const tool = { name: "read", input_schema: { type: "object" } };
+const reminder = "<system-reminder>\nenv stuff\n</system-reminder>";
+
+test("personText strips system-reminder blocks from strings and text blocks", () => {
+  expect(personText("fix the bug")).toBe("fix the bug");
+  expect(personText(`${reminder}fix the bug`)).toBe("fix the bug");
+  expect(personText([{ type: "text", text: reminder }, { type: "text", text: "fix the bug" }])).toBe("fix the bug");
+  expect(personText([{ type: "text", text: "a" }, { type: "image", source: {} }, { type: "text", text: "b" }])).toBe("a\nb");
+  expect(personText([{ type: "tool_result", tool_use_id: "t1", content: "x" }])).toBe("");
+  expect(personText(undefined)).toBe("");
+});
+
+test("deltaOf: newest user message with text → user_text, scaffolding stripped", () => {
+  const body = {
+    messages: [{ role: "user", content: [{ type: "text", text: reminder }, { type: "text", text: "fix the bug" }] }],
+    tools: [tool],
+  };
+  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix the bug" });
+  expect(deltaOf({ messages: [{ role: "user", content: "plain" }], tools: [tool] }, "anthropic")).toEqual({ kind: "user_text", text: "plain" });
+});
+
+test("deltaOf: tool_result blocks → tool_results with ids and approxTokens = ceil(chars/4)", () => {
+  const body = {
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "read", input: {} }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_1", content: "abcdefghi" },
+          { type: "tool_result", tool_use_id: "toolu_2", content: [{ type: "text", text: "12345" }, { type: "text", text: "678" }] },
+          { type: "text", text: reminder },
+        ],
+      },
+    ],
+    tools: [tool],
+  };
+  expect(deltaOf(body, "anthropic")).toEqual({
+    kind: "tool_results",
+    results: [
+      { id: "toolu_1", content: "abcdefghi", approxTokens: 3 },
+      { id: "toolu_2", content: "12345\n678", approxTokens: 3 },
+    ],
+  });
+});
+
+test("deltaOf: trailing role:system messages are skipped when finding the newest message", () => {
+  const body = {
+    messages: [
+      { role: "user", content: "fix it" },
+      { role: "system", content: "env block" },
+      { role: "system", content: "another" },
+    ],
+    tools: [tool],
+  };
+  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix it" });
+  expect(deltaOf({ messages: [{ role: "system", content: "only" }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+});
+
+test("deltaOf: no tools → side_call; last message assistant → continue", () => {
+  expect(deltaOf({ messages: [{ role: "user", content: "title this" }] }, "anthropic")).toEqual({ kind: "side_call" });
+  expect(deltaOf({ messages: [{ role: "user", content: "title this" }], tools: [] }, "anthropic")).toEqual({ kind: "side_call" });
+  expect(
+    deltaOf({ messages: [{ role: "user", content: "go" }, { role: "assistant", content: "Sure, I" }], tools: [tool] }, "anthropic"),
+  ).toEqual({ kind: "continue" });
+  expect(deltaOf({ messages: [], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+  // a user message with only scaffolding and no tool results carries nothing new
+  expect(deltaOf({ messages: [{ role: "user", content: reminder }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+});
+
+test("deltaOf (openai): last message role user → user_text; role tool → tool_results keyed by tool_call_id", () => {
+  const tools = [{ type: "function", function: { name: "read" } }];
+  expect(deltaOf({ messages: [{ role: "system", content: "s" }, { role: "user", content: "fix the bug" }], tools }, "openai")).toEqual({
+    kind: "user_text",
+    text: "fix the bug",
+  });
+  expect(deltaOf({ messages: [{ role: "user", content: [{ type: "text", text: `${reminder}fix` }] }], tools }, "openai")).toEqual({
+    kind: "user_text",
+    text: "fix",
+  });
+  const body = {
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call_1", content: "12345678" },
+      { role: "tool", tool_call_id: "call_2", content: "abc" },
+    ],
+    tools,
+  };
+  expect(deltaOf(body, "openai")).toEqual({
+    kind: "tool_results",
+    results: [
+      { id: "call_1", content: "12345678", approxTokens: 2 },
+      { id: "call_2", content: "abc", approxTokens: 1 },
+    ],
+  });
+  expect(deltaOf({ messages: [{ role: "user", content: "go" }], tools: [] }, "openai")).toEqual({ kind: "side_call" });
+});
+
+// --- TurnTracker ---
+
+const identity: Identity = { conversationId: "cv_turns000000000000000000", conversationKey: "k".repeat(64), client: "claude_code" };
+
+function setup() {
+  const db = openDb(":memory:");
+  const store = new RecordStore(db, {
+    trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-turns-")), "t"),
+    storeBodies: "none",
+    maskSecrets: false,
+    ownSecrets: [],
+  });
+  const tracker = new TurnTracker(store);
+  let at = 0;
+  /** Writes a request row, then applies the delta and response to the tracker. */
+  const step = (delta: Delta, response: ResponseSummary | null, over: Partial<RequestRecord> = {}) => {
+    const rec: RequestRecord = {
+      identity,
+      at: new Date(++at * 1000).toISOString(),
+      endpoint: "messages",
+      origin: "client",
+      requestedModel: "m",
+      servedModel: "m",
+      servedProvider: "p",
+      stream: false,
+      requestBody: {},
+      responseBody: null,
+      delta,
+      usage: { input: null, output: null, cache_read: null, cache_write: null },
+      costUsd: null,
+      firstByteMs: null,
+      durationMs: 1,
+      stopReason: response?.stopReason ?? null,
+      error: null,
+      ...over,
+    };
+    const w = store.write(rec);
+    const { turnId } = tracker.apply(w.conversationId, w.requestId, w.seq, delta, response);
+    return { ...w, turnId };
+  };
+  const turns = () => db.prepare("select * from turns where conversation_id = ? order by idx").all(identity.conversationId) as Record<string, unknown>[];
+  return { db, store, step, turns };
+}
+
+const user = (text: string): Delta => ({ kind: "user_text", text });
+const results = (...ids: string[]): Delta => ({ kind: "tool_results", results: ids.map((id) => ({ id, content: `result of ${id}`, approxTokens: 4 })) });
+const reply = (stopReason: string | null, ...toolCalls: ResponseSummary["toolCalls"]): ResponseSummary => ({ text: "", toolCalls, stopReason });
+
+test("turns: user_text opens a turn; stop_reason tool_use keeps it open; end_turn closes it", () => {
+  const { step, turns, store } = setup();
+  const one = step(user("fix the bug"), reply("tool_use", { id: "toolu_1", name: "read", arguments: { path: "a" } }));
+  expect(one.turnId).toMatch(/^tn_[0-9a-f]{16}$/);
+  expect(turns()).toMatchObject([{ id: one.turnId, idx: 1, started_seq: 1, ended_seq: null, status: "open" }]);
+  const two = step(results("toolu_1"), reply("end_turn"));
+  expect(two.turnId).toBe(one.turnId);
+  expect(turns()).toMatchObject([{ idx: 1, started_seq: 1, ended_seq: 2, status: "completed" }]);
+  expect(store.conversation(identity.conversationId)!.turn_count).toBe(1);
+  expect(store.requests(identity.conversationId).map((r) => r.turn_id)).toEqual([one.turnId, one.turnId]);
+  // OpenAI's name for the same thing keeps the turn open too
+  const three = step(user("next"), reply("tool_calls", { id: "call_1", name: "read", arguments: {} }));
+  expect(turns()[1]).toMatchObject({ id: three.turnId, idx: 2, status: "open" });
+});
+
+test("turns: a second user_text while a turn is open closes the old one as abandoned", () => {
+  const { step, turns } = setup();
+  const one = step(user("first"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
+  const two = step(user("second"), reply("end_turn"));
+  expect(two.turnId).not.toBe(one.turnId);
+  expect(turns()).toMatchObject([
+    { id: one.turnId, idx: 1, status: "abandoned", ended_seq: null },
+    { id: two.turnId, idx: 2, started_seq: 2, ended_seq: 2, status: "completed" },
+  ]);
+});
+
+test("turns: side_call never opens or closes a turn and gets turn_id null", () => {
+  const { step, turns, store } = setup();
+  const one = step(user("go"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
+  const side = step({ kind: "side_call" }, reply("end_turn"));
+  expect(side.turnId).toBeNull();
+  expect(turns()).toMatchObject([{ id: one.turnId, status: "open" }]);
+  const alone = setup();
+  expect(alone.step({ kind: "side_call" }, reply("end_turn")).turnId).toBeNull();
+  expect(alone.turns()).toEqual([]);
+  expect(store.requests(identity.conversationId)[1]!.turn_id).toBeNull();
+});
+
+test("turns: a null response (upstream error) changes nothing and tags the request with the open turn", () => {
+  const { step, turns } = setup();
+  const one = step(user("go"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
+  const failed = step(results("toolu_1"), null);
+  expect(failed.turnId).toBe(one.turnId);
+  expect(turns()).toMatchObject([{ status: "open" }]);
+  const fresh = setup();
+  expect(fresh.step(user("go"), null).turnId).toBeNull(); // no turn is opened for a failed first request
+  expect(fresh.turns()).toEqual([]);
+});
+
+test("tool join: tool_use id in response N matches tool_result id in request N+1", () => {
+  const { step, db } = setup();
+  const one = step(user("go"), reply("tool_use", { id: "toolu_1", name: "read", arguments: { path: "a.ts" } }, { id: "toolu_2", name: "ls", arguments: {} }));
+  const rows = () => db.prepare("select * from tool_calls order by tool_use_id").all() as Record<string, unknown>[];
+  expect(rows()).toMatchObject([
+    { request_id: one.requestId, tool_use_id: "toolu_1", name: "read", arguments_json: '{"path":"a.ts"}', result_request_id: null, result_text: null },
+    { request_id: one.requestId, tool_use_id: "toolu_2", name: "ls", result_request_id: null },
+  ]);
+  const long = "x".repeat(400);
+  const two = step(
+    { kind: "tool_results", results: [{ id: "toolu_1", content: long, approxTokens: 100 }, { id: "toolu_2", content: "short", approxTokens: 2 }] },
+    reply("end_turn"),
+  );
+  expect(rows()).toMatchObject([
+    { tool_use_id: "toolu_1", result_request_id: two.requestId, result_text: "x".repeat(300) },
+    { tool_use_id: "toolu_2", result_request_id: two.requestId, result_text: "short" },
+  ]);
+});
+
+test("turn prompt_text is the opening user_text", () => {
+  const { step, turns } = setup();
+  step(user("fix the bug in a.ts"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
+  step(results("toolu_1"), reply("end_turn"));
+  expect(turns()).toMatchObject([{ prompt_text: "fix the bug in a.ts" }]);
+});
