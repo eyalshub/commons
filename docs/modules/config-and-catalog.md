@@ -1,0 +1,58 @@
+# Module notes: config and catalog
+
+Files: `src/config.ts`, `src/catalog.ts`, `commons.example.yaml`. Tests: `test/config.test.ts`, `test/catalog.test.ts`. Plan: Tasks 2–3 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §8.
+
+## 1. What it does
+
+`config.ts` reads `commons.yaml`, expands `$NAME` from the environment, validates the shape with zod, fills defaults (port 4000, `~/.commons`, `defaults.<kind>` = first provider of that kind) and expands `~`.
+`catalog.ts` turns a requested model name into a provider and model: catalog entry, alias (`pick` tier or fixed `model`), or passthrough to `defaults.<format>`.
+`defaultConfigText` produces the file `commons init` writes; `commons.example.yaml` is that output with every provider enabled.
+
+## 2. What it exports and who uses it
+
+From `src/config.ts`:
+- `type Tier = fast | balanced | code | deep | long_context`; `type Price = { in?, out?, cache_read?, cache_write? }` (USD per million tokens); `type Provider = { kind: anthropic | openai, key?, url? }`; `type ModelEntry = { name, provider, tier, price? }`; `type Config = { port, data_dir, providers, models, aliases, defaults, trajectory }`.
+- `loadConfig(path, env = process.env): Config`, throws `ConfigError`. Used by `commons serve`, `commons cost`, `commons check` (Tasks 9–10).
+- `class ConfigError extends Error`.
+- `defaultConfigText(env): string`. Used by `commons init` (Task 10) and by the example-file test.
+
+From `src/catalog.ts`:
+- `type Format = anthropic | openai`; `type Resolved = { requested, model, providerName, provider, entry?, source: catalog | alias | passthrough }`.
+- `class Catalog`: `constructor(config)`, `resolve(name, format): Resolved` (throws `CatalogError`), `price(model): Price | undefined`. Used by the request path (Task 9) and the cost report (Task 10).
+- `class CatalogError extends Error`.
+
+## 3. Decisions that were not in the plan, and why
+
+- `defaultConfigText` comments out a provider's **model lines and its `defaults` line** as well as the provider line when its key is absent. The plan said only the provider line, but then `commons init` with one key produced a file `loadConfig` rejects (`models[2].provider: openai is not a provider`). Ollama, which has no key, is always on. A test loads the keyless output.
+- `commons.example.yaml` must equal `defaultConfigText` with all three keys set; a test enforces it (normalising CRLF, since `core.autocrlf` is on here).
+- `$NAME` is expanded anywhere inside any string value, not only when the whole value is `$NAME`.
+- Yaml sections with no content (`defaults:` followed by only comments) parse as `null`; they are treated as absent so zod defaults apply.
+- Config also rejects a `defaults.<kind>` that names an unknown provider (`defaults.openai: x is not a provider`). The plan listed only the `models[i].provider` check.
+- Passthrough `Resolved` objects carry an explicit `entry: undefined` key: the plan's `toMatchObject({ entry: undefined })` test fails on a missing key.
+- `Catalog` stores the config as a plain field, not a constructor parameter property: Node's strip-only TypeScript rejects parameter properties (vitest accepted them, `node -e import` did not).
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Test Files  3 passed (3)` and `Tests  18 passed (18)` (2 scaffold, 9 config, 7 catalog). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). To check the no-build import path: `node -e "import('./src/config.ts').then(()=>import('./src/catalog.ts'))"` must exit 0.
+
+## 5. Known limits
+
+- Alias `model` names are not checked in config; a bad one surfaces only when that alias is requested (`CatalogError: aliases.x: no catalog model named y`).
+- `defaults.<kind>` is not checked to be a provider of that kind; `defaults.anthropic: ollama` loads and would send Anthropic-format requests to an OpenAI endpoint.
+- A `$NAME` that happens to appear in a literal string (a url with `$` in it) is expanded or rejected; there is no escape syntax.
+- Zod's own messages are used verbatim after the dotted path (`models[0].tier: Invalid enum value. Expected 'fast' | ...`); only the custom checks have hand-written text.
+- Unknown top-level keys (for example a `memory:` block before M2) are silently dropped, not rejected.
+- `loadConfig` reads the file synchronously and once; no watching, no reload.
+- Duplicate model names: `resolve` and `price` take the first in file order and nothing warns.
+
+## 6. What the next stage needs to know
+
+- Error strings to match on: `providers.anthropic.key: $A is not set` (Review Focus 4; raise it before binding the port), `models[0].provider: nope is not a provider`, `aliases.a: needs pick or model`. Several zod issues are joined with `\n` in one `ConfigError`.
+- `Resolved.provider` and `Resolved.entry` are the same objects held in `Config`, not copies.
+- `price()` returns `undefined` for uncatalogued models and for entries without `price`; the cost report must print "unknown", never zero, in that case.
+- `data_dir` is already absolute after `loadConfig` (uses `path.join`, so backslashes on Windows); build `<data_dir>/commons.db` and `<data_dir>/trajectories/` from it.
+- Node runs `.ts` with type stripping only: no parameter properties, enums or namespaces anywhere in `src/`.
