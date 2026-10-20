@@ -1,4 +1,5 @@
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
+vi.setConfig({ testTimeout: 30_000 }); // each test spawns node, which can take several seconds on a busy Windows box
 import { execFileSync, spawn, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
