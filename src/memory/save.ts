@@ -1,0 +1,124 @@
+import { complete, type OwnCallDeps } from "../llm.ts";
+import type { TypedError } from "../record.ts";
+import { judgePrompt, readRelationship, type Relationship } from "./prompts.ts";
+import { cosine, type EmbedOf } from "./search.ts";
+import { normalizeText, overlap, wordSet, type MemoryInput, type MemoryRow, type MemoryStore } from "./store.ts";
+
+export type { Relationship } from "./prompts.ts";
+/** null = silent (timeout, parse failure, any error). */
+export type Judge = (incoming: MemoryInput, existing: MemoryRow, deadline: AbortSignal) => Promise<Relationship | null>;
+export type SaveDecision = {
+  outcome: "created" | "updated" | "unchanged" | "superseded" | "scheduled";
+  memoryId: string;
+  relationship: Relationship | "none";
+  judge: Relationship | "silent" | "not_asked";
+  judgeMs: number;
+  candidates: number;
+  best?: { id: string; distance: number | null; overlap: number; sameTitle: boolean };
+};
+export type SaveDeps = { store: MemoryStore; embedOf: EmbedOf; judge: Judge; today: () => string; log: (line: SaveDecision | TypedError) => void; judgeTimeoutMs?: number };
+
+const JUDGE_TIMEOUT_MS = 5000;
+const SAME_TITLE_LIMIT = 20;
+const NEAREST = 8;
+const RECENT = 200;
+const KEEP = 3;
+const ASK_OVERLAP = 0.2;
+const ASK_DISTANCE = 0.45;
+const SILENT_DISTANCE = 0.12;
+const SILENT_TITLE_DISTANCE = 0.3;
+// The deadline signal is the judge's clock; this only bounds a call made with an already-long deadline.
+const JUDGE_CALL_TIMEOUT_MS = 60_000;
+
+type Candidate = { row: MemoryRow; exact: boolean; sameTitle: boolean; distance: number | null; overlap: number };
+
+const textOf = (r: { title: string; content: string }) => `${r.title}\n${r.content}`;
+const byDistance = (a: Candidate, b: Candidate) => (a.distance ?? Infinity) < (b.distance ?? Infinity) ? -1 : (a.distance ?? Infinity) > (b.distance ?? Infinity) ? 1 : 0;
+
+/** Spec §10.3 step 2: same-title rows plus the nearest (or most recent) ones, ranked exact → same title → distance → overlap. */
+function rank(rows: MemoryRow[], masked: MemoryInput, vector: Float32Array | null): Candidate[] {
+  const text = textOf(masked);
+  const nTitle = normalizeText(masked.title);
+  const nText = normalizeText(text);
+  const words = wordSet(text);
+  const scored = rows.map((row): Candidate => {
+    const d = vector && row.embedding?.length === vector.length ? 1 - cosine(vector, row.embedding) : NaN;
+    return { row, exact: normalizeText(textOf(row)) === nText, sameTitle: normalizeText(row.title) === nTitle, distance: Number.isNaN(d) ? null : d, overlap: overlap(words, wordSet(textOf(row))) };
+  });
+  const pool = new Set([...scored.filter((c) => c.sameTitle).slice(0, SAME_TITLE_LIMIT), ...(vector ? [...scored].sort(byDistance).slice(0, NEAREST) : scored.slice(0, RECENT))]);
+  return [...pool].sort((a, b) => Number(b.exact) - Number(a.exact) || Number(b.sameTitle) - Number(a.sameTitle) || byDistance(a, b) || b.overlap - a.overlap);
+}
+
+const askable = (c: Candidate) => c.sameTitle || c.overlap >= ASK_OVERLAP || (c.distance !== null && c.distance < ASK_DISTANCE);
+/** Rule 4: a silent judge may say `same`, never `conflict`. */
+const silentVerdict = (c: Candidate): Relationship => (c.distance !== null && (c.distance < SILENT_DISTANCE || (c.sameTitle && c.distance < SILENT_TITLE_DISTANCE)) ? "same" : "distinct");
+
+export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<SaveDecision> {
+  const { store } = deps;
+  const today = deps.today();
+  const incoming: MemoryInput = { ...input, valid_from: input.valid_from ?? today };
+  // The store masks what it writes; the judge, the embedding and every comparison see the same masked text.
+  const masked: MemoryInput = { ...incoming, title: store.mask(incoming.title), content: store.mask(incoming.content) };
+  const vector = deps.embedOf ? await deps.embedOf(textOf(masked)).catch(() => null) : null;
+
+  const ranked = rank(store.candidates(incoming.project), masked, vector);
+  const top = ranked.slice(0, KEEP);
+  const exact = top.find((c) => c.exact);
+  const asked = exact ? [] : top.filter(askable);
+  let judgeMs = 0;
+  let verdicts: (Relationship | null)[] = [];
+  if (asked.length) {
+    const deadline = AbortSignal.timeout(deps.judgeTimeoutMs ?? JUDGE_TIMEOUT_MS);
+    const t0 = Date.now();
+    verdicts = await Promise.all(asked.map((c) => deps.judge(masked, c.row, deadline).catch(() => null)));
+    judgeMs = Date.now() - t0;
+  }
+  const silent = asked.length > 0 && verdicts.every((v) => v === null);
+  if (silent) verdicts = asked.map(silentVerdict);
+  const hitAt = verdicts.findIndex((v) => v === "same" || v === "conflict");
+  const hit = hitAt < 0 ? undefined : asked[hitAt]!;
+  const verdict = hitAt < 0 ? undefined : verdicts[hitAt]!;
+
+  const best = top[0];
+  const base = {
+    relationship: exact ? "same" : verdict ?? (asked.length ? "distinct" : "none"),
+    judge: exact || !asked.length ? "not_asked" : silent ? "silent" : verdict ?? "distinct",
+    judgeMs,
+    candidates: ranked.length,
+    ...(best ? { best: { id: best.row.id, distance: best.distance, overlap: best.overlap, sameTitle: best.sameTitle } } : {}),
+  } satisfies Partial<SaveDecision>;
+  const done = (outcome: SaveDecision["outcome"], memoryId: string) => {
+    const decision: SaveDecision = { outcome, memoryId, ...base };
+    deps.log(decision);
+    return decision;
+  };
+
+  if (exact) return done("unchanged", exact.row.id);
+  if (hit && verdict === "same") {
+    const have = wordSet(hit.row.content);
+    const want = wordSet(masked.content);
+    const added = [...want].filter((w) => !have.has(w)).length;
+    const dropped = [...have].filter((w) => !want.has(w)).length;
+    const changed = added > dropped;
+    store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
+    return done(changed ? "updated" : "unchanged", hit.row.id);
+  }
+  if (hit && verdict === "conflict") {
+    if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
+    return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
+  }
+  return done("created", store.insert(incoming, vector).id);
+}
+
+/** The configured judge model through `complete`; null on any throw (timeout, abort, bad response) or unreadable answer. */
+export function makeJudge(own: OwnCallDeps, judgeModel: string): Judge {
+  return async (incoming, existing, deadline) => {
+    try {
+      const prompt = judgePrompt(incoming, existing, new Date().toISOString().slice(0, 10));
+      const out = await complete(own, { model: judgeModel, ...prompt, maxTokens: 1024, purpose: "judge", timeoutMs: JUDGE_CALL_TIMEOUT_MS, signal: deadline });
+      return readRelationship(out.text);
+    } catch {
+      return null;
+    }
+  };
+}

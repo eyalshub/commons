@@ -65,7 +65,7 @@ export function overlap(a: Set<string>, b: Set<string>): number {
 
 export class MemoryStore {
   private db: DatabaseSync;
-  private mask: (text: string) => string;
+  readonly mask: (text: string) => string;
   private now: () => string;
 
   constructor(db: DatabaseSync, mask: (text: string) => string, now: () => string = () => new Date().toISOString()) {
