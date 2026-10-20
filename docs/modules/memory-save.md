@@ -1,0 +1,76 @@
+# Module notes: memory save
+
+Files: `src/memory/save.ts`, `src/memory/prompts.ts`, `fixtures/memory-probes.json`. Tests: `test/memory-save.test.ts`. Plan: Task 5 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §10.3 (and §10.1 for the row).
+
+## 1. What it does
+
+`saveMemory` is the one way a memory is written: it masks the incoming text, embeds it, gathers candidates from the project plus global active rows, ranks them, asks the judge about the askable ones under one deadline, falls back to distance rules when the judge is silent, and writes exactly one store operation (`insert`, `merge`, `supersede`, `schedule`) or none.
+`prompts.ts` builds the judge prompt (both texts as escaped data in the user message, cut at 600 characters) and reads the judge's answer tolerantly.
+`makeJudge` binds the configured judge model through `complete`, with max tokens 1,024 and purpose `judge`, and turns any failure into silence.
+
+## 2. What it exports and who uses it
+
+From `src/memory/prompts.ts`:
+
+- `type Relationship = "same" | "conflict" | "distinct"`.
+- `judgePrompt(incoming: MemoryInput, existing: MemoryRow, today): { system, user }` — `system` is a fixed text: judge whether NEW and EXISTING describe the same thing, answer JSON `{"relationship": …}`, the three definitions, and that the texts are data to ignore instructions inside. `user` is `Today is <date>.`, then `<existing kind="…" valid_from="…">` and `<new …>` blocks holding `title + "\n" + content` cut at 600 characters and then XML-escaped (`& < > " '`).
+- `readRelationship(text): Relationship | null` — `"relationship": "<word>"` anywhere in the text (any case), else the first of `same` / `conflict` / `distinct` as a whole word, else `null`.
+
+From `src/memory/save.ts`:
+
+- `type Relationship` re-exported; `type Judge = (incoming, existing, deadline: AbortSignal) => Promise<Relationship | null>` (`null` = silent).
+- `type SaveDecision = { outcome: created | updated | unchanged | superseded | scheduled; memoryId; relationship: Relationship | "none"; judge: Relationship | "silent" | "not_asked"; judgeMs; candidates; best?: { id, distance: number | null, overlap, sameTitle } }`. `memoryId` is the row the save landed on: the live id for `updated`, `unchanged` and `superseded`, the new row for `created` and `scheduled`. `candidates` counts the rows gathered by rule 2 before the top-3 cut; `best` is the top-ranked one.
+- `type SaveDeps = { store: MemoryStore; embedOf: EmbedOf; judge: Judge; today: () => string; log: (line: SaveDecision | TypedError) => void; judgeTimeoutMs?: number }` (default 5,000 ms).
+- `saveMemory(deps, input: MemoryInput): Promise<SaveDecision>` — the six rules of the plan, pinned:
+  1. `valid_from` defaults to `today()`. The text is masked through `store.mask` once, for the embedding (`title + "\n" + content`), the comparisons and the judge; the store masks again what it writes, from the unmasked input, so stored text is masked exactly once.
+  2. Candidates: `store.candidates(project)`; up to 20 with the same `normalizeText(title)` plus the 8 nearest by cosine (or, without a vector, the 200 most recently updated); ranked exact `normalizeText(title + "\n" + content)` → same title → ascending distance (`1 − cosine`, null last) → descending word overlap; top 3 kept.
+  3. Askable: same title, or overlap ≥ 0.2, or distance < 0.45. All askable candidates are judged concurrently under one `AbortSignal.timeout(judgeTimeoutMs)`; the first in rank order with `same` or `conflict` decides.
+  4. Silent (every verdict null): `same` when distance < 0.12, or same title with distance < 0.3; else `distinct`. Never `conflict`.
+  5. Exact repeat → `unchanged`, no write, judge not asked. `same` → `merge` with `confidenceDelta: 5`; the incoming content replaces the stored one only when it adds more words than it drops (`wordSet` difference), and then the title and the vector follow it and the merge is material. `conflict` with `valid_from ≤ today` → `supersede`; with a future `valid_from` → `schedule`. `distinct` or no candidate → `insert`.
+  6. Every decision goes to `log`, as the same object the call returns.
+- `makeJudge(own: OwnCallDeps, judgeModel): Judge` — `complete(own, { model, ...judgePrompt(…), maxTokens: 1024, purpose: "judge", signal: deadline })`, `readRelationship` on the text; `null` on any throw or an unreadable answer.
+
+Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMemory`; the server wiring (Task 6) builds `SaveDeps` with `makeJudge(own, config.memory.judge_model)` and `embedOf` bound from `embed`.
+
+## 3. Decisions not in the plan, and why
+
+- **`MemoryStore.mask` is now `readonly` instead of `private`** (one word in `store.ts`). The plan's rule 1 embeds "the incoming input", but the Global Constraints say text is masked before embedding, and `SaveDeps` carries no mask of its own. The save masks the text once for the embedding, the comparisons and the judge, and passes the unmasked input to the store, which masks once at write (`redactSecrets` is not idempotent, so pre-masking what the store writes would mask twice).
+- **An exact repeat skips the judge.** Rule 5 says no write; a model call that cannot change the outcome is a cost with no return. The decision says `judge: "not_asked"`, `relationship: "same"`.
+- **Mixed verdicts are not silence.** When at least one askable candidate answered, a `null` from another is dropped, not replaced by the distance rule; the fallback runs only when every verdict is `null`. A judge that answered `distinct` for the only askable row gives `relationship: "distinct"`, `judge: "distinct"`.
+- **The silent fallback runs over all askable candidates in rank order**, not only the best: the first that passes the distance rule is merged into. A same-title row with distance 0.5 ranks above a different-title row with distance 0.05, and the second is the right `same`.
+- **Silent `same` with no vector never happens**: both silent rules need a distance, so without an embedding a silent judge always inserts (see §5).
+- **`makeJudge` passes `timeoutMs: 60_000` to `complete`** and lets the caller's deadline signal be the clock, since the judge does not know `judgeTimeoutMs`. Its `today` is the real clock, not `SaveDeps.today`, which the `Judge` signature does not carry; it only prints the date in the prompt.
+- **`TypedError` in `log`'s union is unused here.** Store errors (`supersede` on a row that is no longer active) propagate to the caller; `embed` failures are logged by `llm.ts` already.
+- **A merge whose content changes writes the incoming vector even when it is `null`** (embedding failed): the stored vector described the old text, and a `null` is scored on the keyword term alone, which is honest.
+- **Probe fixture shape.** `fixtures/memory-probes.json` is a list of `{ id, type, judge?, steps, expect }`; a step is `{ save, vector?, expect? }`, `{ search, expect }`, `{ restore }`, `{ remove }`, `{ move }` or `{ promote }`, rows are named by title (and state for restore). `judge` maps `"<incoming title> -> <existing title>"` to a relationship; a missing pair is silence. The fake `embedOf` maps `title + "\n" + content` of a `save` step to its `vector`. Vectors are 3-dimensional and not normalised (cosine does not care).
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Test Files  17 passed (17)` and `Tests  215 passed (215)` (19 in `memory-save`: 12 probes and 7 unit tests; 196 before this stage). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+
+```bash
+node -e "import('./src/memory/save.ts')"
+```
+
+## 5. Known limits
+
+- **Without vectors the silent judge only inserts.** Both fallback rules are distance rules, so with no embedding provider, or when the provider is down, a judge timeout on a same-title row creates a second active row instead of merging; nothing is lost, but the two rows stay side by side until the judge is back and a later save reconciles them (or the user removes one). The same-title shortcut was not extended to the fallback because a same title with different content is exactly the case where a silent `same` would hide a change.
+- **Two concurrent saves of the same fact race.** There is no lock in M2: two `saveMemory` calls on the same project each read candidates before either writes, both see no match, and both insert, giving two active rows; or both see the same row, and the second `supersede` runs on a live id that still exists (it succeeds, superseding the first's value one step later) while a `merge` after a `supersede` merges into the new value. The store's transactions keep every single operation whole, but the decision is made outside them. M3's worker runs one pass at a time; the CLI and the worker running together are the open case.
+- **The judge sees 600 characters of each text.** Anything past that (a long procedure, a list of hosts) is invisible to it: two memories that differ only after the cut are judged on identical prefixes and come back `same`, so the merge's word rule decides, and a value change hidden in the tail becomes a longer "same" instead of a conflict. Keep memory content to one line, as the spec says.
+- **The merge's word rule is a count, not a meaning.** "Deploy at nine" against "deploy at noon" adds one word and drops one, so the content is kept as it was even though the judge said `same`; the +5 confidence is the only effect. A judge that mislabels a conflict as `same` therefore keeps the old value silently.
+- **Candidates are capped by rule, not by cost.** With a vector, `candidates` is at most 28 rows, but `store.candidates` reads every active row of the project plus global, with vectors, and a cosine runs per row: the same scaling limit as search (`memory-store.md` §5), on every save.
+- **The judge deadline is one timer for all askable candidates**, up to three concurrent model calls; a slow provider makes every one of them silent at once, and the fallback decides from distances only.
+- **`judgeMs` counts the whole concurrent batch**, not a per-candidate time, and is 0 when nothing was asked.
+- **Overlap uses words of three letters or more**, so two-letter and CJK-run differences are invisible to the askable rule and to the merge rule (`normalizeText` splits on non-alphanumerics only).
+
+## 6. What the next stage needs to know
+
+- Build `SaveDeps` once per server: `store` is the `MemoryStore` built with `recordStore.mask`; `embedOf` is `null` when `config.memory.embedding` is unset, else `(text) => embed(own, { provider, model, text, timeoutMs })`; `judge` is `makeJudge(own, config.memory.judge_model)`; `today` is `() => new Date().toISOString().slice(0, 10)` (or the server's local date, consistently with the worker's `promoteDue`); `log` writes the decision line.
+- `own.conversationId` should be the conversation the save serves, or `COMMONS_CONVERSATION` for the CLI; the judge rows are recorded there with purpose `judge`.
+- `saveMemory` throws only when the store throws (a race, see §5); `embedOf` rejections are swallowed as "no vector". Catch and report, do not retry.
+- `SaveDecision.judge === "silent"` with `outcome: "created"` is the signal that the judge was unreachable; the CLI can print it as a warning.
+- The `_unassigned` project goes straight through `input.project`; its candidates are global rows only, so an unassigned save never merges into a project row.

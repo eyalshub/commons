@@ -13,7 +13,7 @@ Every multi-row operation runs in one transaction; incoming title and content pa
 From `src/memory/store.ts`:
 
 - `type MemoryKind`, `type MemoryState`, `type MemoryRow` (the row with `embedding: Float32Array | null`), `type MemoryInput` (`kind`, `title`, `content`, `project`, optional `valid_from`, `recorded_by`, `source_conversation_id`, `confidence`), `type AuditEntry = { action, reason, before, after, at }`, `const UNASSIGNED = "_unassigned"`.
-- `class MemoryStore(db, mask, now?)`. `now` returns an ISO datetime and defaults to the clock; tests inject it.
+- `class MemoryStore(db, mask, now?)`. `now` returns an ISO datetime and defaults to the clock; tests inject it. `mask` is a readonly field, so the save (Task 5) can embed, compare and judge the same masked text the store writes.
   - `insert(input, embedding, state = "active", supersededBy = null): MemoryRow` — `valid_from` defaults to today, `confidence` to 55. Audit `insert`.
   - `get(id)`, `list({ project?, unassigned?, state? })` — `project` undefined is every project, `null` global only; `unassigned: true` selects the `_unassigned` rows. Most recently updated first.
   - `candidates(project)` — active rows of the project plus global. `visible(project)` — active and scheduled of the project plus global. For both, `null` and `_unassigned` mean global only, so `_unassigned` rows are never returned.
@@ -46,7 +46,7 @@ Users: the save state machine (Task 5) writes only through `insert`, `supersede`
 - **A promoted scheduled row is deleted after the supersede** (audit `promote`, the row in `before`). The three states have no "done" value, and leaving it `scheduled` would promote it again on the next run; the value lives on under the active id.
 - **A scheduled row with no `superseded_by` becomes active on its date** instead of being skipped: `insert(…, "scheduled", null)` is reachable and a future-dated new fact needs some way to arrive.
 - **`move` moves the chain** (superseded copies and scheduled values) with the live row, so `restore` and `promoteDue` never cross projects; only the live row is audited.
-- **Nested transactions join the outer one** (`db.isTransaction`): `promoteDue` calls `supersede` inside its own transaction, and a throw anywhere rolls back the whole run.
+- **Nested transactions join the outer one** (`db.isTransaction`): `promoteDue` calls the private `replace` (the body of `supersede`) inside its own transaction, and a throw anywhere rolls back the whole run.
 - **`searchMemories` drops score-0 rows** (no vector, or another dimension, and no keyword hit): nothing matched them. Rows above the floor with no keyword hit are kept at `0.7 × cosine`.
 - **A stored vector of another dimension than the query vector, or one holding NaN, is treated as no vector** (`cosine: null`, keyword term only), as `docs/modules/llm.md` §6 asked; `cosine` itself throws on a dimension mismatch so a caller never gets a silent wrong number.
 - **Masking happens once, where text comes in.** `redactSecrets` is not idempotent (`TOKEN=abcdef…uvwx` masks again to `TOKEN=***`), so `move`, `restore`, `promoteDue` and a `merge` without text write stored text back unchanged; `supersede` and `promoteDue` share a private `replace` that takes already-masked values (review round 1).
