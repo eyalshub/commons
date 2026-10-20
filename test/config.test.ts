@@ -68,3 +68,31 @@ test("commons.example.yaml is defaultConfigText with every provider on", () => {
   expect(c.defaults).toEqual({ anthropic: "anthropic", openai: "openrouter" });
   expect(c.models).toHaveLength(5);
 });
+
+test("a yaml syntax error is a ConfigError naming the file", () => {
+  expect(() => loadConfig(write("providers: [\n"), {})).toThrow(ConfigError);
+  expect(() => loadConfig(write("providers: [\n"), {})).toThrow(/^commons\.yaml: /);
+});
+
+test("an empty file reports providers as required", () => {
+  expect(() => loadConfig(write(""), {})).toThrow(/^providers: Required/);
+});
+
+test("an empty-string env var counts as not set", () => {
+  expect(() => loadConfig(write(base), { A: "" })).toThrow(/\$A is not set/);
+});
+
+test("an absent defaults entry is not reported", () => {
+  const c = loadConfig(write(base + "defaults: { anthropic: anthropic, openai: ~ }\n"), { A: "k" });
+  expect(c.defaults).toEqual({ anthropic: "anthropic" });
+});
+
+test("an alias with both pick and model fails", () => {
+  const file = write(base + "aliases: { a: { pick: fast, model: m } }\n");
+  expect(() => loadConfig(file, { A: "k" })).toThrow(/aliases\.a: pick or model, not both/);
+});
+
+test("an alias naming a model outside the catalog fails at load", () => {
+  const file = write(base + "aliases: { a: { model: ghost } }\n");
+  expect(() => loadConfig(file, { A: "k" })).toThrow(/aliases\.a: no catalog model named ghost/);
+});

@@ -47,7 +47,8 @@ const schema = z
       .record(
         z
           .object({ pick: z.enum(TIERS).optional(), model: z.string().optional() })
-          .refine((a) => a.pick || a.model, "needs pick or model"),
+          .refine((a) => a.pick || a.model, "needs pick or model")
+          .refine((a) => !(a.pick && a.model), "pick or model, not both"),
       )
       .default({}),
     defaults: z.object({ anthropic: z.string().optional(), openai: z.string().optional() }).default({}),
@@ -59,7 +60,10 @@ const schema = z
     const bad = (path: (string | number)[], name: string) =>
       ctx.addIssue({ code: "custom", path, message: `${name} is not a provider` });
     c.models.forEach((m, i) => m.provider in c.providers || bad(["models", i, "provider"], m.provider));
-    for (const [kind, name] of Object.entries(c.defaults)) name in c.providers || bad(["defaults", kind], name);
+    for (const [kind, name] of Object.entries(c.defaults)) if (name && !(name in c.providers)) bad(["defaults", kind], name);
+    for (const [name, a] of Object.entries(c.aliases))
+      if (a.model && !c.models.some((m) => m.name === a.model))
+        ctx.addIssue({ code: "custom", path: ["aliases", name], message: `no catalog model named ${a.model}` });
   });
 
 const dotted = (path: (string | number)[]) =>
@@ -71,7 +75,7 @@ function expand(v: unknown, env: NodeJS.ProcessEnv, path: string): unknown {
   if (typeof v === "string")
     return v.replace(/\$([A-Za-z_]\w*)/g, (_, name: string) => {
       const value = env[name];
-      if (value === undefined) throw new ConfigError(`${path}: $${name} is not set`);
+      if (!value) throw new ConfigError(`${path}: $${name} is not set`);
       return value;
     });
   if (Array.isArray(v)) return v.map((x, i) => expand(x, env, `${path}[${i}]`));
@@ -87,7 +91,13 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env): 
   } catch (e) {
     throw new ConfigError(`${path}: ${(e as Error).message}`);
   }
-  const result = schema.safeParse(expand(parse(text), env, ""));
+  let raw: unknown;
+  try {
+    raw = parse(text) ?? {};
+  } catch (e) {
+    throw new ConfigError(`commons.yaml: ${(e as Error).message}`);
+  }
+  const result = schema.safeParse(expand(raw, env, ""));
   if (!result.success)
     throw new ConfigError(result.error.issues.map((i) => `${dotted(i.path)}: ${i.message}`).join("\n"));
   const config: Config = result.data;

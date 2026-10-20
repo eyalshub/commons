@@ -15,7 +15,6 @@ export class CatalogError extends Error {
 }
 
 export class Catalog {
-  // shortcut: a plain field, not a parameter property; Node's strip-only TS mode rejects those (also enums, namespaces).
   private readonly config: Config;
   constructor(config: Config) {
     this.config = config;

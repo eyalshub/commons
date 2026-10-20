@@ -30,6 +30,7 @@ From `src/catalog.ts`:
 - Config also rejects a `defaults.<kind>` that names an unknown provider (`defaults.openai: x is not a provider`). The plan listed only the `models[i].provider` check.
 - Passthrough `Resolved` objects carry an explicit `entry: undefined` key: the plan's `toMatchObject({ entry: undefined })` test fails on a missing key.
 - `Catalog` stores the config as a plain field, not a constructor parameter property: Node's strip-only TypeScript rejects parameter properties (vitest accepted them, `node -e import` did not).
+- After review round 1: an alias `model` that names no catalog model is rejected at load (`aliases.a: no catalog model named ghost`; the plan left this to the catalog, which still throws for a hand-built config), an alias with both `pick` and `model` is rejected (`aliases.a: pick or model, not both`), a yaml syntax error is `ConfigError: commons.yaml: <yaml message>`, an empty file reports `providers: Required`, and an empty-string env var counts as not set.
 
 ## 4. How to test
 
@@ -37,11 +38,11 @@ From `src/catalog.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  3 passed (3)` and `Tests  18 passed (18)` (2 scaffold, 9 config, 7 catalog). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). To check the no-build import path: `node -e "import('./src/config.ts').then(()=>import('./src/catalog.ts'))"` must exit 0.
+Passing output ends with `Test Files  3 passed (3)` and `Tests  24 passed (24)` (2 scaffold, 15 config, 7 catalog). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). To check the no-build import path: `node -e "import('./src/config.ts').then(()=>import('./src/catalog.ts'))"` must exit 0.
 
 ## 5. Known limits
 
-- Alias `model` names are not checked in config; a bad one surfaces only when that alias is requested (`CatalogError: aliases.x: no catalog model named y`).
+- Handled since review round 1 (each has a test): yaml syntax errors, an empty file, an empty-string env var, a `defaults` entry left null, an alias with both `pick` and `model`, an alias `model` outside the catalog.
 - `defaults.<kind>` is not checked to be a provider of that kind; `defaults.anthropic: ollama` loads and would send Anthropic-format requests to an OpenAI endpoint.
 - A `$NAME` that happens to appear in a literal string (a url with `$` in it) is expanded or rejected; there is no escape syntax.
 - Zod's own messages are used verbatim after the dotted path (`models[0].tier: Invalid enum value. Expected 'fast' | ...`); only the custom checks have hand-written text.
@@ -51,8 +52,8 @@ Passing output ends with `Test Files  3 passed (3)` and `Tests  18 passed (18)` 
 
 ## 6. What the next stage needs to know
 
-- Error strings to match on: `providers.anthropic.key: $A is not set` (Review Focus 4; raise it before binding the port), `models[0].provider: nope is not a provider`, `aliases.a: needs pick or model`. Several zod issues are joined with `\n` in one `ConfigError`.
-- `Resolved.provider` and `Resolved.entry` are the same objects held in `Config`, not copies.
+- Error strings to match on: `providers.anthropic.key: $A is not set` (Review Focus 4; raise it before binding the port), `models[0].provider: nope is not a provider`, `aliases.a: needs pick or model`, `aliases.a: pick or model, not both`, `aliases.a: no catalog model named ghost`, `commons.yaml: <yaml message>`, `providers: Required`. Several zod issues are joined with `\n` in one `ConfigError`.
+- `Resolved.provider` and `Resolved.entry` are the same objects held in `Config`, not copies. `Resolved.provider.key` is the provider's API key, so a `Resolved` must never be logged or stored whole; log `providerName` and `model`.
 - `price()` returns `undefined` for uncatalogued models and for entries without `price`; the cost report must print "unknown", never zero, in that case.
-- `data_dir` is already absolute after `loadConfig` (uses `path.join`, so backslashes on Windows); build `<data_dir>/commons.db` and `<data_dir>/trajectories/` from it.
+- `data_dir` is absolute after `loadConfig` only when it starts with `~` (expanded with `path.join`, so backslashes on Windows); a relative value is left as written and the caller must resolve it against cwd. Build `<data_dir>/commons.db` and `<data_dir>/trajectories/` from it.
 - Node runs `.ts` with type stripping only: no parameter properties, enums or namespaces anywhere in `src/`.
