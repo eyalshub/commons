@@ -27,6 +27,21 @@ test("session id: header wins, then metadata.user_id, then none", () => {
   expect(identify({}, {}, "anthropic").sessionId).toBeUndefined();
 });
 
+test("session id: the JSON user_id form Claude Code 2.1.302 sends", () => {
+  const json = JSON.stringify({ device_id: "d", account_uuid: "a", session_id: UUID });
+  expect(identify({}, { metadata: { user_id: json } }, "anthropic").sessionId).toBe(UUID);
+  expect(identify({ "x-claude-code-session-id": "abc" }, { metadata: { user_id: json } }, "anthropic").sessionId).toBe("abc");
+  const long = JSON.stringify({ session_id: "s".repeat(200) });
+  expect(identify({}, { metadata: { user_id: long } }, "anthropic").sessionId).toBe("s".repeat(128));
+  // Neither form: the content hash decides, as with no user_id at all.
+  const body = { system: "s", metadata: { user_id: "{not json" } };
+  const neither = identify({}, body, "anthropic");
+  expect(neither.sessionId).toBeUndefined();
+  expect(neither.conversationId).toBe(identify({}, { system: "s" }, "anthropic").conversationId);
+  expect(identify({}, { metadata: { user_id: JSON.stringify({ session_id: 7 }) } }, "anthropic").sessionId).toBeUndefined();
+  expect(identify({}, { metadata: { user_id: json } }, "openai").sessionId).toBeUndefined();
+});
+
 test("a header sent twice counts as absent; values are cut at 128", () => {
   expect(identify({ "x-claude-code-session-id": ["a", "b"] }, {}, "anthropic").sessionId).toBeUndefined();
   expect(identify({ "x-claude-code-session-id": "a, b" }, {}, "anthropic").sessionId).toBeUndefined(); // node:http joins duplicates

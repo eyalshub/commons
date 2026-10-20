@@ -31,6 +31,7 @@ From `src/identity.ts`:
 - **Vendor prefixes need 10 or more characters after the prefix**, so already-masked values (`sk-ant…uvwx`) and ordinary words are never re-masked. `xox` is matched as `xox[a-z]-`.
 - **A header whose value contains `,` counts as sent twice.** The plan's test only passed an array, but `node:http` joins duplicate headers with `, ` into one string, so the server would never see an array for these names. Session ids and project names do not contain commas.
 - **`metadata.user_id` is read only for `format === "anthropic"`**, as the spec says; this is the one place `format` affects the session id.
+- **`metadata.user_id` comes in two forms.** Claude Code 2.1.302 sends a JSON string `{"device_id", "account_uuid", "session_id"}` (seen in the Task 10 live smoke); older clients send `user_x_session_<uuid>`. `identify` tries `JSON.parse` first and takes a string `session_id` (cut at 128 like a header), then falls back to the `session_<uuid>` regex. The header still wins over both.
 - **OpenAI format takes the `system` and `developer` messages as the system prompt** for both the key and the project lookup, since an OpenAI body has no `system` field. Without this every Codex conversation without a session id would share one key.
 - **Project paths are split on `/` and `\`**, trailing separators and `\r` are dropped, so `C:\Users\me\proj\shop`, `/home/me/shop/` and CRLF system prompts all give `shop`.
 

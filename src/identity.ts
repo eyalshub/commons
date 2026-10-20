@@ -44,6 +44,15 @@ function textOf(v: unknown): string {
   return v && typeof v === "object" && typeof (v as { text?: unknown }).text === "string" ? (v as { text: string }).text : "";
 }
 
+/** Session id inside `metadata.user_id`: the JSON form `{"session_id": …}` (Claude Code ≥ 2.1.302), else `session_<uuid>` (older). */
+function sessionOf(userId: string): string | undefined {
+  try {
+    const id = (JSON.parse(userId) as { session_id?: unknown })?.session_id;
+    if (typeof id === "string" && id) return id.slice(0, 128);
+  } catch {}
+  return /session_([0-9a-f-]{36})/i.exec(userId)?.[1];
+}
+
 export function identify(headers: Headers, body: Record<string, unknown>, format: Format): Identity {
   const system =
     format === "openai"
@@ -55,7 +64,7 @@ export function identify(headers: Headers, body: Record<string, unknown>, format
   const sessionId =
     header(headers, "x-claude-code-session-id") ??
     header(headers, "session-id") ??
-    (format === "anthropic" && typeof userId === "string" ? /session_([0-9a-f-]{36})/i.exec(userId)?.[1] : undefined);
+    (format === "anthropic" && typeof userId === "string" ? sessionOf(userId) : undefined);
   const key = conversationKey(system, body.tools);
   const ua = /\b(claude-cli|codex_exec)\/([\w.+-]+)/.exec(String(headers["user-agent"] ?? ""));
   const cwd = /(?:Primary )?[Ww]orking directory: (.+)/.exec(textOf(system))?.[1];
