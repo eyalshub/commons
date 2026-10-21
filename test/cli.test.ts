@@ -603,3 +603,132 @@ test("cli: serve with memory enabled starts the worker (maintenance log line on 
     child.kill();
   }
 });
+
+/** Answers Anthropic and OpenAI bodies; every usage field present, so the rows are priceable. */
+async function compareProvider() {
+  const server = createHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url!.endsWith("/chat/completions"))
+        return res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "openai says hi" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+      res.end(JSON.stringify({ content: [{ type: "text", text: "anthropic says hi" }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+}
+
+/** Two priced anthropic models and one openai model on the mock; `openaiKey` may be a $VARIABLE. */
+function compareConfig(dir: string, url: string, openaiKey = "fake-key-value"): void {
+  writeFileSync(
+    join(dir, "commons.yaml"),
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value, url: "${url}" }\n  openai: { kind: openai, key: ${openaiKey}, url: "${url}/v1" }\n` +
+      `models:\n  - { name: claude-haiku-5, provider: anthropic, tier: fast, price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } }\n  - { name: claude-sonnet-5, provider: anthropic, tier: balanced, price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } }\n  - { name: gpt-5-mini, provider: openai, tier: fast }\nmemory: { enabled: false }\n`,
+  );
+}
+
+const dbRows = <T>(dir: string, sql: string, ...params: string[]) => {
+  const db = openDb(join(dir, "commons.db"));
+  const rows = db.prepare(sql).all(...params) as T[];
+  db.close();
+  return rows;
+};
+const requestOf = (dir: string, conv: string) => dbRows<{ id: string }>(dir, "select id from requests where conversation_id = ? and origin = 'client'", conv)[0]!.id;
+const ownRows = (dir: string) => dbRows<{ n: number }>(dir, "select count(*) as n from requests where origin = 'commons'")[0]!.n;
+
+test("cli: compare --request <id> --models a,b prints the header and one line per model; rows share a compare_group", async () => {
+  const mock = await compareProvider();
+  const dir = tmp();
+  compareConfig(dir, mock.url);
+  seedConversation(dir, "cv_one", QUIET);
+  const r = await runAsync(dir, "compare", "--request", requestOf(dir, "cv_one"), "--models", "claude-haiku-5,claude-sonnet-5");
+  mock.close();
+  expect(r.status).toBe(0);
+  const lines = r.stdout.trim().split("\n");
+  expect(lines[0]).toMatch(/^compare cmp_[0-9a-f]{16}  conversation cv_one$/);
+  expect(lines[1]).toMatch(/^model\s+provider/);
+  expect(lines[2]).toMatch(/^claude-haiku-5\s+anthropic\s+\d+\s+10\s+5\s+\$0\.000035\s+anthropic says hi$/);
+  expect(lines[3]).toMatch(/^claude-sonnet-5\s/);
+  const groups = dbRows<{ compare_group: string; purpose: string }>(dir, "select compare_group, purpose from requests where origin = 'commons'");
+  expect(groups).toHaveLength(2);
+  expect(new Set(groups.map((g) => g.compare_group))).toEqual(new Set([lines[0]!.split(" ")[1]]));
+  expect(groups.every((g) => g.purpose === "compare")).toBe(true);
+});
+
+test("cli: compare --prompt-file f --models a works on a fresh data_dir (rows under cv_commons)", async () => {
+  const mock = await compareProvider();
+  const dir = tmp();
+  compareConfig(dir, mock.url);
+  writeFileSync(join(dir, "prompt.txt"), "say hi\n");
+  const r = await runAsync(dir, "compare", "--prompt-file", "prompt.txt", "--models", "gpt-5-mini", "--max-tokens", "64");
+  mock.close();
+  expect(r.status).toBe(0);
+  expect(r.stdout).toMatch(/conversation cv_commons/);
+  expect(r.stdout).toMatch(/gpt-5-mini\s+openai.*unknown\s+openai says hi/);
+  expect(dbRows<{ conversation_id: string }>(dir, "select conversation_id from requests")).toEqual([{ conversation_id: "cv_commons" }]);
+});
+
+test("cli: after compare, cost <conv> shows the compare rows in overhead and cost --last still lands on the latest client conversation (Review Focus 5)", async () => {
+  const mock = await compareProvider();
+  const dir = tmp();
+  compareConfig(dir, mock.url);
+  seedConversation(dir, "cv_old", "2026-01-01T10:00:00.000Z");
+  seedConversation(dir, "cv_new", "2026-01-02T10:00:00.000Z");
+  const r = await runAsync(dir, "compare", "--request", requestOf(dir, "cv_old"), "--models", "claude-haiku-5,claude-sonnet-5");
+  mock.close();
+  expect(r.status).toBe(0);
+  const old = run(dir, "cost", "cv_old");
+  expect(old.stdout).toMatch(/overhead\s+\$0\.000070/);
+  expect(old.stdout.split("\n").filter((l) => /^\s*[123]\s+/.test(l))).toHaveLength(3);
+  const last = run(dir, "cost", "--last");
+  expect(last.stdout.split("\n").filter((l) => /^\s*\d+\s+claude/.test(l))).toHaveLength(1); // cv_new's one client row
+  expect(last.stdout).toMatch(/overhead\s+\$0\.000000/);
+  expect(dbRows<{ turn_count: number }>(dir, "select turn_count from conversations where id = 'cv_old'")).toEqual([{ turn_count: 1 }]);
+});
+
+test("cli: compare usage errors exit 2: no --models, both sources, neither source, --max-tokens 0", () => {
+  const dir = tmp();
+  compareConfig(dir, "http://127.0.0.1:9");
+  writeFileSync(join(dir, "p.txt"), "hi");
+  const cases = [
+    ["--request", "rq_x"],
+    ["--models", "claude-haiku-5", "--request", "rq_x", "--prompt-file", "p.txt"],
+    ["--models", "claude-haiku-5"],
+    ["--models", "claude-haiku-5", "--prompt-file", "p.txt", "--max-tokens", "0"],
+  ];
+  for (const args of cases) {
+    const r = run(dir, "compare", ...args);
+    expect(r.status, args.join(" ")).toBe(2);
+    expect(r.stderr).toMatch(/^usage: commons/);
+  }
+});
+
+test("cli: compare refusals exit 1 with the message, no row written: unknown request, format mismatch, empty prompt file, a model's key unset", () => {
+  const dir = tmp();
+  compareConfig(dir, "http://127.0.0.1:9");
+  const nodb = run(dir, "compare", "--request", "rq_nope", "--models", "claude-haiku-5");
+  expect([nodb.status, nodb.stderr.trim()]).toEqual([1, `no conversations recorded in ${join(dir, "commons.db")}`]);
+  seedConversation(dir, "cv_one", QUIET);
+  const unknown = run(dir, "compare", "--request", "rq_nope", "--models", "claude-haiku-5");
+  expect([unknown.status, unknown.stderr.trim()]).toEqual([1, "request rq_nope not found"]);
+  const mismatch = run(dir, "compare", "--request", requestOf(dir, "cv_one"), "--models", "claude-haiku-5,gpt-5-mini");
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toMatch(/^gpt-5-mini: not served by an anthropic provider/);
+  writeFileSync(join(dir, "empty.txt"), " \n");
+  const empty = run(dir, "compare", "--prompt-file", "empty.txt", "--models", "claude-haiku-5");
+  expect([empty.status, empty.stderr.trim()]).toEqual([1, "prompt file empty.txt is empty"]);
+  compareConfig(dir, "http://127.0.0.1:9", "$COMMONS_TEST_COMPARE_KEY");
+  writeFileSync(join(dir, "p.txt"), "hi");
+  const keyless = run(dir, "compare", "--prompt-file", "p.txt", "--models", "claude-haiku-5,gpt-5-mini");
+  expect([keyless.status, keyless.stderr.trim()]).toEqual([1, "compare gpt-5-mini: $COMMONS_TEST_COMPARE_KEY is not set"]);
+  expect(ownRows(dir)).toBe(0);
+});
+
+test("cli: reflect still names memory.reflection_model when its key is unset (keyMissing refactor)", async () => {
+  const dir = tmp();
+  reflectConfig(dir, "http://127.0.0.1:9", "$COMMONS_TEST_REFLECT_KEY");
+  seedConversation(dir, "cv_one", QUIET);
+  const r = await runAsync(dir, "reflect", "--now", "cv_one");
+  expect([r.status, r.stderr.trim()]).toEqual([1, "memory.reflection_model claude-haiku-5: $COMMONS_TEST_REFLECT_KEY is not set"]);
+});

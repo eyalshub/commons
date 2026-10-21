@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { Catalog } from "./catalog.ts";
+import { Catalog, type Format } from "./catalog.ts";
+import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
@@ -25,7 +26,8 @@ const USAGE = `usage: commons init | serve [--config path] | cost [<conversation
        commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded] | show <id> | search <query> [--project P]
        commons memory add --kind fact|preference|procedure|contact --title T --content C (--project P | --global) [--from YYYY-MM-DD]
        commons memory delete <id> | restore <id> | move <id> (--project P | --global)
-       commons reflect [--now <conversation>]`;
+       commons reflect [--now <conversation>]
+       commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]`;
 
 function parse() {
   try {
@@ -47,6 +49,10 @@ function parse() {
       content: { type: "string" },
       from: { type: "string" },
       now: { type: "string" },
+      models: { type: "string" },
+      request: { type: "string" },
+      "prompt-file": { type: "string" },
+      "max-tokens": { type: "string" },
     },
   });
   } catch {
@@ -204,17 +210,20 @@ function workerDeps(config: Config, db: DatabaseSync, records: RecordStore): Wor
   };
 }
 
-/** The reflection model's provider needs a key, unless it is a local server (kind openai with a url and no key in the YAML); null when it may be called. */
-function reflectionKeyMissing(config: Config): string | null {
-  const model = config.memory.reflection_model;
-  const provider = config.models.find((m) => m.name === model)!.provider;
-  const p = config.providers[provider];
+/** A provider needs a key, unless it is a local server (kind openai with a url and no key in the YAML); null when it may be called, else the name to set ($VAR as written, or providers.<p>.key). */
+function keyMissing(config: Config, providerName: string): string | null {
+  const p = config.providers[providerName];
   if (p?.key) return null;
   const raw = parseYaml(readFileSync(flags.config, "utf8")) as { providers?: Record<string, { key?: unknown }> } | null;
-  const written = raw?.providers?.[provider]?.key;
+  const written = raw?.providers?.[providerName]?.key;
   if (written === undefined && p?.kind === "openai" && p.url) return null;
-  const name = /\$[A-Za-z_]\w*/.exec(String(written ?? ""))?.[0] ?? `providers.${provider}.key`;
-  return `memory.reflection_model ${model}: ${name} is not set`;
+  return /\$[A-Za-z_]\w*/.exec(String(written ?? ""))?.[0] ?? `providers.${providerName}.key`;
+}
+
+function reflectionKeyMissing(config: Config): string | null {
+  const model = config.memory.reflection_model;
+  const missing = keyMissing(config, config.models.find((m) => m.name === model)!.provider);
+  return missing && `memory.reflection_model ${model}: ${missing} is not set`;
 }
 
 const runLine = (r: ReflectionRun) =>
@@ -312,5 +321,52 @@ async function memory(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory, reflect };
+/** `commons compare`: every refusal (usage, database, prompt file, a missing key, compare's own) before the first call; failed models are lines of the table, exit 0. */
+async function compare(): Promise<void> {
+  const models = (flags.models ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+  const maxTokens = flags["max-tokens"] === undefined ? undefined : Number(flags["max-tokens"]);
+  const { request, "prompt-file": promptFile } = flags;
+  if (arg !== undefined || !models.length || (request === undefined) === (promptFile === undefined)) return fail(USAGE, 2);
+  if (maxTokens !== undefined && !(Number.isInteger(maxTokens) && maxTokens > 0)) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true }); // only the compared models' keys are required
+  const { dbPath, opts } = storage(config);
+  let source: CompareSource;
+  if (request !== undefined) {
+    if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
+    source = { requestId: request };
+  } else {
+    let prompt = "";
+    try {
+      prompt = readFileSync(promptFile!, "utf8");
+    } catch {
+      return fail(`prompt file ${promptFile} cannot be read`);
+    }
+    if (!prompt.trim()) return fail(`prompt file ${promptFile} is empty`);
+    source = { prompt };
+    mkdirSync(opts.trajectoriesDir, { recursive: true });
+  }
+  try {
+    const store = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const catalog = new Catalog(config);
+    // the format resolve will use: the recorded row's (an absent row is compare's refusal), complete's anthropic for a prompt
+    const endpoint = request === undefined ? undefined : (store.db.prepare("select endpoint from requests where id = ?").get(request) as { endpoint: string } | undefined)?.endpoint;
+    const format: Format = endpoint === "chat_completions" ? "openai" : "anthropic";
+    for (const model of models) {
+      let provider: string;
+      try {
+        provider = catalog.resolve(model, format).providerName;
+      } catch {
+        continue; // an unresolvable name is compare's refusal
+      }
+      const missing = keyMissing(config, provider);
+      if (missing) return fail(`compare ${model}: ${missing} is not set`);
+    }
+    const log = (e: TypedError) => console.error(JSON.stringify(e));
+    process.stdout.write(renderCompareTable(await runCompare({ catalog, store, log, maxTokens }, { models, source })));
+  } catch (e) {
+    fail((e as Error).message); // a CompareError is its message
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory, reflect, compare };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

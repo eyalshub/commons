@@ -93,6 +93,19 @@ npx commons reflect --now <conversation>  # that conversation, quiet or not
 
 Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unchanged 1  failed 0  ok`); a failure says `failure parse`, `save` or `call` and still exits 0. A reply that is not JSON twice is kept, masked, in `<data_dir>/reflection-failures/<conversation>-<turn>.txt`, and those turns are not read again. A failed call (provider down, timeout) is retried after another quiet period, so an outage costs one call per conversation per period. Three failed saves in a row on the same turns park the conversation until `commons reflect --now` on it; plain `commons reflect` ends with one line per parked conversation (`parked <conversation>  last_failure save`). The transcript (masked, cut to about 12,000 characters) is sent to the reflection model's provider; those calls are recorded in the reflected conversation, so `commons cost <conversation>` shows them as overhead.
 
+## Routing: commons-auto
+
+A client that asks for the model `commons-auto` gets the alias's pick from `commons.yaml` (`aliases: { commons-auto: { pick: balanced } }`: the first catalog model of that tier, or `{ model: <name> }`), and its conversation stays bound to that model. The binding lasts while it is used: 24 hours after the conversation's last `commons-auto` request it expires, and the next one picks again. A bound model that has left the catalog is re-picked at once. Every re-pick to a different model is recorded in the row's `switched_from`, so `cost` and the database show where a conversation changed models. Until translation between formats arrives (M5), a `pick` takes only models whose provider speaks the client's format: an Anthropic-format client is bound to an `anthropic`-kind model, an OpenAI-format one to an `openai`-kind model; with none of that tier, the request is a 400 `model_unresolved`. Any other model name is passed through unchanged.
+
+## Compare
+
+```bash
+npx commons compare --models claude-sonnet-4-5,claude-haiku-4-5 --request <request id>
+npx commons compare --models gpt-5-mini,openai/gpt-5-mini --prompt-file prompt.txt [--max-tokens 1024]
+```
+
+`--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`, and every model must speak the recorded request's format until M5. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
+
 ## What is recorded, and what is masked
 
 Each request row keeps the masked request and response bodies (`trajectory.store_bodies: full | delta | none`), the delta since the previous request, usage, stop reason, latency and any typed error. Before anything is stored or truncated, secrets are masked: your own provider keys and the credential shapes listed in [docs/modules/redact-and-identity.md](docs/modules/redact-and-identity.md). Set `trajectory.mask_secrets: false` only for a throwaway database.
@@ -101,7 +114,7 @@ Each request row keeps the masked request and response bodies (`trajectory.store
 
 - Subscription login (Claude Code signed in with a claude.ai account, ChatGPT login): Commons replaces the inbound credential with a configured API key, so a client without one gets the provider's 401.
 - The OpenAI Responses API (`/v1/responses` is a 404).
-- Routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
+- Translation between the Anthropic and OpenAI formats (M5): until then `commons-auto` and `compare` only use models of the client's format.
 - `commons check` runs the repository's private-material check only; it does not yet report configuration problems.
 
 ## Verified with
