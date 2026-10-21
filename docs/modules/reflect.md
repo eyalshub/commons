@@ -15,7 +15,7 @@ From `src/memory/reflect.ts` (all used by the reflection pass, Task 3):
 - `buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number): Transcript | null`: turns with `idx > afterTurn` by `idx`; per turn `USER: ` + `turns.prompt_text`, then per `origin = 'client'` request of the turn (by `seq`) `ASSISTANT: ` + its reply text (skipped when empty or `response_json` is null) and `TOOL <name>: ` + `result_text` for each of its `tool_calls` rows (insertion order). USER and ASSISTANT texts cut to 2,000 characters; a whole over 12,000 becomes head 4,000 + `"\n…\n"` + tail 8,000. `null` when no turn is after the watermark.
 - `type ReflectedMemory = { kind: MemoryKind; title: string; content: string; valid_from?: string }`.
 - `type Parsed = { ok: true; memories: ReflectedMemory[]; invalid: number } | { ok: false }`.
-- `parseReflection(text: string, max: number): Parsed`: first `{` to last `}`, trailing commas before `}` / `]` removed, `JSON.parse`; `ok: false` when that throws or `memories` is not an array. Items checked with zod (kind one of four; title 1..200, content 1..1,000 after trim, content newlines collapsed to one space; `valid_from` a real `YYYY-MM-DD`). Invalid items counted in `invalid`; valid ones past `max` dropped uncounted; each memory built field by field.
+- `parseReflection(text: string, max: number): Parsed`: takes the object that holds the first `"memories"` key (from the nearest `{` before it to its matching `}`, braces inside strings skipped), falling back to first `{` to last `}`; trailing commas before `}` / `]` outside strings removed; `JSON.parse`; `ok: false` when neither candidate parses to an object with a `memories` array. Items checked with zod (kind one of four; title 1..200 and content 1..1,000 after trim, newlines in both collapsed to one space; `valid_from` a real `YYYY-MM-DD`). Invalid items counted in `invalid`; valid ones past `max` dropped uncounted; each memory built field by field.
 
 From `src/memory/prompts.ts`:
 - `reflectionPrompt(transcript: string, today: string, max: number): { system: string; user: string }`. `user` is exactly `Today is <today>.\n<transcript>\n<escaped transcript>\n</transcript>`.
@@ -34,12 +34,11 @@ From `src/memory/prompts.ts`:
 npx vitest run test/reflect.test.ts
 ```
 
-Passes with `Tests  12 passed (12)`. The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  277 passed (277)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does.
+Passes with `Tests  13 passed (13)`. The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  278 passed (278)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does.
 
 ## 5. Known limits
 
-- **Trailing-comma removal is a regex over the whole JSON text**, so a string value containing `, ]` or `, }` loses that comma. Harmless for one-line memory texts; a JSON5 parser would fix it but is a new dependency.
-- **First `{` to last `}`:** prose with a stray `{` before the JSON, or two JSON objects in one reply, makes `JSON.parse` fail and the reply is `ok: false` (the retry nudge is the remedy).
+- **Finding the JSON:** the object around the first `"memories"` text is tried first. When that text appears earlier in the prose (say, `the "memories" field`) outside any braces, the nearest `{` before it is wrong and the parse falls back to first `{` to last `}`, which fails if the prose has other braces too; the retry nudge is the remedy. A `memories` key nested inside another object is not found unless the fallback reaches it.
 - **The head/tail cut is by character**, so it can split a line or a surrogate pair; the `…` marker shows where.
 - **OpenAI replies whose `message.content` is an array of parts** give no ASSISTANT line (only a string content is read). Stored M1 bodies are assembled non-stream shapes, where it is a string.
 - **Only assistant text reaches the transcript**: tool-call arguments (`tool_calls.arguments_json`) are not included, only the tool's name and result.

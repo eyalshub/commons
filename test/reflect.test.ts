@@ -106,6 +106,20 @@ test("parseReflection: plain JSON; JSON in prose; JSON in a ```json fence; trail
   expect(parseReflection("```json\n" + json + "\n```", 5)).toEqual(want);
   expect(parseReflection(`{"memories":[{"kind":"preference","title":"Package manager","content":"Uses pnpm",},],}`, 5)).toEqual(want);
   expect(parseReflection(`{"memories": []}`, 5)).toEqual({ ok: true, memories: [], invalid: 0 });
+  // other braces in the prose, before or after the memories object
+  expect(parseReflection(`First: {"note":1} then ${json}`, 5)).toEqual(want);
+  expect(parseReflection(`I think {maybe} this: ${json}`, 5)).toEqual(want);
+  expect(parseReflection(`${json} (see {notes})`, 5)).toEqual(want);
+  expect(parseReflection(`Note {x} then {"memories":[{"kind":"fact","title":"a } b","content":"c { d"},]} end }`, 5)).toEqual({
+    ok: true, memories: [{ kind: "fact", title: "a } b", content: "c { d" }], invalid: 0,
+  });
+});
+
+test("parseReflection: trailing-comma removal never touches string values", () => {
+  const reply = `{"memories":[{"kind":"fact","title":"Lists","content":"lists like [a, ] stay, set {x, } ok, quote \\", ] too",},]}`;
+  expect(parseReflection(reply, 5)).toEqual({
+    ok: true, memories: [{ kind: "fact", title: "Lists", content: `lists like [a, ] stay, set {x, } ok, quote ", ] too` }], invalid: 0,
+  });
 });
 
 test("parseReflection: not JSON, no memories array, memories not an array → ok:false", () => {
@@ -122,11 +136,11 @@ test("parseReflection: invalid kind, empty title, 2,000-char content, valid_from
     { ...mem, valid_from: "2026-02-30" },
     { ...mem, valid_from: "next week" },
     "just a string",
-    { ...mem, title: "  Freeze  ", content: "Code freeze\non Fridays\r\n\nfrom March", valid_from: "2026-03-01", confidence: 99, id: "mem_x" },
+    { ...mem, title: "  Code\nfreeze  ", content: "Code freeze\non Fridays\r\n\nfrom March", valid_from: "2026-03-01", confidence: 99, id: "mem_x" },
   ];
   expect(parseReflection(JSON.stringify({ memories: items }), 10)).toEqual({
     ok: true,
-    memories: [{ kind: "preference", title: "Freeze", content: "Code freeze on Fridays from March", valid_from: "2026-03-01" }],
+    memories: [{ kind: "preference", title: "Code freeze", content: "Code freeze on Fridays from March", valid_from: "2026-03-01" }],
     invalid: 6,
   });
 });

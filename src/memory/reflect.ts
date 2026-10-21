@@ -46,27 +46,52 @@ export type ReflectedMemory = { kind: MemoryKind; title: string; content: string
 export type Parsed = { ok: true; memories: ReflectedMemory[]; invalid: number } | { ok: false };
 
 const realDate = (s: string) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+const oneLine = z.string().transform((s) => s.trim().replace(/\s*[\r\n]+\s*/g, " "));
 const Item = z.object({
   kind: z.enum(["fact", "preference", "procedure", "contact"]),
-  title: z.string().trim().min(1).max(200),
-  content: z.string().trim().transform((s) => s.replace(/\s*[\r\n]+\s*/g, " ")).pipe(z.string().min(1).max(1000)),
+  title: oneLine.pipe(z.string().min(1).max(200)),
+  content: oneLine.pipe(z.string().min(1).max(1000)),
   valid_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(realDate).nullish(),
 });
 
+/** The object from `start` to its matching "}", braces inside strings skipped; null when it never closes. */
+function objectAt(text: string, start: number): string | null {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(start, i + 1);
+  }
+  return null;
+}
+
+/** The `memories` value of a JSON object text, trailing commas outside strings removed; undefined when it does not parse. */
+function memoriesOf(json: string | null): unknown {
+  if (json === null) return undefined;
+  try {
+    const clean = json.replace(/("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])/g, (_, s: string | undefined) => s ?? "");
+    return (JSON.parse(clean) as { memories?: unknown } | null)?.memories;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Tolerant reading of a reflection reply (spec §10.5 step 4): ok:false only when no `memories` array can be read at all. */
 export function parseReflection(text: string, max: number): Parsed {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end < start) return { ok: false };
-  let body: unknown;
-  try {
-    // shortcut: a ", ]" or ", }" inside a string value loses its comma too; harmless for one-line memory texts.
-    body = JSON.parse(text.slice(start, end + 1).replace(/,\s*([}\]])/g, "$1"));
-  } catch {
-    return { ok: false };
-  }
-  const items = (body as { memories?: unknown } | null)?.memories;
-  if (!Array.isArray(items)) return { ok: false };
+  // The object holding "memories" first, so other braces in the prose do not matter; first "{" to last "}" as the fallback.
+  const key = text.indexOf('"memories"');
+  const open = key < 0 ? -1 : text.lastIndexOf("{", key);
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  const items = [open < 0 ? null : objectAt(text, open), first < 0 || last < first ? null : text.slice(first, last + 1)]
+    .map(memoriesOf)
+    .find(Array.isArray);
+  if (!items) return { ok: false };
   const memories: ReflectedMemory[] = [];
   let invalid = 0;
   for (const item of items) {
