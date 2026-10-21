@@ -200,5 +200,20 @@
       { "save": { "title": "Editor", "content": "uses vim with many plugins", "project": "p1" }, "expect": { "outcome": "unchanged", "judge": "same", "relationship": "same" } }
     ],
     "expect": [{ "title": "Editor", "state": "active", "project": null, "content": "uses vim", "confidence": 60 }]
+  },
+  {
+    "id": "same_project_conflict_wins_over_global",
+    "type": "scope",
+    "judge": { "Editor -> Editor": "conflict" },
+    "steps": [
+      { "save": { "title": "Editor", "content": "uses emacs", "project": "p1" }, "expect": { "outcome": "created" } },
+      { "save": { "title": "Editor", "content": "uses vim", "project": null }, "expect": { "outcome": "created", "judge": "not_asked" } },
+      { "save": { "title": "Editor", "content": "uses nano", "project": "p1" }, "expect": { "outcome": "superseded", "judge": "conflict" } }
+    ],
+    "expect": [
+      { "title": "Editor", "state": "active", "project": "p1", "content": "uses nano" },
+      { "title": "Editor", "state": "superseded", "project": "p1", "content": "uses emacs" },
+      { "title": "Editor", "state": "active", "project": null, "content": "uses vim", "confidence": 55 }
+    ]
   }
 ]

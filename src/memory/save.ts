@@ -81,7 +81,10 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
   }
   const silent = asked.length > 0 && verdicts.every((v) => v === null);
   if (silent) verdicts = asked.map(silentVerdict);
-  const hitAt = verdicts.findIndex((v) => v === "same" || v === "conflict");
+  // A deciding row of the incoming project wins over a foreign (global) one that ranks higher: the foreign one is never rewritten (below).
+  const decides = (i: number) => verdicts[i] === "same" || verdicts[i] === "conflict";
+  const own = asked.findIndex((c, i) => decides(i) && c.row.project === incoming.project);
+  const hitAt = own >= 0 ? own : verdicts.findIndex((_, i) => decides(i));
   const hit = hitAt < 0 ? undefined : asked[hitAt]!;
   const verdict = hitAt < 0 ? undefined : verdicts[hitAt]!;
 
