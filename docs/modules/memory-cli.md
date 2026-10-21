@@ -45,12 +45,12 @@ Passing output ends with `Test Files  18 passed (18)` and `Tests  256 passed (25
 - **`show` prints the audit's action, reason and time, not its before/after JSON**; read `memory_audit` for the full values.
 - **`delete` removes the row's chain too** (its superseded copies and scheduled values), as `MemoryStore.remove` does; there is no single-row delete. `restore <id>` undoes the last delete that took `id`, the whole chain, from the audit trail; only the latest change is undone: a row whose latest audit is not that delete (expired by `expireSuperseded` after 90 days, promoted, or restored and changed since) is refused with `its last change was <action>, not a delete`, and rows of the chain that changed since stay as they are.
 - **A scheduled new memory is not a reconciliation candidate** until it is promoted (candidates are active rows only), so adding the same text again before its date creates a second scheduled row. `add` prints `scheduled <id>` for it.
-- **A future-dated new memory skips reconciliation twice (for M3).** It is stored `scheduled` with no `superseded_by`; `candidates()` returns active rows only, so no later save's judge sees it, and `promoteDue` then makes it active directly. A "code freeze" saved dated 2099 and another saved dated today end as two active duplicates after promotion, against spec §10.2 ("exactly as a save would"). For M3: promote a parentless scheduled row through `saveMemory`.
-- **`promoteDue` and `expireSuperseded` never run from the CLI**: a scheduled row stays scheduled until something calls them (M3's reflection pass).
+- **A future-dated new memory is not reconciled until its date.** It is stored `scheduled` with no `superseded_by` and is not a candidate before then; on its date the worker's maintenance saves it through `saveMemory` (M3, `worker.md`), so a duplicate saved in between becomes `unchanged` at promotion instead of a second active row.
+- **Promotion and expiry run in the worker** (hourly inside `serve`, and once per `commons reflect`), not on any `memory` subcommand: with neither running, a scheduled row stays scheduled.
 - **Concurrency:** the CLI opens the database read-write; with `busy_timeout = 5000` a collision with a `serve` write waits up to 5 s, then prints `database is locked` and exits 1.
 
 ## 6. What the next stage needs to know
 
 - M3's reflection worker writes through `saveMemory` with `source_conversation_id` set (and `recorded_by` when a memory comes from someone other than the user); a CLI row has both null, which tells the two apart in `show`.
 - A reflected row with no project lands in `_unassigned`; `list --unassigned` plus `move <id> --project P` is the review path for them.
-- `commons reflect` (spec §14) belongs next to `memory` in `cli.ts`; the `ownCalls(config, records)` helper already builds the judge and embedding deps with the key checks.
+- `commons reflect` (spec §14) now sits next to `memory` in `cli.ts` (M3, `worker.md`). `ownCalls(config, records, conversationId?)` takes the conversation its calls are recorded under (default `cv_commons`) and also returns the `OwnCallDeps` it built.

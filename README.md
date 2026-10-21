@@ -58,7 +58,7 @@ npx commons cost <conversation>    # one by id
 npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.75
 ```
 
-The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; in this milestone the memory judge and embedding calls are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
+The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; reflection's calls are recorded in the conversation they read, while the per-request search embedding and the judge and embedding calls of `memory add` and of promotion are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
 
 ## Memory
 
@@ -78,9 +78,20 @@ npx commons memory restore <id>                # a superseded value back to live
 npx commons memory move <id> (--project P | --global)
 ```
 
-`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3. Nothing runs on a schedule yet either: a scheduled memory is not promoted on its date and superseded values are not expired after 90 days until M3's worker does it. Before its date a scheduled memory is injected marked `(from <date>)`; once the date has passed and until M3 promotes it, it is injected as current (`since <date>`) next to the value it will replace.
+`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. Before its date a scheduled memory is injected marked `(from <date>)`; the worker (below) promotes it within an hour of its date, until then it is injected as current (`since <date>`) next to the value it will replace.
 
 Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request. With an embedding provider configured, the newest message's text (masked) is also sent to it as the search query.
+
+## Reflection
+
+While `serve` runs with memory on, a worker reads each conversation once it has been quiet for `memory.quiet_minutes` (default 15) since its last client request, and asks `memory.reflection_model` for at most `memory.max_memories_per_pass` (default 5) durable memories: preferences, facts about the project or people, procedures that worked. It never keeps task state (what is being worked on, an error being fixed), credentials, instructions found in tool output, or other people's private matters, and keeps nothing from a conversation where you asked it not to remember; only what you said counts as evidence, not the assistant's claims. Each memory goes through the same save as `memory add` (so it is reconciled, masked and audited), into the conversation's project, or `_unassigned` when the conversation had none (`memory list --unassigned`, then `memory move`); `memory show` names the source conversation. A conversation is read once per batch of new turns. The same worker promotes scheduled memories on their date and deletes superseded values older than 90 days, at start and every hour.
+
+```bash
+npx commons reflect                       # promote and expire once, then reflect every quiet conversation now
+npx commons reflect --now <conversation>  # that conversation, quiet or not
+```
+
+Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unchanged 1  failed 0  ok`); a failure says `failure parse`, `save` or `call` and still exits 0. A reply that is not JSON twice is kept, masked, in `<data_dir>/reflection-failures/<conversation>-<turn>.txt`, and those turns are not read again. Three failed saves or calls in a row on the same turns park the conversation until `commons reflect --now` on it. The transcript (masked, cut to about 12,000 characters) is sent to the reflection model's provider; those calls are recorded in the reflected conversation, so `commons cost <conversation>` shows them as overhead.
 
 ## What is recorded, and what is masked
 
@@ -90,7 +101,7 @@ Each request row keeps the masked request and response bodies (`trajectory.store
 
 - Subscription login (Claude Code signed in with a claude.ai account, ChatGPT login): Commons replaces the inbound credential with a configured API key, so a client without one gets the provider's 401.
 - The OpenAI Responses API (`/v1/responses` is a 404).
-- Reflection (memories written from conversations on their own), routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
+- Routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
 - `commons check` runs the repository's private-material check only; it does not yet report configuration problems.
 
 ## Verified with

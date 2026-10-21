@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
+import { parse as parseYaml } from "yaml";
 import { Catalog } from "./catalog.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
-import { COMMONS_CONVERSATION, embed, type OwnCallDeps } from "./llm.ts";
+import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "./llm.ts";
+import { reflectConversation, type ReflectionRun } from "./memory/reflect.ts";
 import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
 import { searchMemories } from "./memory/search.ts";
 import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
+import { claim, maintain, pickConversation, reflectNow, release, startWorker, type WorkerDeps } from "./memory/worker.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
@@ -20,7 +24,8 @@ import { TurnTracker } from "./turns.ts";
 const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
        commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded] | show <id> | search <query> [--project P]
        commons memory add --kind fact|preference|procedure|contact --title T --content C (--project P | --global) [--from YYYY-MM-DD]
-       commons memory delete <id> | restore <id> | move <id> (--project P | --global)`;
+       commons memory delete <id> | restore <id> | move <id> (--project P | --global)
+       commons reflect [--now <conversation>]`;
 
 function parse() {
   try {
@@ -41,6 +46,7 @@ function parse() {
       title: { type: "string" },
       content: { type: "string" },
       from: { type: "string" },
+      now: { type: "string" },
     },
   });
   } catch {
@@ -104,6 +110,7 @@ function serve(): void {
   });
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
+    if (config.memory.enabled) startWorker(workerDeps(config, db, store));
     const port = (server.address() as AddressInfo).port;
     console.log(
       `commons listening on http://localhost:${port}\n` +
@@ -154,15 +161,92 @@ function target(): string | null {
 }
 
 /** The own-call deps, an embedOf only when the embedding provider has its key, and a judge only when the judge model's provider has one. */
-function ownCalls(config: Config, store: RecordStore) {
+function ownCalls(config: Config, store: RecordStore, conversationId = COMMONS_CONVERSATION) {
   const catalog = new Catalog(config);
-  const own: OwnCallDeps = { catalog, store, conversationId: COMMONS_CONVERSATION, log: (e) => console.error(JSON.stringify(e)) };
+  const own: OwnCallDeps = { catalog, store, conversationId, log: (e) => console.error(JSON.stringify(e)) };
   const e = config.memory.embedding;
   const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
   const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
   const silent: Judge = async () => null;
   const judge = judgeProvider && config.providers[judgeProvider]?.key ? makeJudge(own, config.memory.judge_model) : silent;
-  return { embedOf, judge };
+  return { own, embedOf, judge };
+}
+
+/** The reflection worker's deps for `serve` and `reflect`: every own call bound to the conversation it serves (maintenance's to cv_commons); log lines to stderr as JSON. */
+function workerDeps(config: Config, db: DatabaseSync, records: RecordStore): WorkerDeps {
+  const log = (e: unknown) => console.error(JSON.stringify(e));
+  const today = () => new Date().toISOString().slice(0, 10);
+  const store = new MemoryStore(db, (t) => records.mask(t));
+  const save = (conversationId: string) => {
+    const { embedOf, judge } = ownCalls(config, records, conversationId);
+    return { embedOf, judge, today, log };
+  };
+  return {
+    reflect: {
+      db,
+      ask: (conversationId, system, user) =>
+        complete(ownCalls(config, records, conversationId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
+      saveDeps: (conversationId) => ({ store, ...save(conversationId) }),
+      model: config.memory.reflection_model,
+      maxMemories: config.memory.max_memories_per_pass,
+      today,
+      now: () => new Date().toISOString(),
+      mask: (t) => records.mask(t),
+      failuresDir: join(resolve(config.data_dir), "reflection-failures"),
+      log,
+    },
+    save: save(COMMONS_CONVERSATION),
+    quietMinutes: config.memory.quiet_minutes,
+    log,
+  };
+}
+
+const runLine = (r: ReflectionRun) =>
+  `${r.conversation_id}  turns ${r.from_turn}-${r.to_turn}  returned ${r.memories_returned}  saved ${r.saved}  unchanged ${r.unchanged}  failed ${r.failed}  ${r.failure ? `failure ${r.failure}` : "ok"}`;
+
+/** `commons reflect`: maintenance, then every quiet conversation once; `--now <id>`: that one (un-parked, quiet ignored), then maintenance. */
+async function reflect(): Promise<void> {
+  if (arg !== undefined) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true }); // only the reflection model's key is required; a missing judge or embedding key means silent / none
+  if (!config.memory.enabled) return fail("memory is disabled in commons.yaml");
+  const model = config.memory.reflection_model;
+  const provider = config.models.find((m) => m.name === model)!.provider;
+  if (!config.providers[provider]?.key) {
+    const raw = parseYaml(readFileSync(flags.config, "utf8")) as { providers?: Record<string, { key?: unknown }> } | null;
+    const name = /\$[A-Za-z_]\w*/.exec(String(raw?.providers?.[provider]?.key ?? ""))?.[0] ?? `providers.${provider}.key`;
+    return fail(`memory.reflection_model ${model}: ${name} is not set`);
+  }
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
+  try {
+    const records = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const { db } = records;
+    const deps = workerDeps(config, db, records);
+    const maintenance = async () => {
+      const m = await maintain(db, deps.save, deps.reflect.today(), deps.log);
+      console.log(`promoted ${m.promoted}  from schedule ${m.savedFromSchedule}  expired ${m.expired}  failed ${m.failed}`);
+    };
+    if (flags.now !== undefined) {
+      const run = await reflectNow(deps, flags.now);
+      console.log(run ? runLine(run) : "nothing to reflect");
+      return await maintenance();
+    }
+    await maintenance();
+    // Each reflected conversation stays claimed until the end, so a failed one is not picked again in this run.
+    const held: string[] = [];
+    try {
+      for (let id = pickConversation(db, deps.reflect.now(), deps.quietMinutes); id && claim(db, id, deps.reflect.now()); id = pickConversation(db, deps.reflect.now(), deps.quietMinutes)) {
+        held.push(id);
+        const run = await reflectConversation(deps.reflect, id);
+        if (run) console.log(runLine(run));
+      }
+    } finally {
+      for (const id of held) release(db, id);
+    }
+    if (!held.length) console.log("nothing to reflect");
+  } catch (e) {
+    fail((e as Error).message);
+  }
 }
 
 async function memory(): Promise<void> {
@@ -222,5 +306,5 @@ async function memory(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory };
+const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory, reflect };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

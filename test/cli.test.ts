@@ -2,12 +2,16 @@ import { test, expect, vi } from "vitest";
 vi.setConfig({ testTimeout: 30_000 }); // each test spawns node, which can take several seconds on a busy Windows box
 import { execFileSync, spawn, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfigText } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
+import type { Identity } from "../src/identity.ts";
 import { MemoryStore, UNASSIGNED } from "../src/memory/store.ts";
+import { RecordStore, type RequestRecord } from "../src/record.ts";
+import { TurnTracker } from "../src/turns.ts";
 
 const cli = join(process.cwd(), "src/cli.ts");
 const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT }; // no provider keys
@@ -370,5 +374,167 @@ test("cli: cost on a database locked by another writer exits 1 with one line, no
   } finally {
     db.exec("rollback");
     db.close();
+  }
+});
+
+/** A local Anthropic-shaped provider answering every messages call with `text`. */
+async function mockProvider(text: string) {
+  const server = createHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+}
+
+/** Memory on, one fast model on the mock provider; `key` may be a $VARIABLE. */
+function reflectConfig(dir: string, url: string, key = "fake-key-value", enabled = true): string {
+  const path = join(dir, "commons.yaml");
+  writeFileSync(
+    path,
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: ${key}, url: "${url}" }\nmodels:\n  - { name: claude-haiku-5, provider: anthropic, tier: fast }\nmemory: { enabled: ${enabled} }\n`,
+  );
+  return path;
+}
+
+/** One conversation with one completed turn, recorded the way the request path does. */
+function seedConversation(dir: string, id: string, at: string) {
+  const db = openDb(join(dir, "commons.db"));
+  const store = new RecordStore(db, { trajectoriesDir: join(dir, "trajectories"), storeBodies: "full", maskSecrets: true, ownSecrets: [] });
+  const identity: Identity = { conversationId: id, conversationKey: "k".repeat(64), sessionId: "s", client: "claude_code", clientVersion: "2.0.1", project: "shop" };
+  const rec: RequestRecord = {
+    identity, at, endpoint: "messages", origin: "client", requestedModel: "claude-haiku-5", servedModel: "claude-haiku-5", servedProvider: "anthropic", stream: false,
+    requestBody: { messages: [] }, responseBody: { content: [{ type: "text", text: "Noted." }], stop_reason: "end_turn" }, delta: { kind: "user_text", text: "we deploy on host alpha" },
+    usage: { input: 1, output: 1, cache_read: null, cache_write: null }, costUsd: null, firstByteMs: null, durationMs: 10, stopReason: "end_turn", error: null,
+  };
+  const { requestId, seq } = store.write(rec);
+  new TurnTracker(store).apply(id, requestId, seq, { kind: "user_text", text: "we deploy on host alpha" }, { text: "Noted.", toolCalls: [], stopReason: "end_turn" });
+  db.close();
+}
+
+const runAsync = (cwd: string, ...args: string[]) =>
+  new Promise<Run>((resolve) => {
+    const child = spawn("node", [cli, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("close", (status) => resolve({ status: status ?? -1, stdout, stderr }));
+  });
+
+const MEMORY_REPLY = JSON.stringify({ memories: [{ kind: "fact", title: "Deploy host", content: "Deploys run on host alpha" }] });
+const QUIET = "2026-01-01T10:00:00.000Z";
+
+test("cli: reflect --now <id> saves the mocked memories, prints the run line, and the rows have source_conversation_id", async () => {
+  const dir = tmp();
+  const mock = await mockProvider(MEMORY_REPLY);
+  try {
+    reflectConfig(dir, mock.url);
+    seedConversation(dir, "cv_cli", new Date().toISOString()); // not quiet: --now ignores that
+    const r = await runAsync(dir, "reflect", "--now", "cv_cli");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("cv_cli  turns 1-1  returned 1  saved 1  unchanged 0  failed 0  ok\npromoted 0  from schedule 0  expired 0  failed 0\n");
+    const db = openDb(join(dir, "commons.db"));
+    expect(new MemoryStore(db, (t) => t).list({})).toEqual([expect.objectContaining({ title: "Deploy host", project: "shop", source_conversation_id: "cv_cli", confidence: 55, recorded_by: null })]);
+    expect(db.prepare("select conversation_id, purpose from requests where origin = 'commons'").all()).toEqual([{ conversation_id: "cv_cli", purpose: "reflection" }]);
+    db.close();
+  } finally {
+    mock.close();
+  }
+});
+
+test("cli: reflect with no quiet conversation prints nothing to reflect after the maintenance line", async () => {
+  const dir = tmp();
+  reflectConfig(dir, "http://127.0.0.1:9");
+  seedConversation(dir, "cv_busy", new Date().toISOString());
+  const r = await runAsync(dir, "reflect");
+  expect(r.status).toBe(0);
+  expect(r.stdout).toBe("promoted 0  from schedule 0  expired 0  failed 0\nnothing to reflect\n");
+});
+
+test("cli: reflect runs maintenance: a due parentless scheduled row is active afterwards", async () => {
+  const dir = tmp();
+  const mock = await mockProvider(JSON.stringify({ memories: [] }));
+  try {
+    reflectConfig(dir, mock.url);
+    seedConversation(dir, "cv_quiet", QUIET);
+    const db = openDb(join(dir, "commons.db"));
+    const row = new MemoryStore(db, (t) => t).insert({ kind: "fact", title: "Office", content: "Berlin", project: null, valid_from: "2026-01-02" }, null, "scheduled");
+    db.close();
+    const r = await runAsync(dir, "reflect");
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("promoted 0  from schedule 1  expired 0  failed 0\ncv_quiet  turns 1-1  returned 0  saved 0  unchanged 0  failed 0  ok\n");
+    const after = openDb(join(dir, "commons.db"));
+    const store = new MemoryStore(after, (t) => t);
+    expect(store.get(row.id)).toBeUndefined();
+    expect(store.list({ state: "active" })).toEqual([expect.objectContaining({ title: "Office", content: "Berlin" })]);
+    after.close();
+  } finally {
+    mock.close();
+  }
+});
+
+test("cli: reflect --now on an unknown id exits 1; without a database exits 1; memory disabled exits 1", async () => {
+  const dir = tmp();
+  reflectConfig(dir, "http://127.0.0.1:9");
+  const none = await runAsync(dir, "reflect");
+  expect(none.status).toBe(1);
+  expect(none.stderr.trim()).toBe(`no conversations recorded in ${join(dir, "commons.db")}`);
+  expect(existsSync(join(dir, "commons.db"))).toBe(false);
+  seedConversation(dir, "cv_one", QUIET);
+  const unknown = await runAsync(dir, "reflect", "--now", "cv_nope");
+  expect(unknown.status).toBe(1);
+  expect(unknown.stderr.trim()).toBe("conversation cv_nope not found");
+  reflectConfig(dir, "http://127.0.0.1:9", "fake-key-value", false);
+  const off = await runAsync(dir, "reflect");
+  expect(off.status).toBe(1);
+  expect(off.stderr.trim()).toBe("memory is disabled in commons.yaml");
+  expect((await runAsync(dir, "reflect", "extra")).status).toBe(2);
+});
+
+test("cli: reflect when the reflection model's key variable is unset exits 1 naming it", async () => {
+  const dir = tmp();
+  reflectConfig(dir, "http://127.0.0.1:9", "$COMMONS_TEST_REFLECT_KEY");
+  seedConversation(dir, "cv_one", QUIET);
+  const r = await runAsync(dir, "reflect");
+  expect(r.status).toBe(1);
+  expect(r.stderr.trim()).toBe("memory.reflection_model claude-haiku-5: $COMMONS_TEST_REFLECT_KEY is not set");
+});
+
+test("cli: reflect --now when the mock returns garbage twice prints failure parse and exits 0; the raw reply file exists", async () => {
+  const dir = tmp();
+  const mock = await mockProvider("I would rather not.");
+  try {
+    reflectConfig(dir, mock.url);
+    seedConversation(dir, "cv_bad", QUIET);
+    const r = await runAsync(dir, "reflect", "--now", "cv_bad");
+    expect(r.status).toBe(0);
+    expect(r.stdout.split("\n")[0]).toBe("cv_bad  turns 1-1  returned 0  saved 0  unchanged 0  failed 0  failure parse");
+    expect(readFileSync(join(dir, "reflection-failures", "cv_bad-1.txt"), "utf8")).toBe("I would rather not.");
+  } finally {
+    mock.close();
+  }
+});
+
+test("cli: serve with memory enabled starts the worker (maintenance log line on stderr at start)", async () => {
+  const dir = tmp();
+  const config = reflectConfig(dir, "http://127.0.0.1:9");
+  const child = spawn("node", [cli, "serve", "--config", config], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  try {
+    const line = await new Promise<string>((resolve, reject) => {
+      child.stderr.on("data", (c) => {
+        err += c;
+        const m = /^\{.*"savedFromSchedule".*\}$/m.exec(err);
+        if (m) resolve(m[0]);
+      });
+      child.on("exit", (code) => reject(new Error(`exited ${code}: ${err}`)));
+    });
+    expect(JSON.parse(line)).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0 });
+  } finally {
+    child.kill();
   }
 });
