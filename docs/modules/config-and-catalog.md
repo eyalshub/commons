@@ -19,7 +19,8 @@ From `src/config.ts`:
 
 From `src/catalog.ts`:
 - `type Format = anthropic | openai`; `type Resolved = { requested, model, providerName, provider, entry?, source: catalog | alias | passthrough }`.
-- `class Catalog`: `constructor(config)`, `resolve(name, format): Resolved` (throws `CatalogError`), `price(model): Price | undefined`. Used by the request path (Task 9) and the cost report (Task 10).
+- `class Catalog`: `constructor(config)`, `resolve(name, format): Resolved` (throws `CatalogError`), `price(model): Price | undefined`, `has(model): boolean` (M4: a catalog entry with exactly that name; false for aliases and passthrough names; used by the router). Used by the request path (Task 9) and the cost report (Task 10).
+- M4 (D2): a `pick` alias resolves to the first model of its tier **whose provider kind equals `format`**; none → `CatalogError` `aliases.<name>: no catalog model with tier <tier> for <format> clients until translation (M5)`. A `model` alias is not filtered. M5 removes the filter.
 - `class CatalogError extends Error`.
 
 ## 3. Decisions that were not in the plan, and why

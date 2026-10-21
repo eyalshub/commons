@@ -1,0 +1,55 @@
+# Module notes: router
+
+Files: `src/router.ts`; changes in `src/server.ts` (step 3), `src/catalog.ts` (`has`, the kind filter), `src/record.ts` (two columns), `test/helpers/mock-upstream.ts` (`startCommons` options). Tests: `test/router.test.ts`, `test/server.test.ts` (6 appended), `test/catalog.test.ts` (3), `test/record.test.ts` (1). Plan: Tasks 1–2 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §9 step 3, §11, §4.
+
+## 1. What it does
+
+A request for `commons-auto` binds its conversation to one model (`conversations.bound_model`, `bound_at`) and stays there while the model is in the catalog and the binding was used within 24 hours; each use slides `bound_at`.
+Otherwise it binds the alias's pick with a compare-and-set, so two first requests (or two processes) end on one model; a re-pick to a different model sets `switched_from` on the row.
+Every other model name resolves statelessly through the catalog, as before; a database error in the binding fails open to that stateless pick.
+
+## 2. What it exports, and who uses it
+
+From `src/router.ts`:
+- `AUTO_ALIAS = "commons-auto"`, `BINDING_TTL_MS = 86_400_000`.
+- `type Routed = { resolved: Resolved; switchedFrom: string | null }`.
+- `bind(db, conversationId, old: string | null, model, now): string`: `update … set bound_model, bound_at where id = ? and bound_model is old`, then returns `bound_model` read back (the winner's when this caller lost).
+- `route(db, catalog, { name, format, conversationId, now }): Routed`: a non-auto name → `catalog.resolve`, no database access. `commons-auto`: reads the binding (throws `conversation <id> not found` when the row is missing); keeps it when set, `catalog.has` it and `now − bound_at ≤ BINDING_TTL_MS` (slides `bound_at`, returns `source: "alias"`, `requested: "commons-auto"`); else binds `catalog.resolve(name, format)`'s pick; a lost race keeps the winner. `switchedFrom` = the previous `bound_model` when set and different from the new one. A `CatalogError` from the pick propagates.
+
+Used by `server.ts` step 3: for `body.model === AUTO_ALIAS` it calls `store.ensureConversation(identity, at)` then `route(store.db, …)`; a `CatalogError` is the existing 400 `model_unresolved`; any other throw is logged `{ code: "route.binding_failed", owner: "commons", retry: "never", message }` and the request goes on with `catalog.resolve`. The row gets `switchedFrom`. Compare (stage 3) uses `catalog.resolve`, not `route`: it never touches a binding.
+
+Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NULL) → `requests.switched_from` / `compare_group`; `Catalog.has(model)`; the `pick` kind filter (D2, see config-and-catalog.md).
+
+## 3. Decisions not in the plan, and why
+
+- **An unconfigured `commons-auto` is never bound.** When `commons-auto` is not an alias in the config, `resolve` passes it through to `defaults.<format>`; `route` returns that `Resolved` without writing `bound_model` (one line: `pick.source === "passthrough"`). Binding it would store a name that is not a model and re-bind it on every request.
+- **A binding with `bound_model` set and `bound_at` NULL is treated as expired** (re-picked). Only a hand-edited row can look like that.
+- **`startCommons` also takes `db`** (besides the plan's `aliases` and `models`): the two "restarted server" tests need a second server on the first one's database.
+- **`test/cost.test.ts`'s row fixture gained `switched_from: null, compare_group: null`**: `RequestRow` grew two fields, so the literal no longer typechecked.
+- **The kind-filter message is used for every pick failure**, including a tier with no model at all (`aliases.commons-deep: no catalog model with tier deep for anthropic clients until translation (M5)`); the old message had no format. The existing test matches on the alias name only.
+
+## 4. How to test
+
+```bash
+npm test
+```
+
+Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 record, 6 server new in this stage). Also `npm run typecheck` and `npm run check` (both print nothing besides the npm banner) and `node -e "import('./src/router.ts')"` (prints nothing). No network.
+
+## 5. Known limits
+
+- **A lock can stall the request for up to 5 seconds (carried 5a).** The binding is one or two small synchronous writes on the request path; another process holding the database lock makes `node:sqlite` wait its busy timeout (5 s) before `SQLITE_BUSY`. That error then fails open (`route.binding_failed`, stateless pick), so the client still gets an answer, but late. Fixing the wait needs async sqlite or WAL.
+- **Fail-open can serve a different model than the binding.** When the binding throws, the stateless pick (first-of-tier today) serves the request and the row has `switched_from` NULL even if the conversation is bound to another model; the binding itself is unchanged.
+- **D2's kind filter until M5.** A `pick` alias only chooses models whose provider kind equals the client's format; a catalog with no such model in the tier answers 400 `model_unresolved` naming M5. A `model` alias is not filtered: an OpenAI-kind model named for Claude Code is forwarded and fails upstream.
+- **A binding is never cleared, only re-picked.** Removing `commons-auto` from the config leaves `bound_model` in place; it is ignored until the next `commons-auto` request re-picks it.
+- **`count_tokens` slides the binding too.** A `/v1/messages/count_tokens` call for `commons-auto` routes like a message, so it keeps a binding alive and can be the request that binds it.
+- **Only `commons-auto` binds (D4).** Any other alias is a stateless lookup on every request.
+- **A lost race keeps the winner's model**; when that model is not in this process's catalog (two processes with different configs), this process re-picks over it, and the two can keep re-binding each other.
+- **`bound_at` is compared with `Date.parse`** on the ISO strings the server writes; a clock that goes backwards makes the idle time negative, which keeps the binding.
+
+## 6. What the next stage needs to know
+
+- Compare rows (`origin = 'commons'`, `purpose = 'compare'`) set `compareGroup` on `RequestRecord`; `store.write` puts it in `compare_group`. They must not call `route`.
+- `Catalog.has(name)` is the exact-entry check; `resolve` of a `pick` alias now depends on `format`, so a caller resolving `commons-auto` for compare gets the kind-filtered pick.
+- `route.binding_failed` is the log code to grep for when a `commons-auto` conversation looks unbound.
+- `startCommons(fixture, { aliases, models, db })`: extra aliases are merged over `sonnet`, extra models are appended after the three base models (none is `balanced`), and `db` reuses a database across a "restart".

@@ -14,7 +14,7 @@ From `src/db.ts`:
 - `openDb(path: string): DatabaseSync`: creates the schema with `create table if not exists`, so opening an existing file is a no-op. Used by `serve` and the CLI (Tasks 9–10).
 
 From `src/record.ts`:
-- Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them.
+- Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them. M4 Task 1: `RequestRecord` gains `switchedFrom?: string | null` and `compareGroup?: string | null` (absent = NULL), `RequestRow` gains `switched_from` and `compare_group`; `write` stores both (set by the router and by compare).
 - `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets })` with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`, `mask(text): string` (the masking `write` applies to bodies, for text stored by other modules). It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
 
 From `src/turns.ts`:
