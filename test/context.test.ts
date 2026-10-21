@@ -187,3 +187,19 @@ test("an instruction-like memory is escaped inside the block, and the block is i
   expect(text.match(/<\/commons_memory>/g)).toHaveLength(1); // only the real closing tag
   expect(text.endsWith("</commons_memory>")).toBe(true);
 });
+
+test("a repeated person text never gains a block late: turn A timed out, turn B repeats it, turn C keeps turn A's bytes", async () => {
+  let slow = true;
+  const { deps, store, db } = setup(() => (slow ? new Promise((r) => setTimeout(() => r(null), 200)) : Promise.resolve(null)), { timeoutMs: 20 });
+  store.insert(mem("Yes rule", "yes means go"), null);
+  const a = await call(deps, { tools: TOOLS, messages: [user("yes")] }, userText("yes"));
+  expect(a.status).toBe("timeout");
+  slow = false;
+  const history = [user("yes"), { role: "assistant", content: "ok" }];
+  const b = await call(deps, { tools: TOOLS, messages: [...history, user("yes")] }, userText("yes"));
+  expect(b.status).toBe("skipped");
+  expect(blocksOf(db)).toEqual([]);
+  const c = await call(deps, { tools: TOOLS, messages: [...history, user("yes"), { role: "assistant", content: "ok" }, user("go on")] }, userText("go on"));
+  expect(JSON.stringify(c.body.messages[0])).toBe(JSON.stringify(user("yes")));
+  expect(JSON.stringify(c.body.messages[2])).toBe(JSON.stringify(user("yes")));
+});

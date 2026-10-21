@@ -70,9 +70,12 @@ export async function applyContext(
     // 3. the newest user message: deltaOf found it after trailing system messages
     let end = messages.length;
     while (end > 0 && messages[end - 1]!.role === "system") end--;
-    const key = turnKey(personText(messages[end - 1]?.content));
+    const newest = personText(messages[end - 1]?.content);
+    const key = turnKey(newest);
     const cached = stored(key);
     if (cached) return result(body, "cached", JSON.parse(cached.item_ids));
+    // an earlier turn with this text got no block; storing one now would re-insert it into that turn too and break the cached prefix
+    if (messages.slice(0, end - 1).some((m) => m.role === "user" && personText(m.content) === newest)) return result(body, "skipped");
 
     const text = delta.text;
     const query = text.length > 2 * QUERY_CHARS ? `${text.slice(0, QUERY_CHARS)}\n${text.slice(-QUERY_CHARS)}` : text;

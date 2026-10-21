@@ -235,3 +235,17 @@ test("memory.enabled false → no header, body untouched", async () => {
   expect((c.mock.calls[0]!.body as Obj).messages).toEqual(body().messages);
   expect(JSON.parse(rows()[0]!.delta_json)).toEqual({ kind: "user_text", text: "hi" });
 });
+
+test("a database throw before injection fails open: context.failed logged, client's body forwarded, header status=error", async () => {
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: true, seed: [{ kind: "fact", title: "hi", content: "hi there", project: null }] } });
+  vi.spyOn(c.store, "ensureConversation").mockImplementation(() => {
+    throw new Error("database is locked");
+  });
+  const res = await post("/v1/messages", JSON.stringify(body()));
+  expect(res.status).toBe(200);
+  expect(res.headers.get("x-commons-context")).toBe("memory=0; status=error");
+  await res.text();
+  expect((c.mock.calls[0]!.body as Obj).messages).toEqual(body().messages);
+  expect(c.logs).toContainEqual(expect.objectContaining({ code: "context.failed", owner: "commons", retry: "never" }));
+});

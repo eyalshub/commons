@@ -20,7 +20,7 @@ From `src/context.ts` (all four used by the server; tests use all four):
 - `applyContext(deps, { body, format, conversationId, project, delta, endpoint }): Promise<ContextResult>`. Behaviours 1–6 of the plan:
   1. Every `user` message with person text whose `turnKey` has a stored non-empty block gets `withBlock`. This always runs.
   2. `skipped` for `count_tokens`, a body with no `tools`, or a delta that is not `user_text`.
-  3. Newest user message (after trailing `system` messages): a stored row means `cached`, with the stored `item_ids`. Otherwise the query is `delta.text`, or head 1,000 + `\n` + tail 1,000 when longer than 2,000. It goes to `searchMemories` raced against `AbortSignal.timeout(timeoutMs)`. A timeout means `timeout` with nothing stored. Otherwise the block (empty when there are no hits) is stored with `insert … on conflict do nothing` and read back. An empty block means `empty`; a non-empty one is appended and the status is `ok`.
+  3. Newest user message (after trailing `system` messages): a stored row means `cached`, with the stored `item_ids`. If an earlier user message in the body has the same person text and no stored row, the status is `skipped` and nothing is stored (see §3). Otherwise the query is `delta.text`, or head 1,000 + `\n` + tail 1,000 when longer than 2,000. It goes to `searchMemories` raced against `AbortSignal.timeout(timeoutMs)`. A timeout means `timeout` with nothing stored. Otherwise the block (empty when there are no hits) is stored with `insert … on conflict do nothing` and read back. An empty block means `empty`; a non-empty one is appended and the status is `ok`.
   4. `project` goes to `searchMemories` unchanged; `null` and `_unassigned` scope to global rows only (the store's `scope`).
   5. Any throw means `error`, logged as `{ code: "context.failed", owner: "commons", retry: "never", message }`, with the body as it was after step 1.
   6. Header as above.
@@ -39,6 +39,8 @@ From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | nu
 - **Concurrent first requests of one turn.** The insert is `on conflict do nothing`, then the row is read back, so the loser of a race carries the winner's bytes.
 - **The scheduled render.** A scheduled row reads `- [fact] Release train: weekly (from 2026-11-01)`, with no `since` before a date that has not come. `today` is how `renderBlock` tells a future date from a due-but-not-yet-promoted one; a due row renders as `since`.
 - **No log line on timeout.** The header and `delta_json.context.status` record it; the plan logs only `error`.
+- **A repeated person text with no stored block is `skipped`** (review round 1). Spec §9 step 4 says a turn whose first request got no block stays without one, and that turn shares its key with every later turn of the same text. The status is `skipped`, not `empty`, because nothing is searched and nothing is stored.
+- **`ensureConversation` is inside the fail-open envelope** (review round 1). A database throw there (`SQLITE_BUSY` while the CLI writes) is logged as `context.failed`. The client's body is forwarded unchanged, with the header `memory=0; status=error`.
 
 ## 4. How to test
 
@@ -46,7 +48,7 @@ From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | nu
 npm test
 ```
 
-A passing run ends with `Test Files  18 passed (18)` and `Tests  235 passed (235)`: 14 new (11 in `context`, 2 in `server`, 1 in `replay`), 221 before this stage. Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
+A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)`: 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/context.ts')"
@@ -54,7 +56,7 @@ node -e "import('./src/context.ts')"
 
 ## 5. Known limits
 
-- **The turn key is the person text, not the turn.** Two turns with the same text in one conversation ("continue", "yes") share a key. The second gets `cached` with the first turn's block, not a fresh search. It is still byte-stable, so the cache holds. Spec §9 step 4 keys on the text by design.
+- **The turn key is the person text, not the turn.** Two turns with the same text in one conversation ("continue", "yes") share a key. If the first got a block, the second is `cached` with it, not a fresh search. If the first got none (timeout, error, or memory switched on later), the second is `skipped` and stays without one too: storing a block then would re-insert it into the first turn's message and break the cached prefix. Either way the bytes stay stable; the cost is that a repeated text never gets fresh memories. Spec §9 step 4 keys on the text by design.
 - **Request-path embeddings are recorded under `cv_commons`**, not the conversation they served. `EmbedOf` takes only the text. Cost per conversation therefore misses the query embedding, and `commons cost` shows it as memory overhead under `cv_commons`. Upgrade: pass the conversation id through `EmbedOf` when M3 touches it.
 - **The 300 ms deadline stops the wait, not the work.** On timeout the embedding call keeps running until its own 300 ms timer (set in `serve`). The FTS query and the vector scan are synchronous and cannot be interrupted, so a huge store blocks the event loop for as long as it takes.
 - **`ensureConversation` can leave a row with `request_count 0`** when the handler dies between it and `write`. `forward` does not throw, so this needs a crash. The row is harmless to `cost` (no requests), but it shows in a listing of conversations.
