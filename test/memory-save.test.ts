@@ -118,6 +118,18 @@ test("judge over deadline: judge: silent, save completes, nothing superseded", a
   expect(store.list({ state: "superseded" })).toEqual([]);
 });
 
+test("judge that ignores the deadline or throws synchronously: the save still completes as silent", async () => {
+  const vectors = { "Deploy\ndeploy at noon": [1, 0, 0], "Deploy\ndeploy at nine": FAR };
+  const hang = setup({ judge: () => new Promise(() => {}), judgeTimeoutMs: 50, vectors });
+  await saveMemory(hang.deps, mem("Deploy", "deploy at noon"));
+  const t0 = Date.now();
+  expect(await saveMemory(hang.deps, mem("Deploy", "deploy at nine"))).toMatchObject({ outcome: "created", judge: "silent" });
+  expect(Date.now() - t0).toBeLessThan(1000);
+  const throws = setup({ judge: (() => { throw new Error("boom"); }) as unknown as Judge, vectors });
+  await saveMemory(throws.deps, mem("Deploy", "deploy at noon"));
+  expect(await saveMemory(throws.deps, mem("Deploy", "deploy at nine"))).toMatchObject({ outcome: "created", judge: "silent" });
+});
+
 test("no embedOf: candidates are the 200 most recent, judge still asked on same-title rows", async () => {
   const judged: string[] = [];
   const judge: Judge = async (_incoming, existing) => {
@@ -160,6 +172,8 @@ test("readRelationship: JSON, bare word, prose with a word, garbage → null", (
   expect(readRelationship("They describe the same fact.")).toBe("same");
   expect(readRelationship('Not the same. {"relationship":"conflict"}')).toBe("conflict");
   expect(readRelationship("sameness, distinctly")).toBeNull();
+  expect(readRelationship("There is no conflict here; these are distinct.")).toBeNull();
+  expect(readRelationship("Not the same, not the same.")).toBe("same");
   expect(readRelationship("")).toBeNull();
   expect(readRelationship("no idea")).toBeNull();
 });

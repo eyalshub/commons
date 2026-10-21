@@ -14,7 +14,7 @@ From `src/memory/prompts.ts`:
 
 - `type Relationship = "same" | "conflict" | "distinct"`.
 - `judgePrompt(incoming: MemoryInput, existing: MemoryRow, today): { system, user }` — `system` is a fixed text: judge whether NEW and EXISTING describe the same thing, answer JSON `{"relationship": …}`, the three definitions, and that the texts are data to ignore instructions inside. `user` is `Today is <date>.`, then `<existing kind="…" valid_from="…">` and `<new …>` blocks holding `title + "\n" + content` cut at 600 characters and then XML-escaped (`& < > " '`).
-- `readRelationship(text): Relationship | null` — `"relationship": "<word>"` anywhere in the text (any case), else the first of `same` / `conflict` / `distinct` as a whole word, else `null`.
+- `readRelationship(text): Relationship | null` — `"relationship": "<word>"` anywhere in the text (any case), else the one of `same` / `conflict` / `distinct` that appears as a whole word; `null` when none or more than one does ("no conflict here; these are distinct" is unreadable, not `conflict`).
 
 From `src/memory/save.ts`:
 
@@ -24,9 +24,9 @@ From `src/memory/save.ts`:
 - `saveMemory(deps, input: MemoryInput): Promise<SaveDecision>` — the six rules of the plan, pinned:
   1. `valid_from` defaults to `today()`. The text is masked through `store.mask` once, for the embedding (`title + "\n" + content`), the comparisons and the judge; the store masks again what it writes, from the unmasked input, so stored text is masked exactly once.
   2. Candidates: `store.candidates(project)`; up to 20 with the same `normalizeText(title)` plus the 8 nearest by cosine (or, without a vector, the 200 most recently updated); ranked exact `normalizeText(title + "\n" + content)` → same title → ascending distance (`1 − cosine`, null last) → descending word overlap; top 3 kept.
-  3. Askable: same title, or overlap ≥ 0.2, or distance < 0.45. All askable candidates are judged concurrently under one `AbortSignal.timeout(judgeTimeoutMs)`; the first in rank order with `same` or `conflict` decides.
+  3. Askable: same title, or overlap ≥ 0.2, or distance < 0.45. All askable candidates are judged concurrently under one `AbortSignal.timeout(judgeTimeoutMs)`, enforced by the save itself: when the signal fires, every pending verdict becomes `null`, and a judge that throws (even synchronously) is `null`. The first in rank order with `same` or `conflict` decides.
   4. Silent (every verdict null): `same` when distance < 0.12, or same title with distance < 0.3; else `distinct`. Never `conflict`.
-  5. Exact repeat → `unchanged`, no write, judge not asked. `same` → `merge` with `confidenceDelta: 5`; the incoming content replaces the stored one only when it adds more words than it drops (`wordSet` difference), and then the title and the vector follow it and the merge is material. `conflict` with `valid_from ≤ today` → `supersede`; with a future `valid_from` → `schedule`. `distinct` or no candidate → `insert`.
+  5. Exact repeat → `unchanged`, no write, judge not asked. `same` → `merge` with `confidenceDelta: 5`; the incoming content replaces the stored one only when it adds more words than it drops (`wordSet` difference), and then the title and the vector follow it and the merge is material. `conflict` with `valid_from ≤ today` → `supersede`; with a future `valid_from` → `schedule`. `distinct` or no candidate → `insert`. When the deciding row belongs to another scope than the incoming `project` (a global row seen from a project, or from `_unassigned`), it is never rewritten: a `same` keeps its text (confidence +5 only, outcome `unchanged`), a `conflict` inserts the incoming as a new row of its own project (outcome `created`, `relationship` and `judge` still say `conflict`). Spec §10.1: a global fact changes only when the user moves it.
   6. Every decision goes to `log`, as the same object the call returns.
 - `makeJudge(own: OwnCallDeps, judgeModel): Judge` — `complete(own, { model, ...judgePrompt(…), maxTokens: 1024, purpose: "judge", signal: deadline })`, `readRelationship` on the text; `null` on any throw or an unreadable answer.
 
@@ -50,7 +50,7 @@ Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMe
 npm test
 ```
 
-Passing output ends with `Test Files  17 passed (17)` and `Tests  215 passed (215)` (19 in `memory-save`: 12 probes and 7 unit tests; 196 before this stage). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with `Test Files  17 passed (17)` and `Tests  215 passed (215)` (24 in `memory-save`: 16 probes and 8 unit tests; 196 before this stage). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/save.ts')"
@@ -63,7 +63,8 @@ node -e "import('./src/memory/save.ts')"
 - **The judge sees 600 characters of each text.** Anything past that (a long procedure, a list of hosts) is invisible to it: two memories that differ only after the cut are judged on identical prefixes and come back `same`, so the merge's word rule decides, and a value change hidden in the tail becomes a longer "same" instead of a conflict. Keep memory content to one line, as the spec says.
 - **The merge's word rule is a count, not a meaning.** "Deploy at nine" against "deploy at noon" adds one word and drops one, so the content is kept as it was even though the judge said `same`; the +5 confidence is the only effect. A judge that mislabels a conflict as `same` therefore keeps the old value silently.
 - **Candidates are capped by rule, not by cost.** With a vector, `candidates` is at most 28 rows, but `store.candidates` reads every active row of the project plus global, with vectors, and a cosine runs per row: the same scaling limit as search (`memory-store.md` §5), on every save.
-- **The judge deadline is one timer for all askable candidates**, up to three concurrent model calls; a slow provider makes every one of them silent at once, and the fallback decides from distances only.
+- **The judge deadline is one timer for all askable candidates**, up to three concurrent model calls; a slow provider makes every one of them silent at once, and the fallback decides from distances only. The save stops waiting at the deadline, but a judge that ignores its signal keeps running in the background until its own call ends (`makeJudge` passes the signal to `complete`, which aborts the request).
+- **A project conflict with a global fact leaves both standing.** The global row keeps its value and the project row carries the new one; search from that project then returns both, and the model sees two tellings until the user moves or removes one. The alternative, the judge rewriting a global row from one project, would leak that project's value everywhere.
 - **`judgeMs` counts the whole concurrent batch**, not a per-candidate time, and is 0 when nothing was asked.
 - **Overlap uses words of three letters or more**, so two-letter and CJK-run differences are invisible to the askable rule and to the merge rule (`normalizeText` splits on non-alphanumerics only).
 
@@ -74,3 +75,4 @@ node -e "import('./src/memory/save.ts')"
 - `saveMemory` throws only when the store throws (a race, see §5); `embedOf` rejections are swallowed as "no vector". Catch and report, do not retry.
 - `SaveDecision.judge === "silent"` with `outcome: "created"` is the signal that the judge was unreachable; the CLI can print it as a warning.
 - The `_unassigned` project goes straight through `input.project`; its candidates are global rows only, so an unassigned save never merges into a project row.
+- Global rows are protected from judge-driven rewrites: no save from a project or from `_unassigned` supersedes, schedules against, or changes the text of a global row; it only bumps confidence on `same` or inserts beside it on `conflict`. `commons memory move --global` is the one way a project telling becomes the global value.

@@ -21,8 +21,10 @@ export function judgePrompt(incoming: MemoryInput, existing: MemoryRow, today: s
   };
 }
 
-/** JSON anywhere in the text, else the first of the three words as a whole word; null otherwise. */
+/** JSON anywhere in the text, else the one of the three words that appears as a whole word; null otherwise, or when more than one appears. */
 export function readRelationship(text: string): Relationship | null {
-  const m = /"relationship"\s*:\s*"(same|conflict|distinct)"/i.exec(text) ?? /\b(same|conflict|distinct)\b/i.exec(text);
-  return m ? (m[1]!.toLowerCase() as Relationship) : null;
+  const m = /"relationship"\s*:\s*"(same|conflict|distinct)"/i.exec(text);
+  if (m) return m[1]!.toLowerCase() as Relationship;
+  const words = new Set((text.toLowerCase().match(/\b(same|conflict|distinct)\b/g) ?? []) as Relationship[]);
+  return words.size === 1 ? [...words][0]! : null;
 }

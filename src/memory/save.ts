@@ -70,7 +70,13 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
   if (asked.length) {
     const deadline = AbortSignal.timeout(deps.judgeTimeoutMs ?? JUDGE_TIMEOUT_MS);
     const t0 = Date.now();
-    verdicts = await Promise.all(asked.map((c) => deps.judge(masked, c.row, deadline).catch(() => null)));
+    // The deadline is enforced here, so a judge that ignores its signal or throws synchronously is silent, never a hang.
+    const ask = (c: Candidate) =>
+      new Promise<Relationship | null>((resolve) => {
+        deadline.addEventListener("abort", () => resolve(null), { once: true });
+        Promise.resolve().then(() => deps.judge(masked, c.row, deadline)).then(resolve, () => resolve(null));
+      });
+    verdicts = await Promise.all(asked.map(ask));
     judgeMs = Date.now() - t0;
   }
   const silent = asked.length > 0 && verdicts.every((v) => v === null);
@@ -94,16 +100,18 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
   };
 
   if (exact) return done("unchanged", exact.row.id);
+  // A global row (or any row of another scope) is never rewritten by a save from a project: spec §10.1, only a move can change it.
+  const foreign = hit !== undefined && hit.row.project !== incoming.project;
   if (hit && verdict === "same") {
     const have = wordSet(hit.row.content);
     const want = wordSet(masked.content);
     const added = [...want].filter((w) => !have.has(w)).length;
     const dropped = [...have].filter((w) => !want.has(w)).length;
-    const changed = added > dropped;
+    const changed = !foreign && added > dropped;
     store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
     return done(changed ? "updated" : "unchanged", hit.row.id);
   }
-  if (hit && verdict === "conflict") {
+  if (hit && verdict === "conflict" && !foreign) {
     if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
     return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
   }
