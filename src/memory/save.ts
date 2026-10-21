@@ -56,7 +56,7 @@ const silentVerdict = (c: Candidate): Relationship => (c.distance !== null && (c
 
 /** Spec §10.3 step 6: a content hash, so the same memory from the same transcript gets the same key. */
 export function idempotencyKey(m: { kind: string; title: string; content: string }): string {
-  return createHash("sha256").update(`${m.kind}${m.title}${m.content}`).digest("hex");
+  return createHash("sha256").update(`${m.kind}\x1f${m.title}\x1f${m.content}`).digest("hex");
 }
 
 export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<SaveDecision> {
@@ -117,31 +117,35 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
     // `or ignore`: another process may have saved the same pair while this one waited on the judge.
     if (scoped)
       store.db.prepare("insert or ignore into memory_saves(source_conversation_id, idempotency_key, memory_id, outcome, at) values (?, ?, ?, ?, ?)").run(input.source_conversation_id!, input.idempotency_key!, memoryId, outcome, new Date().toISOString());
-    deps.log(decision);
     return decision;
   };
 
-  if (exact) return done("unchanged", exact.row.id);
-  // A global row (or any row of another scope) is never rewritten by a save from a project: spec §10.1, only a move can change it.
-  const foreign = hit !== undefined && hit.row.project !== incoming.project;
-  // A global (or other-scope) row is not touched at all, not even its confidence: spec §10.1, only a move changes it.
-  if (hit && verdict === "same" && foreign) return done("unchanged", hit.row.id);
-  if (hit && verdict === "same") {
-    const have = wordSet(hit.row.content);
-    const want = wordSet(masked.content);
-    const added = [...want].filter((w) => !have.has(w)).length;
-    const dropped = [...have].filter((w) => !want.has(w)).length;
-    const changed = added > dropped;
-    store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
-    return done(changed ? "updated" : "unchanged", hit.row.id);
-  }
-  if (hit && verdict === "conflict" && !foreign) {
-    if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
-    return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
-  }
-  // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, the worker promotes it through a save (dueUnlinked).
-  const future = incoming.valid_from! > today;
-  return done(future ? "scheduled" : "created", store.insert(incoming, vector, future ? "scheduled" : "active").id);
+  // The store write and the idempotency pair commit together: a failed pair insert undoes the write, so a retry saves once.
+  const decision = store.tx((): SaveDecision => {
+    if (exact) return done("unchanged", exact.row.id);
+    // A global row (or any row of another scope) is never rewritten by a save from a project: spec §10.1, only a move can change it.
+    const foreign = hit !== undefined && hit.row.project !== incoming.project;
+    // A global (or other-scope) row is not touched at all, not even its confidence: spec §10.1, only a move changes it.
+    if (hit && verdict === "same" && foreign) return done("unchanged", hit.row.id);
+    if (hit && verdict === "same") {
+      const have = wordSet(hit.row.content);
+      const want = wordSet(masked.content);
+      const added = [...want].filter((w) => !have.has(w)).length;
+      const dropped = [...have].filter((w) => !want.has(w)).length;
+      const changed = added > dropped;
+      store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
+      return done(changed ? "updated" : "unchanged", hit.row.id);
+    }
+    if (hit && verdict === "conflict" && !foreign) {
+      if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
+      return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
+    }
+    // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, the worker promotes it through a save (dueUnlinked).
+    const future = incoming.valid_from! > today;
+    return done(future ? "scheduled" : "created", store.insert(incoming, vector, future ? "scheduled" : "active").id);
+  });
+  deps.log(decision);
+  return decision;
 }
 
 /** The configured judge model through `complete`; null on any throw (timeout, abort, bad response) or unreadable answer. */

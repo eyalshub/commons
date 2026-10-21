@@ -266,3 +266,19 @@ test("no key or no source_conversation_id → no memory_saves row, M2 behaviour 
   expect(store.db.prepare("select count(*) as n from memory_saves").get()).toEqual({ n: 0 });
   expect(store.list({}).map((r) => [r.title, r.state])).toEqual([["Deploy", "active"]]);
 });
+
+test("a failed idempotency pair insert rolls back the store write; the retry saves once", async () => {
+  const { store, deps, logs } = setup({ judge: async () => "same" });
+  const row = store.insert(mem("Deploy", "deploys happen at noon"), null);
+  const input = { ...mem("Deploy", "deploy at noon"), source_conversation_id: "cv_1", idempotency_key: idempotencyKey(mem("Deploy", "deploy at noon")) };
+  store.db.exec("create trigger fail_pair before insert on memory_saves begin select raise(abort, 'database is locked'); end");
+  await expect(saveMemory(deps, input)).rejects.toThrow(/database is locked/);
+  expect(store.get(row.id)!.confidence).toBe(55);
+  expect(store.audit(row.id).map((a) => a.action)).toEqual(["insert"]);
+  expect(logs).toEqual([]);
+  store.db.exec("drop trigger fail_pair");
+  await saveMemory(deps, input);
+  await saveMemory(deps, input);
+  expect(store.get(row.id)!.confidence).toBe(60);
+  expect(store.audit(row.id).map((a) => a.action)).toEqual(["insert", "merge"]);
+});

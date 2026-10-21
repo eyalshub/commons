@@ -14,6 +14,7 @@ From `src/memory/store.ts`:
 
 - `type MemoryKind`, `type MemoryState`, `type MemoryRow` (the row with `embedding: Float32Array | null`), `type MemoryInput` (`kind`, `title`, `content`, `project`, optional `valid_from`, `recorded_by`, `source_conversation_id`, `confidence`, `idempotency_key` (M3; read only by `saveMemory`, never stored on the row)), `type AuditEntry = { action, reason, before, after, at }`, `const UNASSIGNED = "_unassigned"`.
 - `class MemoryStore(db, mask, now?)`. `now` returns an ISO datetime and defaults to the clock; tests inject it. `mask` is a readonly field, so the save (Task 5) can embed, compare and judge the same masked text the store writes. `db` is a readonly field too (M3), so `saveMemory` reads and writes `memory_saves` on the same connection.
+  - `tx(fn)` — runs `fn` in one transaction, joining an outer one when already inside. Public since M3 stage 1 review round 1, so `saveMemory` commits its store write and its `memory_saves` pair together.
   - `insert(input, embedding, state = "active", supersededBy = null): MemoryRow` — `valid_from` defaults to today, `confidence` to 55. Audit `insert`.
   - `get(id)`, `list({ project?, unassigned?, state? })` — `project` undefined is every project, `null` global only; `unassigned: true` selects the `_unassigned` rows. Most recently updated first.
   - `candidates(project)` — active rows of the project plus global. `visible(project)` — active and scheduled of the project plus global. For both, `null` and `_unassigned` mean global only, so `_unassigned` rows are never returned.
@@ -62,7 +63,7 @@ Users: the save state machine (Task 5) writes only through `insert`, `supersede`
 npm test
 ```
 
-Passing output ends with `Test Files  16 passed (16)` and `Tests  196 passed (196)` (14 memory-store, 9 memory-search; 173 before this stage). After M3 stage 1: `Test Files  18 passed (18)`, `Tests  264 passed (264)` (17 memory-store). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with `Test Files  16 passed (16)` and `Tests  196 passed (196)` (14 memory-store, 9 memory-search; 173 before this stage). After M3 stage 1: `Test Files  18 passed (18)`, `Tests  265 passed (265)` (17 memory-store). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/search.ts')"

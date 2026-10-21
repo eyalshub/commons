@@ -75,8 +75,8 @@ export class MemoryStore {
     this.now = now;
   }
 
-  /** Runs `fn` in one transaction; joins the outer one when already inside (promoteDue → supersede). */
-  private tx<T>(fn: () => T): T {
+  /** Runs `fn` in one transaction; joins the outer one when already inside (promoteDue → supersede; saveMemory's write + idempotency pair). */
+  tx<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn();
     this.db.exec("begin");
     try {
