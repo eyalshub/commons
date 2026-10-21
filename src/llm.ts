@@ -74,11 +74,7 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
         : { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: e instanceof Error ? e.message : String(e) };
   }
   out.ms = Date.now() - t0;
-  if (out.error) {
-    out.usage = nullUsage();
-    out.costUsd = null;
-    out.servedProvider = c.providerName;
-  }
+  if (out.error) out.usage = nullUsage();
   deps.store.write({
     identity: { conversationId: deps.conversationId, conversationKey: "commons", client: "commons" },
     at,

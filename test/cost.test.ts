@@ -171,7 +171,7 @@ test("chat_completions row with input/output and NULL cache fields is priced fro
 test("chat_completions row with every usage field NULL (stream died) stays unknown", () => {
   const r = priceRequests([row(1, { ...gpt, usage_input: null, usage_output: null })], catalog);
   expect(r.lines[0]!.unknown).toBe(true);
-  expect(r.unknownModels).toEqual(["gpt-5-mini"]);
+  expect(r.unknownModels).toEqual([]); // the model has every price its format needs (review round 1)
 });
 
 test("messages row with NULL cache_write stays unknown (Anthropic reports the field)", () => {
@@ -198,4 +198,10 @@ test("a reported cost still wins over the computed one", () => {
   expect(r.lines[0]!.computed).toBeCloseTo(0.00065, 9);
   expect(r.lines[0]!.reported).toBe(0.01);
   expect(r.agent).toBe(0.01);
+});
+
+test("an error embeddings row of a priced model is unknown but leaves unknownModels empty", () => {
+  const r = priceRequests([row(1, { endpoint: "embeddings", origin: "commons", served_model: "text-embedding-3-small", usage_input: null, usage_output: null, cache_read: null, cache_write: null })], catalog);
+  expect(r.lines[0]!.unknown).toBe(true);
+  expect(r.unknownModels).toEqual([]);
 });

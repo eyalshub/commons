@@ -7,11 +7,11 @@ type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownM
 
 const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usage_output, cache_read: r.cache_read, cache_write: r.cache_write });
 
-/** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived, still NULL in storage and on the table. */
+/** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived (or always, for the price-gap check), still NULL in storage and on the table. */
 const NO_FIELD: Record<string, (keyof Usage)[]> = { chat_completions: ["cache_read", "cache_write"], embeddings: ["output", "cache_read", "cache_write"] };
-function pricedUsage(r: RequestRow): Usage {
+function pricedUsage(r: RequestRow, always = false): Usage {
   const u = usageOf(r);
-  if (u.input !== null) for (const k of NO_FIELD[r.endpoint] ?? []) u[k] ??= 0;
+  if (always || u.input !== null) for (const k of NO_FIELD[r.endpoint] ?? []) u[k] ??= 0;
   return u;
 }
 
@@ -38,7 +38,7 @@ export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: P
     const computed = compute(priced, merged);
     const reported = r.cost_usd;
     const cost = reported ?? computed;
-    if (reported === null && priceGap(priced, merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
+    if (reported === null && priceGap(pricedUsage(r, true), merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
     if (cost !== null) result[r.origin === "commons" ? "overhead" : "agent"] += cost;
   }
