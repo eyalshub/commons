@@ -1,6 +1,7 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { toOpenAIRequest } from "../src/translate/openai.ts";
+import { anthropicUsage, stopReason, toAnthropicError, toAnthropicMessage } from "../src/translate/anthropic.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 
 type Obj = Record<string, any>;
@@ -218,4 +219,63 @@ test("the claude-code fixture's rebuilt requests all translate, and every tool_r
     }
   }
   expect(results).toBeGreaterThan(0);
+});
+
+// --- Task 2: OpenAI Chat answer and error → Anthropic ---------------------------
+
+const answer = (message: Obj, finish_reason = "stop", usage?: Obj): Obj => ({ id: "chatcmpl_1", object: "chat.completion", choices: [{ index: 0, message, finish_reason }], ...(usage ? { usage } : {}) });
+
+test("stopReason maps stop, length, tool_calls, function_call, content_filter, null and an unknown value", () => {
+  expect(["stop", "length", "tool_calls", "function_call", "content_filter", null, "weird"].map(stopReason)).toEqual([
+    "end_turn", "max_tokens", "tool_use", "tool_use", "refusal", "end_turn", "end_turn",
+  ]);
+});
+
+test("toAnthropicMessage: text only; tool calls only (no text block); text + two tool calls in order; ids unchanged", () => {
+  const usage = { prompt_tokens: 10, completion_tokens: 3 };
+  expect(toAnthropicMessage(answer({ role: "assistant", content: "hello", reasoning: "hidden" }, "stop", usage), "claude-x")).toEqual({
+    id: "msg_chatcmpl_1", type: "message", role: "assistant", model: "claude-x",
+    content: [{ type: "text", text: "hello" }],
+    stop_reason: "end_turn", stop_sequence: null,
+    usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  });
+  const call = (id: string, name: string, args: string) => ({ id, type: "function", function: { name, arguments: args } });
+  expect(toAnthropicMessage(answer({ role: "assistant", content: null, tool_calls: [call("call_a", "Read", '{"path":"x"}')] }, "tool_calls"), "m")).toMatchObject({
+    content: [{ type: "tool_use", id: "call_a", name: "Read", input: { path: "x" } }],
+    stop_reason: "tool_use",
+  });
+  expect(toAnthropicMessage(answer({ role: "assistant", content: "", tool_calls: [call("call_a", "Read", "")] }, "tool_calls"), "m").content).toEqual([
+    { type: "tool_use", id: "call_a", name: "Read", input: {} },
+  ]);
+  expect(toAnthropicMessage(answer({ role: "assistant", content: "two things", tool_calls: [call("c1", "Read", "{}"), call("c2", "Bash", '{"cmd":"ls"}')] }, "tool_calls"), "m").content).toEqual([
+    { type: "text", text: "two things" },
+    { type: "tool_use", id: "c1", name: "Read", input: {} },
+    { type: "tool_use", id: "c2", name: "Bash", input: { cmd: "ls" } },
+  ]);
+  expect(toAnthropicMessage({ choices: [{ message: { content: "x" } }] }, "m").id).toBe("msg_translated");
+});
+
+test("tool arguments that are not JSON become input {}", () => {
+  const body = answer({ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "Read", arguments: '{"path": "unterminated' } }] }, "tool_calls");
+  expect((toAnthropicMessage(body, "m").content as Obj[])[0]!.input).toEqual({});
+});
+
+test("anthropicUsage: input excludes cached tokens; missing usage → zeros", () => {
+  expect(anthropicUsage({ prompt_tokens: 1000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 800 } })).toEqual({
+    input_tokens: 200, output_tokens: 50, cache_read_input_tokens: 800, cache_creation_input_tokens: 0,
+  });
+  expect(anthropicUsage(undefined)).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+});
+
+test("toAnthropicError: OpenAI error JSON → Anthropic envelope with the status-mapped type; a non-JSON body is cut to 500 chars", () => {
+  const raw = JSON.stringify({ error: { message: "slow down", type: "rate_limit", code: 429 } });
+  expect(JSON.parse(toAnthropicError(429, raw))).toEqual({ type: "error", error: { type: "rate_limit_error", message: "slow down" } });
+  const types = [400, 401, 403, 404, 413, 429, 503, 529, 500, 502].map((s) => JSON.parse(toAnthropicError(s, "{}")).error.type);
+  expect(types).toEqual([
+    "invalid_request_error", "authentication_error", "permission_error", "not_found_error", "request_too_large",
+    "rate_limit_error", "overloaded_error", "overloaded_error", "api_error", "api_error",
+  ]);
+  const long = "<html>" + "x".repeat(1000);
+  expect(JSON.parse(toAnthropicError(502, long)).error.message).toBe(long.slice(0, 500));
+  expect(JSON.parse(toAnthropicError(400, "{}")).error.message).toBe("{}");
 });
