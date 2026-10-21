@@ -28,8 +28,11 @@ export function route(db: DatabaseSync, catalog: Catalog, req: { name: string; f
   let { bound_model: bound, bound_at: at } = row;
   for (;;) {
     if (bound && at && catalog.has(bound) && Date.parse(now) - Date.parse(at) <= BINDING_TTL_MS) {
+      const kept = catalog.resolve(bound, format);
+      // shortcut: a client of the other format gets the stateless pick and leaves the binding as is, until M5 translates
+      if (kept.provider.kind !== format) return { resolved: catalog.resolve(name, format), switchedFrom: null };
       db.prepare("update conversations set bound_at = ? where id = ?").run(now, conversationId);
-      return { resolved: { ...catalog.resolve(bound, format), requested: name, source: "alias" }, switchedFrom: null };
+      return { resolved: { ...kept, requested: name, source: "alias" }, switchedFrom: null };
     }
     const pick = catalog.resolve(name, format);
     if (pick.source === "passthrough") return { resolved: pick, switchedFrom: null }; // no commons-auto alias configured: nothing to bind

@@ -47,6 +47,7 @@ npm test
 - **`--prompt-file` sends no system prompt** and one user message; models that behave differently without one are compared as they are.
 - **No retry and one timeout (120 s) per call**; a slow model shows as `error upstream.timeout`.
 - **Tool calls are not shown**: the answer column is the text only (llm.md §5), so a replay of an agent request whose answer is a tool call prints an empty answer.
+- **A prompt-mode refusal can leave an empty `commons.db` and `trajectories/`** in a fresh `data_dir` (both are created before the key and model checks); harmless, the next run uses them.
 - **Rows go to the replayed request's conversation**, bumping its `request_count` and `last_at` and appending to its trajectory file; `cost --last` and the reflection picker read `origin = 'client'` only, so they are not moved (`cost --last` is tested).
 
 ## 6. What the next stage needs to know

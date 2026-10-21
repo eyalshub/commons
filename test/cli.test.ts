@@ -687,7 +687,7 @@ test("cli: after compare, cost <conv> shows the compare rows in overhead and cos
   expect(dbRows<{ turn_count: number }>(dir, "select turn_count from conversations where id = 'cv_old'")).toEqual([{ turn_count: 1 }]);
 });
 
-test("cli: compare usage errors exit 2: no --models, both sources, neither source, --max-tokens 0", () => {
+test("cli: compare usage errors exit 2: no --models, both sources, neither source, --max-tokens 0, 1.5, 0x10, 1e3", () => {
   const dir = tmp();
   compareConfig(dir, "http://127.0.0.1:9");
   writeFileSync(join(dir, "p.txt"), "hi");
@@ -695,7 +695,7 @@ test("cli: compare usage errors exit 2: no --models, both sources, neither sourc
     ["--request", "rq_x"],
     ["--models", "claude-haiku-5", "--request", "rq_x", "--prompt-file", "p.txt"],
     ["--models", "claude-haiku-5"],
-    ["--models", "claude-haiku-5", "--prompt-file", "p.txt", "--max-tokens", "0"],
+    ...["0", "1.5", "0x10", "1e3"].map((n) => ["--models", "claude-haiku-5", "--prompt-file", "p.txt", "--max-tokens", n]),
   ];
   for (const args of cases) {
     const r = run(dir, "compare", ...args);
@@ -723,6 +723,16 @@ test("cli: compare refusals exit 1 with the message, no row written: unknown req
   const keyless = run(dir, "compare", "--prompt-file", "p.txt", "--models", "claude-haiku-5,gpt-5-mini");
   expect([keyless.status, keyless.stderr.trim()]).toEqual([1, "compare gpt-5-mini: $COMMONS_TEST_COMPARE_KEY is not set"]);
   expect(ownRows(dir)).toBe(0);
+});
+
+test("cli: compare --request with an unknown id says not found before checking the models' keys", () => {
+  const dir = tmp();
+  compareConfig(dir, "http://127.0.0.1:9");
+  const yaml = join(dir, "commons.yaml");
+  writeFileSync(yaml, readFileSync(yaml, "utf8").replace("key: fake-key-value", "key: $COMMONS_TEST_COMPARE_KEY")); // the anthropic key
+  seedConversation(dir, "cv_one", QUIET);
+  const r = run(dir, "compare", "--request", "rq_nope", "--models", "claude-haiku-5");
+  expect([r.status, r.stderr.trim()]).toEqual([1, "request rq_nope not found"]);
 });
 
 test("cli: reflect still names memory.reflection_model when its key is unset (keyMissing refactor)", async () => {

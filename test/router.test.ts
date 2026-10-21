@@ -7,10 +7,10 @@ import { AUTO_ALIAS, BINDING_TTL_MS, bind, route } from "../src/router.ts";
 const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
 const OPUS: ModelEntry = { name: "claude-opus-5", provider: "anthropic", tier: "balanced" };
 
-function catalog(models: ModelEntry[]): Catalog {
+function catalog(models: ModelEntry[], providers: Config["providers"] = { anthropic: { kind: "anthropic", key: "a" } }): Catalog {
   return new Catalog({
     port: 0, data_dir: "/tmp/commons",
-    providers: { anthropic: { kind: "anthropic", key: "a" } },
+    providers,
     models,
     aliases: { [AUTO_ALIAS]: { pick: "balanced" } },
     defaults: { anthropic: "anthropic" },
@@ -78,4 +78,15 @@ test("route on a missing conversation row throws", () => {
   const { db } = setup();
   expect(() => route(db, catalog([SONNET]), { ...auto(T0), conversationId: "cv_none" })).toThrow("conversation cv_none not found");
   expect(() => bind(db, "cv_none", null, "claude-sonnet-5", T0)).toThrow("conversation cv_none not found");
+});
+
+test("an openai-format request on a conversation bound to an anthropic-kind model gets the openai pick and leaves the binding untouched (D2)", () => {
+  const { db, binding } = setup("claude-sonnet-5", T0);
+  const cat = catalog([SONNET, { name: "gpt-5", provider: "openai", tier: "balanced" }], {
+    anthropic: { kind: "anthropic", key: "a" },
+    openai: { kind: "openai", key: "o" },
+  } as Config["providers"]);
+  const r = route(db, cat, { ...auto(later(1000)), format: "openai" });
+  expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "gpt-5", source: "alias" }, switchedFrom: null });
+  expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
 });

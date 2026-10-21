@@ -324,10 +324,12 @@ async function memory(): Promise<void> {
 /** `commons compare`: every refusal (usage, database, prompt file, a missing key, compare's own) before the first call; failed models are lines of the table, exit 0. */
 async function compare(): Promise<void> {
   const models = (flags.models ?? "").split(",").map((m) => m.trim()).filter(Boolean);
-  const maxTokens = flags["max-tokens"] === undefined ? undefined : Number(flags["max-tokens"]);
+  const maxTokensFlag = flags["max-tokens"];
+  if (maxTokensFlag !== undefined && !/^\d+$/.test(maxTokensFlag)) return fail(USAGE, 2);
+  const maxTokens = maxTokensFlag === undefined ? undefined : Number(maxTokensFlag);
   const { request, "prompt-file": promptFile } = flags;
   if (arg !== undefined || !models.length || (request === undefined) === (promptFile === undefined)) return fail(USAGE, 2);
-  if (maxTokens !== undefined && !(Number.isInteger(maxTokens) && maxTokens > 0)) return fail(USAGE, 2);
+  if (maxTokens === 0) return fail(USAGE, 2);
   const config = load({ allowMissingKeys: true }); // only the compared models' keys are required
   const { dbPath, opts } = storage(config);
   let source: CompareSource;
@@ -350,6 +352,7 @@ async function compare(): Promise<void> {
     const catalog = new Catalog(config);
     // the format resolve will use: the recorded row's (an absent row is compare's refusal), complete's anthropic for a prompt
     const endpoint = request === undefined ? undefined : (store.db.prepare("select endpoint from requests where id = ?").get(request) as { endpoint: string } | undefined)?.endpoint;
+    if (request !== undefined && endpoint === undefined) return fail(`request ${request} not found`); // before the key check
     const format: Format = endpoint === "chat_completions" ? "openai" : "anthropic";
     for (const model of models) {
       let provider: string;
