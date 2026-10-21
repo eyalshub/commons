@@ -2,13 +2,14 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { z } from "zod";
 import type { Catalog, Format, Resolved } from "./catalog.ts";
 import type { Config } from "./config.ts";
+import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import { errorBody } from "./errors.ts";
 import { forward } from "./forward.ts";
 import { identify } from "./identity.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
-export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; log?: (e: TypedError) => void; onRequest?: (status: number, rec: RequestRecord) => void };
+export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; context?: ContextDeps; log?: (e: TypedError) => void; onRequest?: (status: number, rec: RequestRecord) => void };
 
 const BODY_LIMIT = 20 * 1024 * 1024;
 const JSON_HDR = { "content-type": "application/json" };
@@ -98,6 +99,14 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   }
   const delta = deltaOf(body, format);
 
+  // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
+  let ctx: ContextResult | undefined;
+  if (deps.config.memory.enabled && deps.context) {
+    const project = deps.store.ensureConversation(identity, new Date(t0).toISOString());
+    ctx = await applyContext(deps.context, { body, format, conversationId: identity.conversationId, project, delta, endpoint });
+    res.setHeader("x-commons-context", ctx.header); // merged into forward's writeHead
+  }
+
   // 5. forward; the inbound credential is dropped here. A client disconnect before the response ends aborts the upstream
   // call: on Node 24 req "close" no longer fires once the body was consumed, so the response is watched instead.
   const ac = new AbortController();
@@ -106,7 +115,7 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   });
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
-  const captured = await forward({ resolved, format, body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
+  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
   if (captured.error) log(captured.error);
   if (captured.parseFault) log(captured.parseFault);
 
@@ -114,7 +123,7 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   const rec: RequestRecord = {
     identity, at: new Date(t0).toISOString(), endpoint, origin: "client",
     requestedModel: body.model, servedModel: resolved.model, servedProvider: captured.servedProvider, stream: captured.stream,
-    requestBody: body, responseBody: captured.responseBody, delta,
+    requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error,
   };

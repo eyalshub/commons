@@ -7,6 +7,8 @@ import { Catalog } from "../../src/catalog.ts";
 import type { Config } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { errorBody } from "../../src/errors.ts";
+import type { EmbedOf } from "../../src/memory/search.ts";
+import { MemoryStore, type MemoryInput } from "../../src/memory/store.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
 import { createServer, type ServerDeps } from "../../src/server.ts";
 import { TurnTracker } from "../../src/turns.ts";
@@ -119,7 +121,7 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
 export const PROVIDER_KEYS = { anthropic: "sk-ant-fake1", openai: "sk-oa-fake2" }; // obviously fake, under 18 chars
 
 /** The real server on a random port, wired to a mock upstream, an in-memory db and a temp trajectories dir. */
-export async function startCommons(fixture: FixtureLine[], opts: MockOptions & { maskSecrets?: boolean } = {}) {
+export async function startCommons(fixture: FixtureLine[], opts: MockOptions & { maskSecrets?: boolean; memory?: { enabled: boolean; seed?: MemoryInput[]; embedOf?: EmbedOf } } = {}) {
   const mock = await startMockUpstream(fixture, opts);
   const dir = mkdtempSync(join(tmpdir(), "commons-test-"));
   const config: Config = {
@@ -133,20 +135,26 @@ export async function startCommons(fixture: FixtureLine[], opts: MockOptions & {
     ],
     aliases: { sonnet: { model: "claude-sonnet-4-5" } },
     defaults: { anthropic: "anthropic", openai: "openai" },
-    memory: { enabled: true, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
+    memory: { enabled: opts.memory?.enabled ?? false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
     trajectory: { store_bodies: "full", mask_secrets: true },
   };
   const db = openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
   const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
   const logs: TypedError[] = [];
-  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), log: (e) => logs.push(e), onRequest: opts.onRequest });
+  const memories = new MemoryStore(db, (t) => store.mask(t));
+  const embedOf = opts.memory?.embedOf ?? null;
+  for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
+${m.content}`) : null);
+  const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
+  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e) => logs.push(e), onRequest: opts.onRequest });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return {
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     mock,
     db,
     store,
+    memories,
     logs,
     trajectoriesDir,
     async close() {

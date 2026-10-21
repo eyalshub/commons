@@ -9,7 +9,9 @@ import { Catalog } from "./catalog.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
-import { RecordStore } from "./record.ts";
+import { COMMONS_CONVERSATION, embed } from "./llm.ts";
+import { MemoryStore } from "./memory/store.ts";
+import { RecordStore, type TypedError } from "./record.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
 
@@ -70,9 +72,20 @@ function serve(): void {
   const config = load(); // exits 1 naming the missing variable before anything is opened or bound
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
-  const store = new RecordStore(openDb(dbPath), opts);
+  const db = openDb(dbPath);
+  const store = new RecordStore(db, opts);
+  const catalog = new Catalog(config);
+  const log = (e: TypedError) => console.error(JSON.stringify(e));
+  // shortcut: request-path embeddings are recorded under cv_commons, not the conversation they served; EmbedOf carries no conversation id
+  const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
+  const embedding = config.memory.embedding;
+  const context = {
+    db, store: new MemoryStore(db, (t: string) => store.mask(t)), limit: config.memory.inject_limit, timeoutMs: 300, log,
+    embedOf: embedding ? (text: string) => embed(own, { ...embedding, text, timeoutMs: 300 }) : null,
+    today: () => new Date().toISOString().slice(0, 10),
+  };
   const server = createServer({
-    config, catalog: new Catalog(config), store, turns: new TurnTracker(store),
+    config, catalog, store, turns: new TurnTracker(store), context,
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   });

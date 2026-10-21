@@ -171,6 +171,18 @@ export class RecordStore {
     }
   }
 
+  /**
+   * The conversation row, created ahead of its first `write` when missing (request_count 0, which `write` then counts),
+   * so rows that reference it (context_blocks) can be stored before the response; returns its project.
+   */
+  ensureConversation(id: Identity, at: string): string | null {
+    const row = this.db
+      .prepare(`insert into conversations(id, session_id, conversation_key, client, client_version, project, first_at, last_at, request_count)
+        values (?, ?, ?, ?, ?, ?, ?, ?, 0) on conflict(id) do update set project = coalesce(project, excluded.project) returning project`)
+      .get(id.conversationId, id.sessionId ?? null, id.conversationKey, id.client, id.clientVersion ?? null, id.project ?? null, at, at) as { project: string | null };
+    return row.project;
+  }
+
   conversation(id: string): ConversationRow | undefined {
     return this.db.prepare("select * from conversations where id = ?").get(id) as ConversationRow | undefined;
   }

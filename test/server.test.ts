@@ -209,3 +209,29 @@ test("onRequest is called once per completed request with the upstream status an
   await post("/v1/messages", "{not json");
   expect(seen).toEqual([[200, "claude-sonnet-4-5"]]);
 });
+
+test("x-commons-context header on the response; upstream received the block; request_json holds the client's original body", async () => {
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: true, seed: [{ kind: "preference", title: "Deploy window", content: "Mon-Wed before 14:00 UTC", project: null }] } });
+  const sent = body({ messages: [{ role: "user", content: [{ type: "text", text: "when is the deploy window?" }] }] });
+  const res = await post("/v1/messages", JSON.stringify(sent));
+  expect(res.status).toBe(200);
+  expect(res.headers.get("x-commons-context")).toBe("memory=1; status=ok");
+  await res.text();
+  const upstream = c.mock.calls[0]!.body as Obj;
+  expect(upstream.system).toEqual(sent.system);
+  expect(upstream.messages[0].content).toEqual([sent.messages[0].content[0], { type: "text", text: expect.stringContaining("Deploy window: Mon-Wed before 14:00 UTC") }]);
+  const [row] = rows();
+  expect(JSON.parse(row!.request_json)).toEqual(sent);
+  expect(JSON.parse(row!.delta_json)).toEqual({ kind: "user_text", text: "when is the deploy window?", context: { status: "ok", items: [expect.stringMatching(/^mem_/)] } });
+});
+
+test("memory.enabled false → no header, body untouched", async () => {
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: false, seed: [{ kind: "fact", title: "hi", content: "hi there", project: null }] } });
+  const res = await post("/v1/messages", JSON.stringify(body()));
+  expect(res.headers.get("x-commons-context")).toBeNull();
+  await res.text();
+  expect((c.mock.calls[0]!.body as Obj).messages).toEqual(body().messages);
+  expect(JSON.parse(rows()[0]!.delta_json)).toEqual({ kind: "user_text", text: "hi" });
+});

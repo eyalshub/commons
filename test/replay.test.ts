@@ -1,6 +1,7 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { startCommons } from "./helpers/mock-upstream.ts";
+import type { MemoryInput } from "../src/memory/store.ts";
 import { rebuildRequests, simulateCache, type FixtureLine } from "./helpers/replay.ts";
 
 type Obj = Record<string, any>;
@@ -11,8 +12,8 @@ const userAgent = (client: FixtureLine["client"]) =>
   client.name === "claude_code" ? `claude-cli/${client.version} (external, cli)` : client.name === "codex" ? `codex_exec/${client.version}` : "curl/8.0";
 
 /** Replays every line in order through the real server and drains each response. */
-async function replay(fixture: FixtureLine[]) {
-  const c = await startCommons(fixture);
+async function replay(fixture: FixtureLine[], opts: Parameters<typeof startCommons>[1] = {}) {
+  const c = await startCommons(fixture, opts);
   const bodies = rebuildRequests(fixture);
   try {
     for (const [i, line] of fixture.entries()) {
@@ -92,4 +93,36 @@ test("simulateCache: warm prefix is read, new blocks are written, the last block
   expect(warm.cache_write).toBe(Math.ceil(JSON.stringify(b.messages[1]).length / 4));
   expect(simulateCache(b, b).cache_read).toBe(warm.cache_read + warm.cache_write); // a retry: everything but the last block is warm
   expect(simulateCache(a, { ...b, model: "other" }).cache_read).toBe(warm.cache_read); // model is not a block; the mock keys prev by model
+});
+
+test("cache share with memory on equals memory off: seed 3 memories, replay the claude-code fixture twice; cache_read identical on every request except seq 2 and 7 (new person text); cache_read of seq 3 ≥ 0.9 × total input in both runs", async () => {
+  const fixture = load("claude-code-loop.jsonl");
+  const seed: MemoryInput[] = [
+    { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
+    { kind: "procedure", title: "Dry run first", content: "run sync scripts with --dry-run before a real deploy", project: "sync-tools" },
+    { kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null },
+  ];
+  const off = await replay(fixture);
+  const on = await replay(fixture, { memory: { enabled: true, seed } });
+  const sonnet = on.calls.filter((c) => c.body.model === "claude-sonnet-4-5");
+  // the block injected into turn A's message is the same bytes in every later request, turn B included
+  const first = JSON.stringify(sonnet[0]!.body.messages[0]);
+  expect(first).toContain("<commons_memory");
+  for (const c of sonnet) expect(JSON.stringify(c.body.messages[0])).toBe(first);
+  expect(JSON.stringify(on.calls[6]!.body.messages.at(-1))).toContain("<commons_memory"); // turn B got its own block
+  for (const [i, line] of fixture.entries()) {
+    const [a, b] = [off.rows[i]!, on.rows[i]!];
+    if (line.seq === 2 || line.seq === 7) {
+      expect(b.usage_input).toBeGreaterThan(a.usage_input); // the new block rides in the newest message, uncached
+      continue;
+    }
+    // the injected bytes are cached tokens, so cache_read grows by their size; what must not change is the uncached part
+    expect([b.usage_input, b.cache_write]).toEqual([a.usage_input, a.cache_write]);
+    if (a.cache_read !== null) expect(b.cache_read).toBeGreaterThanOrEqual(a.cache_read);
+  }
+  for (const { rows } of [off, on]) {
+    const seq3 = rows[2]!;
+    expect(seq3.cache_read).toBeGreaterThanOrEqual(0.9 * (seq3.usage_input + seq3.cache_read + seq3.cache_write));
+  }
+  expect(on.rows.filter((r) => JSON.parse(r.delta_json).context?.status === "ok").map((r) => r.seq)).toEqual([2, 7]);
 });
