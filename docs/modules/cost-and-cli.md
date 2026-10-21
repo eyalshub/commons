@@ -1,6 +1,6 @@
 # Module notes: cost and cli
 
-Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §14, §9 step 8, §8 (prices), §18.
+Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`, Task 4 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §14, §9 step 8, §8 (prices), §18.
 
 ## 1. What it does
 
@@ -13,7 +13,7 @@ Both run under Node's strip-only TypeScript mode: no build, no bundler, `node:ut
 From `src/cost.ts` (the four names the plan lists, nothing else):
 - `type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>`.
 - `type CostLine = { seq, model, usage: Usage, reported: number | null, computed: number | null, unknown: boolean }`.
-- `priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): { lines, agent, overhead, unknownModels }`. `computed = (input×in + output×out + cache_read×cache_read + cache_write×cache_write) / 1e6`, `null` when any usage field is `NULL` or when a price field is missing for usage the row has (a missing field only passes when that usage is exactly `0`; a missing price is never a zero price); the row's cost is `reported ?? computed`; `unknown` is true when both are `null`, and such rows are left out of both totals. Rows with `endpoint = 'count_tokens'` are skipped before anything else (branch review): a token count has no usage and is never spend, so it is in neither the table, the totals nor `unknownModels`. `unknownModels` lists, once each in first-seen order, the served models whose (catalog or merged override) price has such a gap on a row without a reported cost; `NULL` usage counts as needing every field, so an uncatalogued model is listed even when its rows carry no usage.
+- `priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): { lines, agent, overhead, unknownModels }`. `computed = (input×in + output×out + cache_read×cache_read + cache_write×cache_write) / 1e6`, `null` when any usage field is `NULL` or when a price field is missing for usage the row has (a missing field only passes when that usage is exactly `0`; a missing price is never a zero price); the row's cost is `reported ?? computed`; `unknown` is true when both are `null`, and such rows are left out of both totals. Rows with `endpoint = 'count_tokens'` are skipped before anything else (branch review): a token count has no usage and is never spend, so it is in neither the table, the totals nor `unknownModels`. `unknownModels` lists, once each in first-seen order, the served models whose (catalog or merged override) price has such a gap on a row without a reported cost; `NULL` usage counts as needing every field, so an uncatalogued model is listed even when its rows carry no usage. **Fields a format never carries (M4, D1 option A):** when `usage_input` is not `NULL` (the usage frame arrived), pricing reads a `NULL` `cache_read` or `cache_write` as 0 on a `chat_completions` row, and a `NULL` `output`, `cache_read` or `cache_write` as 0 on an `embeddings` row; both `computed` and the `unknownModels` gap check use that priced copy. A `messages` row, and any row with `NULL` `usage_input` (aborted stream, error), keep the old rule. `CostLine.usage` is the stored usage, so the table still prints `-` for those fields.
 - `renderCostTable(result): string`: a column-aligned table (`seq model input output cache_read cache_write cost`, `-` for a `NULL` usage field, `unknown` or `$0.001234`, with ` (reported)` after a provider-reported cost), a blank line, `agent $…` and `overhead $…` to six decimals, and, when `unknownModels` is non-empty, one line naming them and the two ways to price them.
 
 `src/cli.ts` exports nothing; it runs on import. Commands and exit codes: `init` (1 when `commons.yaml` exists), `serve [--config path]` (1 with the `ConfigError` message on stderr before anything is opened or bound, or with `port <n> is in use`; once listening it prints one line per completed request, `<status> <served model> <input|cache_read|output> tokens <duration> ms`, `-` for a `NULL` usage field, never a body or a header), `cost [<conversation> | --last] [--config path] [--input N] [--output N] [--cache-read N] [--cache-write N]` (1 when the database or the conversation does not exist; loads the config with `allowMissingKeys`, so it runs in a shell without the provider keys), `check` (the script's own exit code), anything else, an unknown flag, `--help` or a flag without its value prints the usage line and exits 2 (no stack trace); a non-numeric override value exits 1 naming the flag as typed. Used by `package.json` `bin` and the `serve` script.
@@ -29,6 +29,8 @@ From `src/cost.ts` (the four names the plan lists, nothing else):
 - **Relative `data_dir` resolves against the current directory** (`path.resolve`), as config-and-catalog.md §6 asked the caller to do; `~` was already expanded by `loadConfig`.
 - **`check` runs the script on the current directory**, which is this repository in every intended use; the script's path is taken relative to `cli.ts`, so `npx commons check` from elsewhere still finds it.
 - **`init` writes with the `wx` flag** and turns `EEXIST` into the refusal, instead of a check-then-write; it also prints which providers were commented out and the next command.
+
+- **The D1 rule keys on `endpoint`**, not the provider kind: the endpoint is what decides which usage fields the answer's format has, and it is on every row. An OpenAI `chat_completions` answer that does report `prompt_tokens_details.cached_tokens` stores it and is priced from it as before.
 
 ## 4. How to test
 
@@ -57,6 +59,9 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 - **`init` writes only to the current directory** and reads only `process.env`; there is no `--force` and no `--path`.
 - **The smoke produced no priced row** (no API key on the author's machine; see README). The cost path on real provider usage is covered by the fixture replay only.
 - **Session fallback for current Claude Code: fixed.** Claude Code 2.1.302 sends `metadata.user_id` as a JSON string with a `session_id` field; `identify` now parses that form as well as the older `session_<uuid>` one (see `redact-and-identity.md` section 3), so a client without the header keeps its session identity.
+
+- **A `chat_completions` row from a provider that bills cache writes** but never reports them (none known) would be under-priced by the cache-write share instead of printing `unknown`; a reported `cost_usd` (OpenRouter, since M4 own calls too) still wins.
+- **The M1 fixture total (`0.0237506`) covers Anthropic rows only**; the D1 rule is covered by hand-built `RequestRow`s.
 
 ## 6. What the next stage needs to know
 
