@@ -1,12 +1,13 @@
 # Module notes: reflect
 
-Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Task 2 of `docs/superpowers/plans/2026-10-21-m3-reflection.md` (Task 3 extends this module with one reflection pass); spec §10.5 steps 2–4, §4.
+Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Tasks 2 and 3 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.5 (all), §10.3, §4, §16.
 
 ## 1. What it does
 
 `buildTranscript` turns a conversation's unreflected turns into `USER:` / `ASSISTANT:` / `TOOL <name>:` lines, read only from columns that are already masked, then cut.
 `reflectionPrompt` puts the §10.5 rules in the system text and the transcript, XML-escaped, inside `<transcript>` in the user message.
 `parseReflection` reads the model's reply tolerantly and checks each memory, so a reply that cannot be read is `ok: false`, never an empty success.
+`reflectConversation` runs one pass: transcript, ask (one JSON-only retry), save each memory through `saveMemory`, then one `reflection_runs` row and the watermark in one transaction; every failure is counted as one.
 
 ## 2. What it exports, and who uses it
 
@@ -17,6 +18,14 @@ From `src/memory/reflect.ts` (all used by the reflection pass, Task 3):
 - `type Parsed = { ok: true; memories: ReflectedMemory[]; invalid: number } | { ok: false }`.
 - `parseReflection(text: string, max: number): Parsed`: tries, for each `"memories"` text in order, the object around it (from the nearest `{` before it to its matching `}`, braces inside strings skipped) and takes the first whose `memories` is an array, falling back to first `{` to last `}`; trailing commas before `}` / `]` outside strings removed; `JSON.parse`; `ok: false` when neither candidate parses to an object with a `memories` array. Items checked with zod (kind one of four; title 1..200 and content 1..1,000 after trim, newlines in both collapsed to one space; `valid_from` a real `YYYY-MM-DD`). Invalid items counted in `invalid`; valid ones past `max` dropped uncounted; each memory built field by field.
 
+Also from `src/memory/reflect.ts` (used by the worker and `commons reflect`, stage 4):
+- `type ReflectionRun`: the `reflection_runs` row (`id` `ref_` + 16 hex, `conversation_id`, `at`, `from_turn`, `to_turn`, `turns`, `memories_returned`, `saved`, `unchanged`, `failed`, `parse_ok`, `attempts`, `failure: "parse" | "save" | "call" | null`, `model`, `usage_input`, `usage_output`, `ms`); `parse_ok` is a boolean here and 0/1 in the table.
+- `type ReflectDeps = { db, ask(conversationId, system, user): Promise<Completion>, saveDeps(conversationId): SaveDeps, model, maxMemories, today(), now(), mask(text), failuresDir, log(line: TypedError | ReflectionRun | SaveDecision) }`, exactly as the plan.
+- `PARK_AFTER = 3`.
+- `reflectConversation(deps, conversationId): Promise<ReflectionRun | null>`: `null` (no call, no row) when the conversation does not exist or has no turn after `reflected_through`. Otherwise the plan's steps 1–6: a throw from `ask` is `failure: "call"`, logged as `reflection.call_failed` (owner and retry from the thrown fields, `commons` / `unknown` when absent); a parse failure logs `reflection.parse_failed` with `length` and retries once with `user + "
+
+" + JSON_ONLY_NUDGE`; a second one writes `mask(reply)` to `<failuresDir>/<conversationId>-<from_turn>.txt` and is `failure: "parse"`. Each memory goes to `saveMemory` as `{ kind, title, content, project: conv.project ?? UNASSIGNED, source_conversation_id, confidence: 55, idempotency_key: idempotencyKey(m), valid_from? }`, `recorded_by` left out (null). `unchanged` outcomes count in `unchanged`, every other outcome in `saved`; a throw is logged as `reflection.save_failed` (`retry: "backoff"` when retryable, else `"never"`) and counted in `failed`, and a retryable one makes `failure: "save"`. The run row commits in one transaction with either the watermark (`null` / `parse` → `reflected_through = to_turn`, `last_failure` = the failure) or the park check (`save` / `call` → watermark kept; `last_failure` = this failure when the latest `PARK_AFTER` runs on this `from_turn` all failed with `save` or `call`); then the run is logged and returned.
+
 From `src/memory/prompts.ts`:
 - `reflectionPrompt(transcript: string, today: string, max: number): { system: string; user: string }`. `user` is exactly `Today is <today>.\n<transcript>\n<escaped transcript>\n</transcript>`.
 - `JSON_ONLY_NUDGE: string`: the retry sentence; the caller appends it as `user + "\n\n" + JSON_ONLY_NUDGE` (no leading newline in the constant).
@@ -26,6 +35,10 @@ From `src/memory/prompts.ts`:
 - **`valid_from: null` is read as absent**, not as an invalid item. Models often write `null` for an optional field; dropping the whole memory for it would lose a durable fact. Any other non-date value still makes the item invalid.
 - **An unreadable `response_json`** (not JSON) gives no ASSISTANT line instead of throwing, the same as a null one: the transcript is best-effort over stored rows.
 - **A `tool_calls` row with no joined result** writes `TOOL <name>: ` with an empty text, so the model still sees that a tool ran.
+- **`memories_returned` counts valid plus invalid items** (what the model returned as items); valid items past `maxMemories` are dropped by the parser and not counted. `failed` starts at `invalid`.
+- **The `reflection.save_failed` log** carries `owner: "commons"` and the retryable decision as its `retry` (`backoff` / `never`).
+- **Usage on attempt 2** is the sum of both calls' fields, NULL when either is NULL; a call that throws adds nothing (a first-call throw leaves both NULL).
+- **The transaction is `begin` / `commit` on `deps.db` directly**, not `MemoryStore.tx`: `ReflectDeps` has no store outside `saveDeps`, and the body is synchronous.
 - **The date sentence says today's date is stated first in the user message** (spec: "which the instruction supplies"); the plan pins `Today is <today>.` in the user message, so the system text points there instead of repeating it.
 
 ## 4. How to test
@@ -34,7 +47,7 @@ From `src/memory/prompts.ts`:
 npx vitest run test/reflect.test.ts
 ```
 
-Passes with `Tests  13 passed (13)`. The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  278 passed (278)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does.
+Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memory-probes.json` run here; `test/memory-save.test.ts` runs the other 18 and checks the file holds 20). The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  294 passed (294)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does. The pass tests use a scripted `ask`, the real `saveMemory` on a `MemoryStore` over the same database with a silent judge and `embedOf: null`, and a store whose `insert` throws for one title to stand in for locked and refused saves.
 
 ## 5. Known limits
 
@@ -42,11 +55,14 @@ Passes with `Tests  13 passed (13)`. The full gate, `npm test`, prints `Test Fil
 - **The head/tail cut is by character**, so it can split a line or a surrogate pair; the `…` marker shows where.
 - **OpenAI replies whose `message.content` is an array of parts** give no ASSISTANT line (only a string content is read). Stored M1 bodies are assembled non-stream shapes, where it is a string.
 - **Only assistant text reaches the transcript**: tool-call arguments (`tool_calls.arguments_json`) are not included, only the tool's name and result.
+- **Parking needs the same `from_turn`.** Consecutive `save` / `call` runs are counted per `(conversation_id, from_turn)` in insertion order; a `parse` run or a success moves the watermark, so `from_turn` changes and the count starts over. A parked conversation keeps its watermark; un-parking is stage 4's (`commons reflect --now`).
+- **A crash between the saves and the run row** leaves the saved memories and no run row; the rerun finds them through their idempotency keys, so nothing is saved twice, but they count as `unchanged` then.
+- **The raw reply file is overwritten** when the same `<conversationId>-<from_turn>` fails to parse again (only possible after a manual watermark reset).
 - **Turns are the M1 turn rows**: a failed first request opens no turn (record-and-turns §5), so its prompt never reaches reflection until the client's retry opens the turn.
 
 ## 6. What the next stage needs to know
 
-- Call `buildTranscript(db, id, conversation.reflected_through)`; on non-null, pass `transcript.text` to `reflectionPrompt(text, today, maxMemories)` and record `fromTurn`, `toTurn`, `turns` in `reflection_runs`. Advance the watermark to `toTurn`.
-- The transcript is already masked (it reads only masked columns); do not mask it again or cut it further. The raw reply kept on disk after a second parse failure is not masked by this module: pass it through `RecordStore.mask`.
-- `parseReflection` never throws. `ok: false` is the parse failure; `{ ok: true, memories: [] }` is a real empty answer; `invalid` is worth logging but is not a parse failure.
-- Pass each `ReflectedMemory` to `saveMemory` field by field (`kind`, `title`, `content`, `valid_from` when set) plus `project`, `source_conversation_id`, `confidence: 55`, `idempotency_key: idempotencyKey(m)`; never spread it.
+- Stage 4 builds `ReflectDeps`: `ask` = `complete` with `OwnCallDeps` bound to that conversation and `{ model: memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }`; `saveDeps(id)` with `makeJudge` and `embedOf` bound to `id` and the server's `MemoryStore`; `failuresDir` = `<data_dir>/reflection-failures`; `log` routes the `SaveDecision` lines too.
+- `reflectConversation` never touches `reflecting_since`: the caller claims before and releases after, also when it throws (the run-row transaction can fail on a locked database; it then rolls back and rethrows, with nothing written).
+- The picker skips `last_failure in ('save', 'call')` (parked); `last_failure = 'parse'` is informational, the watermark already moved past those turns.
+- `null` means there was nothing to reflect and no row was written.
