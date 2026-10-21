@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { openDb } from "../src/db.ts";
 import { complete, type OwnCallDeps } from "../src/llm.ts";
 import { judgePrompt, readRelationship } from "../src/memory/prompts.ts";
-import { makeJudge, saveMemory, type Judge, type Relationship, type SaveDecision, type SaveDeps } from "../src/memory/save.ts";
+import { idempotencyKey, makeJudge, saveMemory, type Judge, type Relationship, type SaveDecision, type SaveDeps } from "../src/memory/save.ts";
 import { searchMemories } from "../src/memory/search.ts";
 import { MemoryStore, type MemoryInput, type MemoryRow } from "../src/memory/store.ts";
 import { redactSecrets } from "../src/redact.ts";
@@ -64,7 +64,15 @@ for (const p of probes)
       else if ("restore" in s) store.restore(byTitle(s.restore, "superseded").id);
       else if ("remove" in s) store.remove(byTitle(s.remove, "active").id, "probe");
       else if ("move" in s) store.move(byTitle(s.move.title, "active").id, s.move.project);
-      else store.promoteDue(s.promote);
+      else {
+        // As the worker (M3 Task 4) does: linked rows through promoteDue, parentless ones through a save, then dropped.
+        store.promoteDue(s.promote);
+        for (const row of store.dueUnlinked(s.promote)) {
+          const { kind, title, content, project, valid_from, confidence } = row;
+          await saveMemory({ ...deps, today: () => s.promote }, { kind, title, content, project, valid_from, confidence, source_conversation_id: row.source_conversation_id ?? undefined, recorded_by: row.recorded_by ?? undefined });
+          store.dropPromoted(row.id);
+        }
+      }
     }
     const rows = store.list({}).map(({ title, state, content, project, confidence, valid_from }) => ({ title, state, content, project, confidence, valid_from }));
     expect(rows).toHaveLength(p.expect.length);
@@ -205,4 +213,56 @@ test("decision log line has outcome, relationship, judge, judgeMs, candidates, b
     outcome: "superseded", memoryId: first.memoryId, relationship: "conflict", judge: "conflict", judgeMs: expect.any(Number), candidates: 1,
     best: { id: first.memoryId, distance: expect.closeTo(0.2, 3), overlap: 1 / 3, sameTitle: true },
   });
+});
+
+test("idempotencyKey is stable for equal input and differs when kind, title or content differ", () => {
+  const k = idempotencyKey({ kind: "fact", title: "Deploy", content: "deploy at noon" });
+  expect(k).toMatch(/^[0-9a-f]{64}$/);
+  expect(idempotencyKey({ kind: "fact", title: "Deploy", content: "deploy at noon" })).toBe(k);
+  for (const other of [{ kind: "preference", title: "Deploy", content: "deploy at noon" }, { kind: "fact", title: "Deploy ", content: "deploy at noon" }, { kind: "fact", title: "Deploy", content: "deploy at nine" }, { kind: "fact", title: "Deployd", content: "eploy at noon" }])
+    expect(idempotencyKey(other)).not.toBe(k);
+});
+
+test("idempotent save: the same key and conversation twice → second is unchanged/not_asked, no judge call, no embed call, confidence unchanged, no new audit row", async () => {
+  const judge = vi.fn<Judge>(async () => "same");
+  const { store, deps, logs } = setup({ judge });
+  const embedOf = vi.fn(async () => null);
+  deps.embedOf = embedOf;
+  store.insert(mem("Deploy", "deploys happen at noon"), null);
+  const input = { ...mem("Deploy", "deploy at noon"), source_conversation_id: "cv_1", idempotency_key: idempotencyKey(mem("Deploy", "deploy at noon")) };
+  const first = await saveMemory(deps, input);
+  expect(first.outcome).toBe("unchanged"); // merged into the existing row (+5)
+  const row = store.get(first.memoryId)!;
+  const audits = store.audit(row.id).length;
+  const calls = { judge: judge.mock.calls.length, embed: embedOf.mock.calls.length };
+  const second = await saveMemory(deps, input);
+  expect(second).toEqual({ outcome: "unchanged", memoryId: first.memoryId, relationship: "none", judge: "not_asked", judgeMs: 0, candidates: 0 });
+  expect(logs.at(-1)).toEqual(second);
+  expect({ judge: judge.mock.calls.length, embed: embedOf.mock.calls.length }).toEqual(calls);
+  expect(store.get(row.id)!.confidence).toBe(row.confidence);
+  expect(store.audit(row.id)).toHaveLength(audits);
+  expect(store.db.prepare("select memory_id, outcome from memory_saves").all()).toEqual([{ memory_id: first.memoryId, outcome: "unchanged" }]);
+});
+
+test("the same key from another conversation is a normal save", async () => {
+  const judge = vi.fn<Judge>(async () => "same");
+  const { store, deps } = setup({ judge });
+  const base = mem("Deploy", "deploy at noon");
+  const key = idempotencyKey(base);
+  const first = await saveMemory(deps, { ...base, source_conversation_id: "cv_1", idempotency_key: key });
+  expect(first.outcome).toBe("created");
+  const second = await saveMemory(deps, { ...mem("Deploy", "deploy at noon today"), source_conversation_id: "cv_2", idempotency_key: key });
+  expect(second).toMatchObject({ outcome: "updated", memoryId: first.memoryId, judge: "same" });
+  expect(judge).toHaveBeenCalledTimes(1);
+  expect(store.get(first.memoryId)!.confidence).toBe(60);
+  expect(store.db.prepare("select source_conversation_id as c, outcome from memory_saves order by c").all()).toEqual([{ c: "cv_1", outcome: "created" }, { c: "cv_2", outcome: "updated" }]);
+});
+
+test("no key or no source_conversation_id → no memory_saves row, M2 behaviour unchanged", async () => {
+  const { store, deps } = setup();
+  const base = mem("Deploy", "deploy at noon");
+  await saveMemory(deps, { ...base, idempotency_key: idempotencyKey(base) });
+  await saveMemory(deps, { ...base, source_conversation_id: "cv_1" });
+  expect(store.db.prepare("select count(*) as n from memory_saves").get()).toEqual({ n: 0 });
+  expect(store.list({}).map((r) => [r.title, r.state])).toEqual([["Deploy", "active"]]);
 });

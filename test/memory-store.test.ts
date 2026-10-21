@@ -192,14 +192,12 @@ test("promoteDue: a scheduled row dated today or earlier supersedes its active r
   const active = s.insert(fact("rate", "p1", { content: "rate is 5" }), vec(1, 0));
   const due = s.schedule(active.id, fact("rate", "p1", { content: "rate is 7", valid_from: "2026-10-20" }), vec(0, 1), "scheduled");
   const later = s.schedule(active.id, fact("rate", "p1", { content: "rate is 9", valid_from: "2026-11-01" }), null, "scheduled");
-  const orphan = s.insert(fact("new rule", "p1", { valid_from: "2026-10-01" }), null, "scheduled", null);
   const promoted = s.promoteDue("2026-10-20");
-  expect(promoted.map((r) => r.id).sort()).toEqual([active.id, orphan.id].sort());
+  expect(promoted.map((r) => r.id)).toEqual([active.id]);
   expect(s.get(active.id)).toMatchObject({ content: "rate is 7", state: "active", valid_from: "2026-10-20" });
   expect(s.get(active.id)?.embedding).toEqual(vec(0, 1));
   expect(s.get(due.id)).toBeUndefined();
   expect(s.get(later.id)).toMatchObject({ state: "scheduled" });
-  expect(s.get(orphan.id)).toMatchObject({ state: "active" });
   expect(s.list({ state: "superseded" }).map((r) => r.content)).toEqual(["rate is 5"]);
   expect(s.audit(due.id).at(-1)).toMatchObject({ action: "promote", after: null });
   expect(s.promoteDue("2026-10-20")).toEqual([]);
@@ -295,4 +293,40 @@ test("undelete refuses a row expired or promoted after its delete was undone, an
   s.undelete(zs.id); // brings back the chain (z and zs)
   s.remove(zs.id, "user"); // a later delete of zs alone
   expect(s.undelete(zs.id).map((r) => r.id)).toEqual([zs.id]);
+});
+
+test("promoteDue leaves a parentless scheduled row alone; a linked one still supersedes its parent", () => {
+  const s = fresh();
+  const active = s.insert(fact("Code freeze", "p1", { content: "Fridays" }), null);
+  const linked = s.schedule(active.id, fact("Code freeze", "p1", { content: "Thursdays", valid_from: "2026-10-19" }), null, "conflict");
+  const orphan = s.insert(fact("Code freeze", "p1", { content: "Fridays", valid_from: "2026-10-19" }), null, "scheduled", null);
+  expect(s.promoteDue("2026-10-20").map((r) => r.id)).toEqual([active.id]);
+  expect(s.get(active.id)).toMatchObject({ state: "active", content: "Thursdays" });
+  expect(s.get(linked.id)).toBeUndefined();
+  expect(s.get(orphan.id)).toMatchObject({ state: "scheduled", superseded_by: null });
+  expect(s.audit(orphan.id).map((a) => a.action)).toEqual(["insert"]);
+});
+
+test("dueUnlinked: parentless scheduled rows dated today or earlier, in valid_from then id order; future and linked ones absent", () => {
+  const s = fresh();
+  const active = s.insert(fact("rate"), null);
+  s.schedule(active.id, fact("rate", "p1", { content: "rate is 7", valid_from: "2026-10-01" }), null, "conflict");
+  const b = s.insert(fact("b", "p1", { valid_from: "2026-10-20" }), null, "scheduled");
+  const a = s.insert(fact("a", "p2", { valid_from: "2026-10-05" }), null, "scheduled");
+  const c = s.insert(fact("c", null, { valid_from: "2026-10-20" }), null, "scheduled");
+  s.insert(fact("future", "p1", { valid_from: "2026-10-21" }), null, "scheduled");
+  const sameDay = [b.id, c.id].sort();
+  expect(s.dueUnlinked("2026-10-20").map((r) => r.id)).toEqual([a.id, ...sameDay]);
+  expect(s.dueUnlinked("2026-10-04")).toEqual([]);
+});
+
+test("dropPromoted deletes the scheduled row with a promote audit holding the row; throws on an active row", () => {
+  const s = fresh();
+  const row = s.insert(fact("new rule", "p1", { valid_from: "2026-10-01" }), null, "scheduled");
+  s.dropPromoted(row.id);
+  expect(s.get(row.id)).toBeUndefined();
+  expect(s.audit(row.id).at(-1)).toMatchObject({ action: "promote", reason: "saved", before: { id: row.id, state: "scheduled", title: "new rule" }, after: null });
+  const active = s.insert(fact("live"), null);
+  expect(() => s.dropPromoted(active.id)).toThrow(/active, not scheduled/);
+  expect(s.get(active.id)).toBeDefined();
 });

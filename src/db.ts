@@ -50,6 +50,18 @@ create table if not exists context_blocks(
   conversation_id text not null references conversations(id), turn_key text not null,
   block text not null, item_ids text not null, created_at text not null,
   primary key (conversation_id, turn_key));
+create table if not exists reflection_runs(
+  id text primary key, conversation_id text not null references conversations(id), at text not null,
+  from_turn integer not null, to_turn integer not null, turns integer not null,
+  memories_returned integer not null, saved integer not null, unchanged integer not null, failed integer not null,
+  parse_ok integer not null, attempts integer not null,
+  failure text check (failure in ('parse','save','call')),
+  model text not null, usage_input integer, usage_output integer, ms integer not null);
+create index if not exists reflection_runs_conv on reflection_runs(conversation_id, from_turn);
+create table if not exists memory_saves(
+  source_conversation_id text not null, idempotency_key text not null,
+  memory_id text not null, outcome text not null, at text not null,
+  primary key (source_conversation_id, idempotency_key));
 `;
 
 /** Opens (or creates) the SQLite file and its schema. ":memory:" works. */

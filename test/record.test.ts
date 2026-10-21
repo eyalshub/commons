@@ -51,7 +51,7 @@ test("schema creates the M1 and M2 tables", () => {
     .prepare("select name from sqlite_master where type = 'table' and name not like 'memories_fts_%' order by name")
     .all()
     .map((r) => (r as { name: string }).name);
-  expect(names).toEqual(["context_blocks", "conversations", "memories", "memories_fts", "memory_audit", "requests", "tool_calls", "turns"]);
+  expect(names).toEqual(["context_blocks", "conversations", "memories", "memories_fts", "memory_audit", "memory_saves", "reflection_runs", "requests", "tool_calls", "turns"]);
   openDb(":memory:"); // idempotent: `if not exists`
 });
 
@@ -230,4 +230,21 @@ test("fts triggers: inserting a memory makes it findable; updating re-indexes it
   expect(find("release")).toEqual([]);
   expect(find("dana")).toEqual(["mem_2"]);
   db.exec("insert into memories_fts(memories_fts) values('integrity-check')"); // throws when the index and the table disagree
+});
+
+test("schema has reflection_runs and memory_saves; failure check rejects 'other'", () => {
+  const db = openDb(":memory:");
+  db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_1', 'k', 'claude-code', 't', 't')").run();
+  const run = db.prepare(
+    `insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, usage_input, usage_output, ms)
+     values (?, 'cv_1', 't', 0, 3, 3, 2, 1, 1, 0, 1, 1, ?, 'm', null, null, 10)`,
+  );
+  for (const [i, f] of [null, "parse", "save", "call"].entries()) run.run(`rr_${i}`, f);
+  expect(() => run.run("rr_x", "other")).toThrow(/CHECK constraint/);
+  expect(db.prepare("select usage_input from reflection_runs where id = 'rr_0'").get()).toEqual({ usage_input: null });
+  const save = db.prepare("insert into memory_saves(source_conversation_id, idempotency_key, memory_id, outcome, at) values ('cv_1', 'k1', ?, 'created', 't')");
+  save.run("mem_1");
+  expect(() => save.run("mem_2")).toThrow(/UNIQUE|PRIMARY KEY/);
+  const idx = db.prepare("select name from sqlite_master where type = 'index' and name = 'reflection_runs_conv'").all();
+  expect(idx).toHaveLength(1);
 });

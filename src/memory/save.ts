@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { complete, type OwnCallDeps } from "../llm.ts";
 import type { TypedError } from "../record.ts";
 import { judgePrompt, readRelationship, type Relationship } from "./prompts.ts";
@@ -53,8 +54,23 @@ const askable = (c: Candidate) => c.sameTitle || c.overlap >= ASK_OVERLAP || (c.
 /** Rule 4: a silent judge may say `same`, never `conflict`. */
 const silentVerdict = (c: Candidate): Relationship => (c.distance !== null && (c.distance < SILENT_DISTANCE || (c.sameTitle && c.distance < SILENT_TITLE_DISTANCE)) ? "same" : "distinct");
 
+/** Spec §10.3 step 6: a content hash, so the same memory from the same transcript gets the same key. */
+export function idempotencyKey(m: { kind: string; title: string; content: string }): string {
+  return createHash("sha256").update(`${m.kind}${m.title}${m.content}`).digest("hex");
+}
+
 export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<SaveDecision> {
   const { store } = deps;
+  // Rule 0: a key already saved from this conversation (a retried reflection pass) writes nothing.
+  const scoped = input.idempotency_key !== undefined && input.source_conversation_id !== undefined;
+  if (scoped) {
+    const seen = store.db.prepare("select memory_id from memory_saves where source_conversation_id = ? and idempotency_key = ?").get(input.source_conversation_id!, input.idempotency_key!) as { memory_id: string } | undefined;
+    if (seen) {
+      const decision: SaveDecision = { outcome: "unchanged", memoryId: seen.memory_id, relationship: "none", judge: "not_asked", judgeMs: 0, candidates: 0 };
+      deps.log(decision);
+      return decision;
+    }
+  }
   const today = deps.today();
   const incoming: MemoryInput = { ...input, valid_from: input.valid_from ?? today };
   // The store masks what it writes; the judge, the embedding and every comparison see the same masked text.
@@ -98,6 +114,9 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
   } satisfies Partial<SaveDecision>;
   const done = (outcome: SaveDecision["outcome"], memoryId: string) => {
     const decision: SaveDecision = { outcome, memoryId, ...base };
+    // `or ignore`: another process may have saved the same pair while this one waited on the judge.
+    if (scoped)
+      store.db.prepare("insert or ignore into memory_saves(source_conversation_id, idempotency_key, memory_id, outcome, at) values (?, ?, ?, ?, ?)").run(input.source_conversation_id!, input.idempotency_key!, memoryId, outcome, new Date().toISOString());
     deps.log(decision);
     return decision;
   };
@@ -120,7 +139,7 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
     if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
     return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
   }
-  // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, promoteDue makes it active.
+  // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, the worker promotes it through a save (dueUnlinked).
   const future = incoming.valid_from! > today;
   return done(future ? "scheduled" : "created", store.insert(incoming, vector, future ? "scheduled" : "active").id);
 }

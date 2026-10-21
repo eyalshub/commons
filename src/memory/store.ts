@@ -29,6 +29,7 @@ export type MemoryInput = {
   recorded_by?: string;
   source_conversation_id?: string;
   confidence?: number;
+  idempotency_key?: string;
 };
 export type AuditEntry = { action: string; reason: string | null; before: unknown; after: unknown; at: string };
 
@@ -64,7 +65,7 @@ export function overlap(a: Set<string>, b: Set<string>): number {
 }
 
 export class MemoryStore {
-  private db: DatabaseSync;
+  readonly db: DatabaseSync;
   readonly mask: (text: string) => string;
   private now: () => string;
 
@@ -326,21 +327,33 @@ export class MemoryStore {
     });
   }
 
-  /** Scheduled rows dated `today` or earlier supersede their active row (or become active when they point at none); each promoted row is deleted. Returns the live rows. */
+  private due(today: string, linked: boolean): MemoryRow[] {
+    return this.select(["state = 'scheduled'", "valid_from <= ?", `superseded_by is ${linked ? "not " : ""}null`], [today]).sort((a, b) => a.valid_from.localeCompare(b.valid_from) || a.id.localeCompare(b.id));
+  }
+
+  /** Scheduled rows dated `today` or earlier that point at an active row supersede it; each promoted row is deleted. Parentless ones are left for the worker (`dueUnlinked`). Returns the live rows. */
   promoteDue(today: string): MemoryRow[] {
-    return this.tx(() => {
-      const due = this.select(["state = 'scheduled'", "valid_from <= ?"], [today]).sort((a, b) => a.valid_from.localeCompare(b.valid_from) || a.id.localeCompare(b.id));
-      return due.map((row) => {
-        if (!row.superseded_by) return this.setValues(row.id, { state: "active" }, this.now(), "promote", null);
+    return this.tx(() =>
+      this.due(today, true).map((row) => {
         const { live } = this.replace(
-          row.superseded_by,
+          row.superseded_by!,
           { kind: row.kind, title: row.title, content: row.content, valid_from: row.valid_from, confidence: row.confidence, recorded_by: row.recorded_by, source_conversation_id: row.source_conversation_id, embedding: row.embedding },
           "scheduled",
         );
         this.deleteRow(row, "promote", null);
         return live;
-      });
-    });
+      }),
+    );
+  }
+
+  /** Parentless scheduled rows dated `today` or earlier, `valid_from` then id order: the worker promotes each through `saveMemory`, then `dropPromoted`. */
+  dueUnlinked(today: string): MemoryRow[] {
+    return this.due(today, false);
+  }
+
+  /** Deletes one scheduled row whose value a save has taken (audit `promote`, reason `saved`). Throws when the row is not scheduled. */
+  dropPromoted(id: string): void {
+    this.tx(() => this.deleteRow(this.must(id, "scheduled"), "promote", "saved"));
   }
 
   /** Deletes superseded rows whose supersede (`updated_at`) is more than `days` before `today`. */
