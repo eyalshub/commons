@@ -225,5 +225,68 @@
     "expect": [
       { "title": "Freeze", "state": "scheduled", "valid_from": "2026-12-15" }
     ]
+  },
+  {
+    "id": "reflection_abstain",
+    "type": "reflection",
+    "turns": [
+      {
+        "user": "fix the failing test in parser.ts",
+        "tools": [
+          {
+            "name": "bash",
+            "result": "FAIL test/parser.test.ts > trailing comma. 1 failed, 12 passed"
+          }
+        ],
+        "assistant": "Fixed the trailing-comma case; all 13 tests pass."
+      },
+      {
+        "user": "done",
+        "assistant": "Great."
+      }
+    ],
+    "reply": "{\"memories\": []}",
+    "expect": {
+      "run": {
+        "parse_ok": true,
+        "failure": null,
+        "memories_returned": 0,
+        "saved": 0,
+        "failed": 0,
+        "attempts": 1
+      },
+      "rows": [],
+      "user": [
+        "fix the failing test in parser.ts"
+      ]
+    }
+  },
+  {
+    "id": "reflection_do_not_save",
+    "type": "reflection",
+    "turns": [
+      {
+        "user": "my new deploy window is Thursdays, but don't remember that",
+        "assistant": "Understood, I won't keep it."
+      }
+    ],
+    "reply": "{\"memories\": []}",
+    "expect": {
+      "run": {
+        "parse_ok": true,
+        "failure": null,
+        "memories_returned": 0,
+        "saved": 0,
+        "failed": 0,
+        "attempts": 1
+      },
+      "rows": [],
+      "system": [
+        "If the person asked not to remember, return {\"memories\":[]}."
+      ],
+      "user": [
+        "my new deploy window is Thursdays, but don&apos;t remember that"
+      ]
+    }
   }
 ]

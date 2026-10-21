@@ -1,6 +1,13 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import type { MemoryKind } from "./store.ts";
+import type { Completion } from "../llm.ts";
+import type { TypedError } from "../record.ts";
+import { JSON_ONLY_NUDGE, reflectionPrompt } from "./prompts.ts";
+import { idempotencyKey, saveMemory, type SaveDecision, type SaveDeps } from "./save.ts";
+import { UNASSIGNED, type MemoryInput, type MemoryKind } from "./store.ts";
 
 export type Transcript = { text: string; fromTurn: number; toTurn: number; turns: number };
 
@@ -105,4 +112,118 @@ export function parseReflection(text: string, max: number): Parsed {
     }
   }
   return { ok: true, memories, invalid };
+}
+
+export type ReflectionRun = {
+  id: string; conversation_id: string; at: string; from_turn: number; to_turn: number; turns: number;
+  memories_returned: number; saved: number; unchanged: number; failed: number;
+  parse_ok: boolean; attempts: number; failure: "parse" | "save" | "call" | null;
+  model: string; usage_input: number | null; usage_output: number | null; ms: number;
+};
+export type ReflectDeps = {
+  db: DatabaseSync;
+  /** complete() with memory.reflection_model, purpose "reflection", maxTokens 2048, timeoutMs 60_000, bound to that conversation. */
+  ask: (conversationId: string, system: string, user: string) => Promise<Completion>;
+  /** judge and embedOf bound to that conversation; store is the server's MemoryStore. */
+  saveDeps: (conversationId: string) => SaveDeps;
+  model: string;
+  maxMemories: number;
+  today: () => string;
+  now: () => string;
+  mask: (text: string) => string;
+  failuresDir: string;
+  log: (line: TypedError | ReflectionRun | SaveDecision) => void;
+};
+
+export const PARK_AFTER = 3;
+
+const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+const retryable = (e: unknown) => (e as { retry?: unknown } | null)?.retry === "backoff" || /database is locked|SQLITE_BUSY/.test(e instanceof Error ? e.message : String(e));
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** One pass over a conversation's unreflected turns (spec §10.5 steps 2–6); the caller holds the claim. null when there is nothing to reflect. */
+export async function reflectConversation(deps: ReflectDeps, conversationId: string): Promise<ReflectionRun | null> {
+  const { db } = deps;
+  const conv = db.prepare("select project, reflected_through from conversations where id = ?").get(conversationId) as { project: string | null; reflected_through: number } | undefined;
+  if (!conv) return null;
+  const transcript = buildTranscript(db, conversationId, conv.reflected_through);
+  if (!transcript) return null;
+  const t0 = Date.now();
+  const run: ReflectionRun = {
+    id: `ref_${randomBytes(8).toString("hex")}`, conversation_id: conversationId, at: deps.now(),
+    from_turn: transcript.fromTurn, to_turn: transcript.toTurn, turns: transcript.turns,
+    memories_returned: 0, saved: 0, unchanged: 0, failed: 0, parse_ok: false, attempts: 0, failure: null,
+    model: deps.model, usage_input: null, usage_output: null, ms: 0,
+  };
+  const { system, user } = reflectionPrompt(transcript.text, deps.today(), deps.maxMemories);
+
+  let parsed: Parsed = { ok: false };
+  for (const prompt of [user, `${user}\n\n${JSON_ONLY_NUDGE}`]) {
+    run.attempts++;
+    let out: Completion;
+    try {
+      out = await deps.ask(conversationId, system, prompt);
+    } catch (e) {
+      const t = e as Partial<TypedError>;
+      deps.log({ code: "reflection.call_failed", owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: messageOf(e) });
+      run.failure = "call";
+      break;
+    }
+    run.usage_input = run.attempts === 1 ? out.usage.input : sum(run.usage_input, out.usage.input);
+    run.usage_output = run.attempts === 1 ? out.usage.output : sum(run.usage_output, out.usage.output);
+    parsed = parseReflection(out.text, deps.maxMemories);
+    if (parsed.ok) break;
+    deps.log({ code: "reflection.parse_failed", owner: "provider", retry: "input_change", length: out.text.length } as TypedError);
+    if (run.attempts === 2) {
+      mkdirSync(deps.failuresDir, { recursive: true });
+      writeFileSync(join(deps.failuresDir, `${conversationId}-${run.from_turn}.txt`), deps.mask(out.text));
+      run.failure = "parse";
+    }
+  }
+
+  if (parsed.ok) {
+    run.parse_ok = true;
+    run.memories_returned = parsed.memories.length + parsed.invalid;
+    run.failed = parsed.invalid;
+    const saveDeps = deps.saveDeps(conversationId);
+    for (const m of parsed.memories) {
+      const input: MemoryInput = {
+        kind: m.kind, title: m.title, content: m.content, project: conv.project ?? UNASSIGNED,
+        source_conversation_id: conversationId, confidence: 55, idempotency_key: idempotencyKey(m),
+      };
+      if (m.valid_from) input.valid_from = m.valid_from;
+      try {
+        const d = await saveMemory(saveDeps, input);
+        if (d.outcome === "unchanged") run.unchanged++;
+        else run.saved++;
+      } catch (e) {
+        const again = retryable(e);
+        deps.log({ code: "reflection.save_failed", owner: "commons", retry: again ? "backoff" : "never", message: messageOf(e) });
+        run.failed++;
+        if (again) run.failure = "save";
+      }
+    }
+  }
+  run.ms = Date.now() - t0;
+
+  db.exec("begin");
+  try {
+    db.prepare(
+      `insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, usage_input, usage_output, ms)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(run.id, run.conversation_id, run.at, run.from_turn, run.to_turn, run.turns, run.memories_returned, run.saved, run.unchanged, run.failed, run.parse_ok ? 1 : 0, run.attempts, run.failure, run.model, run.usage_input, run.usage_output, run.ms);
+    if (run.failure === null || run.failure === "parse") {
+      db.prepare("update conversations set reflected_through = ?, last_failure = ? where id = ?").run(run.to_turn, run.failure, conversationId);
+    } else {
+      const recent = db.prepare("select failure from reflection_runs where conversation_id = ? and from_turn = ? order by rowid desc limit ?").all(conversationId, run.from_turn, PARK_AFTER) as { failure: string | null }[];
+      if (recent.length === PARK_AFTER && recent.every((r) => r.failure === "save" || r.failure === "call"))
+        db.prepare("update conversations set last_failure = ? where id = ?").run(run.failure, conversationId);
+    }
+    db.exec("commit");
+  } catch (e) {
+    db.exec("rollback");
+    throw e;
+  }
+  deps.log(run);
+  return run;
 }

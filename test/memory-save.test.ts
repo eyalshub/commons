@@ -45,7 +45,12 @@ function setup(opts: { judge?: Judge; vectors?: Record<string, number[]>; embed?
   return { store, deps, logs };
 }
 
-for (const p of probes)
+test("the probe file holds 20 probes; the reflection ones run in test/reflect.test.ts", () => {
+  expect(probes).toHaveLength(20);
+  expect(probes.filter((p) => p.type === "reflection").map((p) => p.id)).toEqual(["reflection_abstain", "reflection_do_not_save"]);
+});
+
+for (const p of probes.filter((p) => p.type !== "reflection"))
   test(`probe ${p.id}`, async () => {
     const vectors: Record<string, number[]> = {};
     for (const s of p.steps) if ("save" in s && s.vector) vectors[`${s.save.title}\n${s.save.content}`] = s.vector;
