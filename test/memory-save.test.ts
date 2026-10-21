@@ -197,14 +197,14 @@ test("makeJudge: calls complete with maxTokens 1024 and purpose judge; a thrown 
   const existing = store.insert(mem("Deploy", "deploy at noon"), null);
   const judge = makeJudge(own, "claude-haiku-4-5");
   const deadline = AbortSignal.timeout(1000);
-  vi.mocked(complete).mockResolvedValueOnce({ text: 'Sure: {"relationship":"conflict"}', usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1 });
+  vi.mocked(complete).mockResolvedValueOnce({ text: 'Sure: {"relationship":"conflict"}', usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" });
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBe("conflict");
   expect(complete).toHaveBeenCalledTimes(1);
   expect(vi.mocked(complete).mock.calls[0]![0]).toBe(own);
   expect(vi.mocked(complete).mock.calls[0]![1]).toMatchObject({ model: "claude-haiku-4-5", maxTokens: 1024, purpose: "judge", signal: deadline, system: expect.stringMatching(/ignore/i), user: expect.stringContaining("<new") });
   vi.mocked(complete).mockRejectedValueOnce(Object.assign(new Error("timed out"), { code: "upstream.timeout", owner: "provider", retry: "backoff" }));
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBeNull();
-  vi.mocked(complete).mockResolvedValueOnce({ text: "I cannot tell.", usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1 });
+  vi.mocked(complete).mockResolvedValueOnce({ text: "I cannot tell.", usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" });
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBeNull();
 });
 

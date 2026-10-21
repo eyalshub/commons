@@ -224,7 +224,7 @@ function reflector(s: ReturnType<typeof setup>, replies: Reply[]) {
       const r = script[Math.min(i++, script.length - 1)]!;
       if (r instanceof Error) throw r;
       const { text, usage } = typeof r === "string" ? { text: r, usage: {} } : r;
-      return { text, usage: { input: 10, output: 5, cache_read: null, cache_write: null, ...usage }, model: "claude-haiku", ms: 3 };
+      return { text, usage: { input: 10, output: 5, cache_read: null, cache_write: null, ...usage }, model: "claude-haiku", ms: 3, costUsd: null, servedProvider: "anthropic" };
     },
     saveDeps: (id) => {
       saveIds.push(id);

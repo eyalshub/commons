@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "../src/llm.ts";
+import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps, send } from "../src/llm.ts";
 import { RecordStore, type TypedError } from "../src/record.ts";
 
 type Obj = Record<string, any>;
@@ -17,7 +17,7 @@ const JSON_HDR = { "content-type": "application/json" };
 
 let server: Server;
 let url = "";
-let mode: "ok" | "hang" | "429" | "sse" | "empty" = "ok";
+let mode: "ok" | "hang" | "429" | "500" | "sse" | "empty" = "ok";
 const calls: Call[] = [];
 
 beforeAll(async () => {
@@ -36,17 +36,23 @@ beforeAll(async () => {
         res.writeHead(429, JSON_HDR);
         return res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } }));
       }
+      if (mode === "500") {
+        res.writeHead(500, JSON_HDR);
+        return res.end(JSON.stringify({ error: { message: "boom" } }));
+      }
       if (mode === "sse") {
         res.writeHead(200, { "content-type": "text/event-stream" });
         return res.end('event: message_start\ndata: {"type":"message_start"}\n\n');
       }
       res.writeHead(200, JSON_HDR);
+      const or = call.url.startsWith("/openrouter.ai/") ? { cost: 0.00042 } : {}; // only OpenRouter reports a cost and the provider it picked
+      const orProvider = call.url.startsWith("/openrouter.ai/") ? { provider: "DeepInfra" } : {};
       if (mode === "empty") return res.end(JSON.stringify({ object: "list", data: [], usage: { prompt_tokens: 4 } })); // 2xx, nothing usable in it
       if (call.url.endsWith("/embeddings"))
-        return res.end(JSON.stringify({ object: "list", data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }], model: body.model, usage: { prompt_tokens: 4, total_tokens: 4 } }));
+        return res.end(JSON.stringify({ object: "list", data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }], model: body.model, ...orProvider, usage: { prompt_tokens: 4, total_tokens: 4, ...or } }));
       if (call.url.endsWith("/chat/completions"))
         return res.end(
-          JSON.stringify({ id: "chatcmpl_1", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "same" }, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 3 } }),
+          JSON.stringify({ id: "chatcmpl_1", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "same" }, finish_reason: "stop" }], ...orProvider, usage: { prompt_tokens: 12, completion_tokens: 3, ...or } }),
         );
       res.end(
         JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: "conflict" }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }),
@@ -73,10 +79,12 @@ function config(): Config {
       anthropic: { kind: "anthropic", key: KEYS.anthropic, url },
       openai: { kind: "openai", key: KEYS.openai, url: `${url}/v1` },
       down: { kind: "openai", url: "http://127.0.0.1:1/v1" },
+      openrouter: { kind: "openai", key: KEYS.openai, url: `${url}/openrouter.ai/api/v1` },
     },
     models: [
       { name: "claude-haiku-4-5", provider: "anthropic", tier: "fast", price: { in: 1, out: 5 } },
       { name: "gpt-5-mini", provider: "openai", tier: "fast" },
+      { name: "openai/gpt-5-mini", provider: "openrouter", tier: "fast" },
     ],
     aliases: {},
     defaults: { anthropic: "anthropic", openai: "openai" },
@@ -99,7 +107,7 @@ const judge = { system: "You compare memories.", user: "<data>a</data>", maxToke
 test("complete on an anthropic model: non-stream body {model,max_tokens,system,messages:[user]}; text and usage captured; one request row origin commons purpose judge, conversation cv_commons, turn_id null", async () => {
   const { deps, store } = setup();
   const out = await complete(deps, { model: "claude-haiku-4-5", ...judge });
-  expect(out).toEqual({ text: "conflict", usage: { input: 10, output: 2, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: expect.any(Number) });
+  expect(out).toEqual({ text: "conflict", usage: { input: 10, output: 2, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: expect.any(Number), costUsd: null, servedProvider: "anthropic" });
   expect(calls).toHaveLength(1);
   expect(calls[0]!.url).toBe("/v1/messages");
   expect(calls[0]!.body).toEqual({ model: "claude-haiku-4-5", max_tokens: 64, system: judge.system, messages: [{ role: "user", content: judge.user }] });
@@ -217,4 +225,68 @@ test("embed: a 2xx with no embedding (data: []) → null, and the row says so: e
   // complete on a body of the wrong shape (no content array) records the same error and throws
   await expect(complete(deps, { model: "claude-haiku-4-5", ...judge })).rejects.toMatchObject({ code: "upstream.bad_response", owner: "provider", retry: "never" });
   expect(JSON.parse(store.requests(COMMONS_CONVERSATION)[1]!.error_json!)).toMatchObject({ code: "upstream.bad_response" });
+});
+
+test("complete on an openrouter.ai url sends usage.include=true; the row has cost_usd and served_provider from the answer; Completion carries both", async () => {
+  const { deps, store } = setup();
+  const out = await complete(deps, { model: "openai/gpt-5-mini", ...judge });
+  expect(calls[0]!.url).toBe("/openrouter.ai/api/v1/chat/completions");
+  expect(calls[0]!.body.usage).toEqual({ include: true });
+  expect(out).toMatchObject({ text: "same", costUsd: 0.00042, servedProvider: "DeepInfra" });
+  expect(store.requests(COMMONS_CONVERSATION)[0]).toMatchObject({ cost_usd: 0.00042, served_provider: "DeepInfra" });
+});
+
+test("complete on any other url sends no usage field and cost_usd stays NULL", async () => {
+  const { deps, store } = setup();
+  const out = await complete(deps, { model: "gpt-5-mini", ...judge });
+  expect(calls[0]!.body).not.toHaveProperty("usage");
+  expect(out).toMatchObject({ costUsd: null, servedProvider: "openai" });
+  expect(store.requests(COMMONS_CONVERSATION)[0]).toMatchObject({ cost_usd: null, served_provider: "openai" });
+});
+
+test("embed on an openrouter.ai url sends usage.include=true and stores the reported cost", async () => {
+  const { deps, store } = setup();
+  expect(await embed(deps, { provider: "openrouter", model: "openai/text-embedding-3-small", text: "x", timeoutMs: 2000 })).toBeInstanceOf(Float32Array);
+  expect(calls[0]!.body).toEqual({ model: "openai/text-embedding-3-small", input: "x", usage: { include: true } });
+  expect(store.requests(COMMONS_CONVERSATION)[0]).toMatchObject({ cost_usd: 0.00042, served_provider: "DeepInfra" });
+});
+
+test('complete with system "" sends no system key (anthropic) and no system message (openai)', async () => {
+  const { deps } = setup();
+  await complete(deps, { model: "claude-haiku-4-5", ...judge, system: "" });
+  await complete(deps, { model: "gpt-5-mini", ...judge, system: "" });
+  expect(calls[0]!.body).not.toHaveProperty("system");
+  expect(calls[1]!.body.messages).toEqual([{ role: "user", content: judge.user }]);
+});
+
+const replay = { model: "commons-auto", temperature: 0.2, stream: true, stream_options: { include_usage: true }, messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f", parameters: {} } }] };
+
+test("send replays a body: model replaced, stream and stream_options removed, other fields byte-equal; row purpose compare with compare_group", async () => {
+  const { deps, store } = setup();
+  const out = await send(deps, { model: "gpt-5-mini", format: "openai", body: replay, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_one" });
+  const { stream, stream_options, ...rest } = replay;
+  expect(JSON.stringify(calls[0]!.body)).toBe(JSON.stringify({ ...rest, model: "gpt-5-mini" }));
+  expect(calls[0]!.url).toBe("/v1/chat/completions");
+  expect(replay.stream).toBe(true); // the caller's object is untouched
+  expect(out).toMatchObject({ text: "same", model: "gpt-5-mini", servedProvider: "openai" });
+  expect(store.requests(COMMONS_CONVERSATION)[0]).toMatchObject({ origin: "commons", purpose: "compare", compare_group: "cg_one", requested_model: "gpt-5-mini", stream: 0 });
+});
+
+test("send with an anthropic body to an openai-kind model throws commons.format_mismatch and writes no row", async () => {
+  const { deps, store } = setup();
+  const body = { model: "x", max_tokens: 10, messages: [{ role: "user", content: "hi" }] };
+  await expect(send(deps, { model: "gpt-5-mini", format: "anthropic", body, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_two" })).rejects.toMatchObject({
+    code: "commons.format_mismatch", owner: "commons", retry: "never", message: "gpt-5-mini is served by a openai provider; a anthropic body needs translation (M5)",
+  });
+  expect(calls).toHaveLength(0);
+  expect(store.requests(COMMONS_CONVERSATION)).toHaveLength(0);
+});
+
+test("send on an upstream 500 throws upstream.http_500 after writing an error row with the compare_group", async () => {
+  mode = "500";
+  const { deps, store } = setup();
+  await expect(send(deps, { model: "claude-haiku-4-5", format: "anthropic", body: { max_tokens: 10, messages: [] }, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_three" })).rejects.toMatchObject({ code: "upstream.http_500", retry: "backoff" });
+  const [row] = store.requests(COMMONS_CONVERSATION);
+  expect(row).toMatchObject({ compare_group: "cg_three", purpose: "compare", cost_usd: null });
+  expect(JSON.parse(row!.error_json!)).toMatchObject({ code: "upstream.http_500", status: 500 });
 });
