@@ -119,11 +119,17 @@ test("memory defaults: enabled, quiet 15, judge and reflection model = first fas
 });
 
 test("memory enabled with no fast model and no judge_model is a ConfigError naming memory.judge_model", () => {
-  const file = write(base.replace("tier: fast", "tier: deep"));
+  const file = write(base.replace("tier: fast", "tier: deep") + "memory: { enabled: true }\n");
   expect(() => loadConfig(file, { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(file, { A: "k" })).toThrow(/^memory\.judge_model: no catalog model with tier fast/);
   const ghost = write(base + "memory: { judge_model: ghost }\n");
   expect(() => loadConfig(ghost, { A: "k" })).toThrow(/memory\.judge_model: no catalog model named ghost/);
+});
+
+test("no fast model and no memory.enabled given: memory defaults to off, so an M1 config still loads", () => {
+  const c = loadConfig(write(base.replace("tier: fast", "tier: deep")), { A: "k" });
+  expect(c.memory).toMatchObject({ enabled: false, judge_model: "" });
+  expect(loadConfig(write(base.replace("tier: fast", "tier: deep") + "memory: { inject_limit: 3 }\n"), { A: "k" }).memory.enabled).toBe(false);
 });
 
 test("memory.enabled: false with no fast model loads", () => {

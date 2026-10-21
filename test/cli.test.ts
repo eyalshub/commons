@@ -243,6 +243,7 @@ test("cli: memory show prints the audit trail; delete removes; restore after a s
   const show = run(dir, "memory", "show", id);
   expect(show.status).toBe(0);
   expect(show.stdout).toMatch(/^state: active$/m);
+  expect(show.stdout).toMatch(/^recorded_by: null$/m); // the user: never rendered as "shared by"
   expect(show.stdout).toMatch(/^audit:\n\S+  insert/m);
   const db = openDb(join(dir, "commons.db"));
   const { superseded } = new MemoryStore(db, (t) => t).supersede(id, { kind: "fact", title: "deploy window", content: "Thursdays", project: null }, null, "conflict");

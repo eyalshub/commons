@@ -26,7 +26,7 @@ export function turnKey(personTextOfMessage: string): string {
 export function renderBlock(items: MemoryHit[], today: string): string {
   const lines = items.map((m) => {
     const future = m.state === "scheduled" && m.valid_from > today;
-    const tags = [m.kind, ...(future ? [] : [`since ${m.valid_from}`]), ...(m.recorded_by ? [`shared by ${m.recorded_by}`] : [])];
+    const tags = [m.kind, ...(future ? [] : [`since ${m.valid_from}`]), ...(m.recorded_by ? [`shared by ${escapeXml(m.recorded_by)}`] : [])];
     return `- [${tags.join(", ")}] ${escapeXml(`${m.title}: ${m.content}`.slice(0, ITEM_CHARS))}${future ? ` (from ${m.valid_from})` : ""}`;
   });
   return [`<commons_memory note="${NOTE}">`, ...lines, "</commons_memory>"].join("\n");
@@ -77,7 +77,7 @@ export async function applyContext(
     // an earlier turn with this text got no block; storing one now would re-insert it into that turn too and break the cached prefix
     if (messages.slice(0, end - 1).some((m) => m.role === "user" && personText(m.content) === newest)) return result(body, "skipped");
 
-    const text = delta.text;
+    const text = deps.store.mask(delta.text); // the query may go to the embedding provider: masked first, then cut
     const query = text.length > 2 * QUERY_CHARS ? `${text.slice(0, QUERY_CHARS)}\n${text.slice(-QUERY_CHARS)}` : text;
     const signal = AbortSignal.timeout(deps.timeoutMs);
     const hits = await Promise.race([

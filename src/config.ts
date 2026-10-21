@@ -64,7 +64,7 @@ const schema = z
     defaults: z.object({ anthropic: z.string().optional(), openai: z.string().optional() }).default({}),
     memory: z
       .object({
-        enabled: z.boolean().default(true),
+        enabled: z.boolean().optional(), // default in superRefine: on unless no judge model can be found
         quiet_minutes: z.number().int().positive().default(15),
         judge_model: z.string().optional(),
         reflection_model: z.string().optional(),
@@ -92,6 +92,8 @@ const schema = z
       if (name && !c.models.some((m) => m.name === name))
         ctx.addIssue({ code: "custom", path: ["memory", field], message: `no catalog model named ${name}` });
     }
+    // An M1 config with no fast model and no memory block still loads, with memory off; only an explicit `enabled: true` is an error.
+    memory.enabled ??= !!(fast || memory.judge_model);
     if (!memory.judge_model && memory.enabled && !fast)
       ctx.addIssue({ code: "custom", path: ["memory", "judge_model"], message: "no catalog model with tier fast; set it or disable memory" });
     memory.judge_model ??= fast ?? "";

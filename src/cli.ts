@@ -203,7 +203,7 @@ async function memory(): Promise<void> {
         if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)) || new Date(from).toISOString().slice(0, 10) !== from)) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
         const d = await saveMemory(
           { store, ...ownCalls(config, records), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
-          { kind: kind as MemoryKind, title, content, project, recorded_by: "cli", ...(from ? { valid_from: from } : {}) },
+          { kind: kind as MemoryKind, title, content, project, ...(from ? { valid_from: from } : {}) },
         );
         return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);
       }

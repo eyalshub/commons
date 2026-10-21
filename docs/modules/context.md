@@ -15,12 +15,12 @@ From `src/context.ts` (all four used by the server; tests use all four):
 - `type ContextDeps = { db, store: MemoryStore, embedOf: EmbedOf, limit, timeoutMs, today: () => string, log: (e: TypedError) => void }`.
 - `type ContextStatus = "ok" | "empty" | "cached" | "timeout" | "error" | "skipped"`; `type ContextResult = { body, header, status, items: string[] }`. `header` is `memory=<items.length>; status=<status>`.
 - `turnKey(personText): string`: sha256 hex.
-- `renderBlock(items: MemoryHit[], today): string`: the opening tag with its fixed `note`, then one line per item: `- [<kind>, since <valid_from>, shared by <recorded_by>] <title>: <content>`. `since` is left out for a scheduled row whose `valid_from` is after `today`; that row ends with ` (from <valid_from>)` instead. `shared by` appears only when `recorded_by` is set. `title: content` is cut to 300 characters, then XML-escaped (`escapeXml` from `memory/prompts.ts`, now exported). Then the closing tag.
+- `renderBlock(items: MemoryHit[], today): string`: the opening tag with its fixed `note`, then one line per item: `- [<kind>, since <valid_from>, shared by <recorded_by>] <title>: <content>`. `since` is left out for a scheduled row whose `valid_from` is after `today`; that row ends with ` (from <valid_from>)` instead. `shared by` appears only when `recorded_by` is set (null is the user), XML-escaped like the content. `title: content` is cut to 300 characters, then XML-escaped (`escapeXml` from `memory/prompts.ts`, now exported). Then the closing tag.
 - `withBlock(message, block, format): unknown`: a copy. Array content gets `{ type: "text", text: block }` appended; string content gets `"\n\n" + block`. Both formats spell a text part the same way, so `format` does not change the result.
 - `applyContext(deps, { body, format, conversationId, project, delta, endpoint }): Promise<ContextResult>`. Behaviours 1–6 of the plan:
   1. Every `user` message with person text whose `turnKey` has a stored non-empty block gets `withBlock`. This always runs.
   2. `skipped` for `count_tokens`, a body with no `tools`, or a delta that is not `user_text`.
-  3. Newest user message (after trailing `system` messages): a stored row means `cached`, with the stored `item_ids`. If an earlier user message in the body has the same person text and no stored row, the status is `skipped` and nothing is stored (see §3). Otherwise the query is `delta.text`, or head 1,000 + `\n` + tail 1,000 when longer than 2,000. It goes to `searchMemories` raced against `AbortSignal.timeout(timeoutMs)`. A timeout means `timeout` with nothing stored. Otherwise the block (empty when there are no hits) is stored with `insert … on conflict do nothing` and read back. An empty block means `empty`; a non-empty one is appended and the status is `ok`.
+  3. Newest user message (after trailing `system` messages): a stored row means `cached`, with the stored `item_ids`. If an earlier user message in the body has the same person text and no stored row, the status is `skipped` and nothing is stored (see §3). Otherwise the query is `delta.text` masked with `store.mask` (it may go to the embedding provider; masked before the cut), or head 1,000 + `\n` + tail 1,000 when longer than 2,000. It goes to `searchMemories` raced against `AbortSignal.timeout(timeoutMs)`. A timeout means `timeout` with nothing stored. Otherwise the block (empty when there are no hits) is stored with `insert … on conflict do nothing` and read back. An empty block means `empty`; a non-empty one is appended and the status is `ok`.
   4. `project` goes to `searchMemories` unchanged; `null` and `_unassigned` scope to global rows only (the store's `scope`).
   5. Any throw means `error`, logged as `{ code: "context.failed", owner: "commons", retry: "never", message }`, with the body as it was after step 1.
   6. Header as above.
@@ -48,7 +48,7 @@ From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | nu
 npm test
 ```
 
-A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)`: 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
+A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)` at this stage (256 after the M2 closing review): 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/context.ts')"

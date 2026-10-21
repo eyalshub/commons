@@ -64,7 +64,7 @@ The table has one line per request with its usage and cost, then two totals: `ag
 
 Commons keeps short memories (`fact`, `preference`, `procedure`, `contact`), each with a title, a value and the date it holds from. A memory belongs to one project or is global. The project comes from the `x-commons-project` header (see above): a conversation in project P sees P's memories plus the global ones; a conversation with no project sees global ones only.
 
-When a request opens a turn, up to `memory.inject_limit` (default 5) memories matching the newest person text go into that user message as a data block, never into `system`. The block is stored and put back byte for byte on every later request of the conversation, so the provider's prompt cache still hits. The search is bounded at 300 ms and fails open; the `x-commons-context` response header says what happened (`memory=2; status=ok`). Set `memory.enabled: false` to turn it off.
+When a request opens a turn, up to `memory.inject_limit` (default 5) memories matching the newest person text go into that user message as a data block, never into `system`. The block is stored and put back byte for byte on every later request of the conversation, so the provider's prompt cache still hits. The search is bounded at 300 ms and fails open; the `x-commons-context` response header says what happened (`memory=2; status=ok`). Set `memory.enabled: false` to turn it off; it is off by default when the catalog has no `fast`-tier model and no `memory.judge_model`.
 
 A memory is `active`, `scheduled` (a value dated in the future) or `superseded` (an old value, kept as its own row and restorable). A save never overwrites: a value that conflicts supersedes the old one, which stays readable. Whether two values are the same, a conflict or distinct is decided by the judge model (`memory.judge_model`); when it is unreachable the save still completes and never supersedes.
 
@@ -78,9 +78,9 @@ npx commons memory restore <id>                # a superseded value back to live
 npx commons memory move <id> (--project P | --global)
 ```
 
-`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3. Nothing runs on a schedule yet either: a scheduled memory is not promoted on its date and superseded values are not expired after 90 days until M3's worker does it. Until it is promoted, a scheduled memory is injected marked `(from <date>)`.
+`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3. Nothing runs on a schedule yet either: a scheduled memory is not promoted on its date and superseded values are not expired after 90 days until M3's worker does it. Before its date a scheduled memory is injected marked `(from <date>)`; once the date has passed and until M3 promotes it, it is injected as current (`since <date>`) next to the value it will replace.
 
-Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request.
+Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request. With an embedding provider configured, the newest message's text (masked) is also sent to it as the search query.
 
 ## What is recorded, and what is masked
 

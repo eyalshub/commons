@@ -199,7 +199,7 @@
       { "save": { "title": "Editor", "content": "uses vim", "project": null } },
       { "save": { "title": "Editor", "content": "uses vim with many plugins", "project": "p1" }, "expect": { "outcome": "unchanged", "judge": "same", "relationship": "same" } }
     ],
-    "expect": [{ "title": "Editor", "state": "active", "project": null, "content": "uses vim", "confidence": 60 }]
+    "expect": [{ "title": "Editor", "state": "active", "project": null, "content": "uses vim", "confidence": 55 }]
   },
   {
     "id": "same_project_conflict_wins_over_global",

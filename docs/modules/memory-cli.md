@@ -14,7 +14,7 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 - `memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded]`: no flag = every row; `--project P` = rows of P only (not global); `--global` = `project is null`; `--unassigned` = `_unassigned` rows. Two scope flags at once exit 2; an unknown state exits 1 naming it.
 - `memory show <id>`: every column as `name: value` (`embedding: N dims` or `null`), then `audit:` and one line per audit entry, `at  action  reason`.
 - `memory search <query> [--project P]`: `searchMemories` with limit 5; without `--project` it searches global only (the unknown-project rule). Keyword-only unless `memory.embedding` is set and that provider has its key.
-- `memory add --kind K --title T --content C (--project P | --global) [--from YYYY-MM-DD]`: prints `<outcome> <id>  judge: <judge>` from the `SaveDecision`. Neither or both of `--project`/`--global` exit 2 with usage; a bad kind or date exits 1 naming the flag. `recorded_by = "cli"`.
+- `memory add --kind K --title T --content C (--project P | --global) [--from YYYY-MM-DD]`: prints `<outcome> <id>  judge: <judge>` from the `SaveDecision`. `recorded_by` stays null: the user (spec §10.1), so the block never says "shared by" for it. Neither or both of `--project`/`--global` exit 2 with usage; a bad kind or date exits 1 naming the flag. `recorded_by = "cli"`.
 - `memory delete <id>` (prints every removed id: the row and its chain), `memory restore <id>` (a superseded id still present: swaps it back, prints `restored <live id>`; an id no longer present: undoes its last delete with `MemoryStore.undelete`, prints `undeleted <ids>`), `memory move <id> (--project P | --global)` (active rows only; prints the moved row's line).
 - `--project _unassigned` is refused in `add` and `move` (exit 1): that scope is for memories with no project yet, and only a move out of it makes sense.
 - Row line: `id  state  kind  project|global  valid_from  title: content`, content cut to 80 characters plus `…`.
@@ -36,7 +36,7 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 npm test
 ```
 
-Passing output ends with `Test Files  18 passed (18)` and `Tests  253 passed (253)` (237 before this stage plus 7 cli tests; then review round 1: 4 cli tests, 2 store tests, 1 save probe; round 2: 1 store test, 1 cli test for `cost` on a locked database; the server change is one more assertion in an existing test). The locked-database cli tests hold `begin exclusive` from the test process, so it waits out the 5 s timeout. The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
+Passing output ends with `Test Files  18 passed (18)` and `Tests  256 passed (256)` (237 before this stage plus 7 cli tests; then review round 1: 4 cli tests, 2 store tests, 1 save probe; round 2: 1 store test, 1 cli test for `cost` on a locked database; M2 closing review: 1 config test, 2 context tests; the server change is one more assertion in an existing test). The locked-database cli tests hold `begin exclusive` from the test process, so it waits out the 5 s timeout. The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
 
 ## 5. Known limits
 
@@ -51,6 +51,6 @@ Passing output ends with `Test Files  18 passed (18)` and `Tests  253 passed (25
 
 ## 6. What the next stage needs to know
 
-- M3's reflection worker writes through `saveMemory` with `recorded_by` and `source_conversation_id` set; the CLI's `recorded_by = "cli"` tells the two apart in `show`.
+- M3's reflection worker writes through `saveMemory` with `source_conversation_id` set (and `recorded_by` when a memory comes from someone other than the user); a CLI row has both null, which tells the two apart in `show`.
 - A reflected row with no project lands in `_unassigned`; `list --unassigned` plus `move <id> --project P` is the review path for them.
 - `commons reflect` (spec §14) belongs next to `memory` in `cli.ts`; the `ownCalls(config, records)` helper already builds the judge and embedding deps with the key checks.

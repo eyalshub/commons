@@ -105,12 +105,14 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
   if (exact) return done("unchanged", exact.row.id);
   // A global row (or any row of another scope) is never rewritten by a save from a project: spec §10.1, only a move can change it.
   const foreign = hit !== undefined && hit.row.project !== incoming.project;
+  // A global (or other-scope) row is not touched at all, not even its confidence: spec §10.1, only a move changes it.
+  if (hit && verdict === "same" && foreign) return done("unchanged", hit.row.id);
   if (hit && verdict === "same") {
     const have = wordSet(hit.row.content);
     const want = wordSet(masked.content);
     const added = [...want].filter((w) => !have.has(w)).length;
     const dropped = [...have].filter((w) => !want.has(w)).length;
-    const changed = !foreign && added > dropped;
+    const changed = added > dropped;
     store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
     return done(changed ? "updated" : "unchanged", hit.row.id);
   }

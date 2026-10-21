@@ -6,6 +6,7 @@ import type { TypedError } from "../src/record.ts";
 import type { EmbedOf, MemoryHit } from "../src/memory/search.ts";
 import { MemoryStore, UNASSIGNED, type MemoryInput } from "../src/memory/store.ts";
 import type { Delta } from "../src/turns.ts";
+import { redactSecrets } from "../src/redact.ts";
 
 type Obj = Record<string, any>;
 
@@ -52,6 +53,20 @@ test("renderBlock: kind, since date, recorded_by when present, (from date) for s
   expect(lines[4]).toBe("- [fact, since 2026-10-01] Quote: a &lt; b &amp; &quot;c&quot;");
   expect(lines[5]).toBe(`- [fact, since 2026-10-01] Long: ${"&amp;".repeat(300 - "Long: ".length)}`); // cut to 300, then escaped
   expect(lines[6]).toBe("</commons_memory>");
+});
+
+test("renderBlock escapes recorded_by", () => {
+  expect(renderBlock([hit({ recorded_by: 'a<b>&"c"' })], TODAY).split("\n")[1]).toBe("- [fact, since 2026-10-01, shared by a&lt;b&gt;&amp;&quot;c&quot;] T: C");
+});
+
+test("the search query is masked before it reaches the embedding provider", async () => {
+  const seen: string[] = [];
+  const { deps, db } = setup(async (t) => (seen.push(t), null));
+  deps.store = new MemoryStore(db, redactSecrets);
+  const text = "why does TOKEN=abcdefghijklmnopqrstuvwx fail?";
+  await call(deps, { tools: TOOLS, messages: [user(text)] }, userText(text));
+  expect(seen).toEqual([redactSecrets(text)]);
+  expect(seen[0]).not.toContain("abcdefghijklmnopqrstuvwx");
 });
 
 test("withBlock: array content gets a trailing text block; string content gets \\n\\n + block; the input is not mutated", () => {
