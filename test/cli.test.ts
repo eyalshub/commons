@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfigText } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
+import { MemoryStore, UNASSIGNED } from "../src/memory/store.ts";
 
 const cli = join(process.cwd(), "src/cli.ts");
 const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT }; // no provider keys
@@ -190,4 +191,104 @@ test("cli: serve on a port in use prints one line and exits 1", async () => {
   } finally {
     blocker.close();
   }
+});
+
+/** Memory on, a fast-tier judge model whose key is not in the environment, no embedding provider. */
+function memoryConfig(dir: string): void {
+  writeFileSync(
+    join(dir, "commons.yaml"),
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: $COMMONS_TEST_MISSING_KEY }\nmodels:\n  - { name: claude-haiku-5, provider: anthropic, tier: fast }\n`,
+  );
+}
+const idOf = (out: string) => /mem_[0-9a-f]{16}/.exec(out)![0];
+const add = (dir: string, ...args: string[]) => run(dir, "memory", "add", "--kind", "fact", ...args);
+
+test("cli: memory add --global then list shows it; add without --project/--global exits 2 with usage", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const a = add(dir, "--title", "deploy window", "--content", "deploys happen on Tuesdays", "--global");
+  expect(a.status).toBe(0);
+  expect(a.stdout).toMatch(/^created mem_[0-9a-f]{16}/);
+  const l = run(dir, "memory", "list");
+  expect(l.stdout.trim()).toMatch(new RegExp(`^${idOf(a.stdout)}  active  fact  global  [0-9]{4}-[0-9]{2}-[0-9]{2}  deploy window: deploys happen on Tuesdays$`));
+  const bad = add(dir, "--title", "x", "--content", "y");
+  expect(bad.status).toBe(2);
+  expect(bad.stderr).toMatch(/^usage: commons/);
+  expect(run(dir, "memory", "list").stdout.trim().split("\n")).toHaveLength(1);
+});
+
+test("cli: memory add twice with the same text → second prints unchanged", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const first = add(dir, "--title", "deploy window", "--content", "Tuesdays", "--project", "shop");
+  const second = add(dir, "--title", "deploy window", "--content", "Tuesdays", "--project", "shop");
+  expect(second.status).toBe(0);
+  expect(second.stdout).toMatch(new RegExp(`^unchanged ${idOf(first.stdout)}`));
+});
+
+test("cli: memory add with the same title and a different value, no provider key → silent judge, created as a second row", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  add(dir, "--title", "deploy window", "--content", "deploys happen on Tuesdays", "--global");
+  const second = add(dir, "--title", "deploy window", "--content", "deploys happen on Thursdays", "--global");
+  expect(second.status).toBe(0);
+  expect(second.stdout).toMatch(/^created mem_[0-9a-f]{16}  judge: silent$/m);
+  expect(run(dir, "memory", "list").stdout.trim().split("\n")).toHaveLength(2);
+});
+
+test("cli: memory show prints the audit trail; delete removes; restore after a supersede swaps back", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global").stdout);
+  const show = run(dir, "memory", "show", id);
+  expect(show.status).toBe(0);
+  expect(show.stdout).toMatch(/^state: active$/m);
+  expect(show.stdout).toMatch(/^audit:\n\S+  insert/m);
+  const db = openDb(join(dir, "commons.db"));
+  const { superseded } = new MemoryStore(db, (t) => t).supersede(id, { kind: "fact", title: "deploy window", content: "Thursdays", project: null }, null, "conflict");
+  db.close();
+  const r = run(dir, "memory", "restore", superseded.id);
+  expect(r.status).toBe(0);
+  expect(run(dir, "memory", "show", id).stdout).toMatch(/^content: Tuesdays$/m);
+  expect(run(dir, "memory", "show", superseded.id).stdout).toMatch(/^content: Thursdays$/m);
+  expect(run(dir, "memory", "delete", id).status).toBe(0);
+  expect(run(dir, "memory", "list").stdout).toBe("");
+  const gone = run(dir, "memory", "show", id);
+  expect(gone.status).toBe(1);
+  expect(gone.stderr).toMatch(new RegExp(`memory ${id} not found`));
+});
+
+test("cli: memory move --project shop then list --project shop", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global").stdout);
+  expect(run(dir, "memory", "list", "--project", "shop").stdout).toBe("");
+  expect(run(dir, "memory", "move", id, "--project", "shop").status).toBe(0);
+  expect(run(dir, "memory", "list", "--project", "shop").stdout).toMatch(new RegExp(`^${id}  active  fact  shop  `));
+  expect(run(dir, "memory", "list", "--global").stdout).toBe("");
+  expect(run(dir, "memory", "move", id).status).toBe(2);
+});
+
+test("cli: memory search finds by keyword without any provider key", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "deploys happen on Tuesdays", "--project", "shop").stdout);
+  add(dir, "--title", "editor", "--content", "the team uses tabs", "--global");
+  const s = run(dir, "memory", "search", "tuesdays", "--project", "shop");
+  expect(s.status).toBe(0);
+  expect(s.stdout.trim().split("\n")).toEqual([expect.stringMatching(new RegExp(`^${id}  active  fact  shop  `))]);
+  expect(run(dir, "memory", "search", "tuesdays").stdout).toBe(""); // no project: global only
+});
+
+test("cli: memory list --unassigned shows only _unassigned rows", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global");
+  const db = openDb(join(dir, "commons.db"));
+  const loose = new MemoryStore(db, (t) => t).insert({ kind: "fact", title: "loose", content: "no project yet", project: UNASSIGNED }, null);
+  db.close();
+  const l = run(dir, "memory", "list", "--unassigned");
+  expect(l.stdout.trim().split("\n")).toEqual([expect.stringMatching(new RegExp(`^${loose.id}  active  fact  _unassigned  `))]);
+  expect(run(dir, "memory", "list", "--state", "superseded").stdout).toBe("");
+  expect(run(dir, "memory", "list", "--state", "gone").status).toBe(1);
 });

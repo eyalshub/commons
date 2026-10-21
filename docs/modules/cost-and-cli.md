@@ -59,7 +59,7 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 
 ## 6. What the next stage needs to know
 
-- `origin = 'commons'` rows (reflection, judge, embedding, compare) already sum into `overhead`; set `origin` and `purpose` on the `RequestRecord` and the report needs no change. Rows priced from a provider's `cost_usd` (OpenRouter's `usage.cost`) print ` (reported)`.
+- `origin = 'commons'` rows now exist (M2: the judge and embedding calls, recorded under `cv_commons` by `serve` and by `memory add`/`search`, so `cost cv_commons` is where they sum into `overhead`; see llm.md); reflection and compare rows will too; set `origin` and `purpose` on the `RequestRecord` and the report needs no change. Rows priced from a provider's `cost_usd` (OpenRouter's `usage.cost`) print ` (reported)`.
 - `priceRequests` is pure and takes any `RequestRow[]`; a future `cost --project` or `--since` only needs a different query in `cli.ts`.
 - `cli.ts` runs its command at import time, so nothing in `src/` may import it; tests spawn it.
 - Observed from Claude Code 2.1.302 through the gateway: path `/v1/messages?beta=true`; headers `authorization` (dropped at the edge), `x-claude-code-session-id`, `anthropic-version`, `x-app`, `user-agent: claude-cli/2.1.302 (external, claude-desktop, agent-sdk/0.3.299)`, and `x-commons-project` when `ANTHROPIC_CUSTOM_HEADERS` is set; `metadata.user_id` is `{"device_id", "account_uuid", "session_id"}` as a JSON string; a `GET /api/hello` probe (404 from Commons, harmless); and nine retries within two minutes when the upstream answers 401, so a wrong key looks like a hang to the user. `identify` now parses the JSON `user_id`; consider having `serve` print a one-line hint on repeated `upstream.http_401`.

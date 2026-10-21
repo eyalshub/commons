@@ -58,7 +58,29 @@ npx commons cost <conversation>    # one by id
 npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.75
 ```
 
-The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself, none yet in this milestone). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
+The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; in this milestone the memory judge and embedding calls are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
+
+## Memory
+
+Commons keeps short memories (`fact`, `preference`, `procedure`, `contact`), each with a title, a value and the date it holds from. A memory belongs to one project or is global. The project comes from the `x-commons-project` header (see above): a conversation in project P sees P's memories plus the global ones; a conversation with no project sees global ones only.
+
+When a request opens a turn, up to `memory.inject_limit` (default 5) memories matching the newest person text go into that user message as a data block, never into `system`. The block is stored and put back byte for byte on every later request of the conversation, so the provider's prompt cache still hits. The search is bounded at 300 ms and fails open; the `x-commons-context` response header says what happened (`memory=2; status=ok`). Set `memory.enabled: false` to turn it off.
+
+A memory is `active`, `scheduled` (a value dated in the future) or `superseded` (an old value, kept as its own row and restorable). A save never overwrites: a value that conflicts supersedes the old one, which stays readable. Whether two values are the same, a conflict or distinct is decided by the judge model (`memory.judge_model`); when it is unreachable the save still completes and never supersedes.
+
+```bash
+npx commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded]
+npx commons memory show <id>                   # every column plus its audit trail
+npx commons memory search <query> [--project P]
+npx commons memory add --kind fact --title "deploy window" --content "Tuesdays" (--project P | --global) [--from 2026-11-01]
+npx commons memory delete <id>
+npx commons memory restore <id>                # a superseded value back to live
+npx commons memory move <id> (--project P | --global)
+```
+
+`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3.
+
+Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request.
 
 ## What is recorded, and what is masked
 
@@ -68,7 +90,7 @@ Each request row keeps the masked request and response bodies (`trajectory.store
 
 - Subscription login (Claude Code signed in with a claude.ai account, ChatGPT login): Commons replaces the inbound credential with a configured API key, so a client without one gets the provider's 401.
 - The OpenAI Responses API (`/v1/responses` is a 404).
-- Memory, routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
+- Reflection (memories written from conversations on their own), routing (`commons-auto`) and translation between the Anthropic and OpenAI formats: later milestones.
 - `commons check` runs the repository's private-material check only; it does not yet report configuration problems.
 
 ## Verified with

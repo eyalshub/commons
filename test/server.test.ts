@@ -248,4 +248,5 @@ test("a database throw before injection fails open: context.failed logged, clien
   await res.text();
   expect((c.mock.calls[0]!.body as Obj).messages).toEqual(body().messages);
   expect(c.logs).toContainEqual(expect.objectContaining({ code: "context.failed", owner: "commons", retry: "never" }));
+  expect(JSON.parse(rows()[0]!.delta_json)).toEqual({ kind: "user_text", text: "hi", context: { status: "error", items: [] } });
 });

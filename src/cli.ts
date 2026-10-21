@@ -9,13 +9,18 @@ import { Catalog } from "./catalog.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
-import { COMMONS_CONVERSATION, embed } from "./llm.ts";
-import { MemoryStore } from "./memory/store.ts";
+import { COMMONS_CONVERSATION, embed, type OwnCallDeps } from "./llm.ts";
+import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
+import { searchMemories } from "./memory/search.ts";
+import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore } from "./memory/store.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
 
-const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check`;
+const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
+       commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded] | show <id> | search <query> [--project P]
+       commons memory add --kind fact|preference|procedure|contact --title T --content C (--project P | --global) [--from YYYY-MM-DD]
+       commons memory delete <id> | restore <id> | move <id> (--project P | --global)`;
 
 function parse() {
   try {
@@ -28,6 +33,14 @@ function parse() {
     output: { type: "string" },
     "cache-read": { type: "string" },
       "cache-write": { type: "string" },
+      project: { type: "string" },
+      global: { type: "boolean", default: false },
+      unassigned: { type: "boolean", default: false },
+      state: { type: "string" },
+      kind: { type: "string" },
+      title: { type: "string" },
+      content: { type: "string" },
+      from: { type: "string" },
     },
   });
   } catch {
@@ -123,5 +136,83 @@ function check(): void {
   process.exit(spawnSync(process.execPath, [script, process.cwd()], { stdio: "inherit" }).status ?? 1);
 }
 
-const commands: Record<string, () => void> = { init, serve, cost, check };
+const KINDS = ["fact", "preference", "procedure", "contact"];
+const STATES = ["active", "scheduled", "superseded"];
+
+const line = (r: MemoryRow) => `${r.id}  ${r.state}  ${r.kind}  ${r.project ?? "global"}  ${r.valid_from}  ${r.title}: ${r.content.length > 80 ? `${r.content.slice(0, 80)}…` : r.content}`;
+
+/** --project P or --global, exactly one; usage otherwise. */
+function target(): string | null {
+  if (!!flags.project === flags.global) return fail(USAGE, 2);
+  return flags.project ?? null;
+}
+
+/** The own-call deps, an embedOf only when the embedding provider has its key, and a judge only when the judge model's provider has one. */
+function ownCalls(config: Config, store: RecordStore) {
+  const catalog = new Catalog(config);
+  const own: OwnCallDeps = { catalog, store, conversationId: COMMONS_CONVERSATION, log: (e) => console.error(JSON.stringify(e)) };
+  const e = config.memory.embedding;
+  const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
+  const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
+  const silent: Judge = async () => null;
+  const judge = judgeProvider && config.providers[judgeProvider]?.key ? makeJudge(own, config.memory.judge_model) : silent;
+  return { embedOf, judge };
+}
+
+async function memory(): Promise<void> {
+  const sub = arg;
+  const id = positionals[2];
+  if (!sub || !["list", "show", "search", "add", "delete", "restore", "move"].includes(sub)) return fail(USAGE, 2);
+  if (["show", "search", "delete", "restore", "move"].includes(sub) && !id) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true }); // only `add` and `search` may call a provider, and only with its key
+  const { dbPath, opts } = storage(config);
+  if (sub === "add") mkdirSync(opts.trajectoriesDir, { recursive: true });
+  else if (!existsSync(dbPath)) return fail(`no memories yet at ${dbPath}`);
+  const records = new RecordStore(openDb(dbPath), opts);
+  const store = new MemoryStore(records.db, (t) => records.mask(t));
+  const must = (memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
+  const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
+  try {
+    switch (sub) {
+      case "list": {
+        if ([!!flags.project, flags.global, flags.unassigned].filter(Boolean).length > 1) return fail(USAGE, 2);
+        if (flags.state && !STATES.includes(flags.state)) return fail(`--state: ${flags.state} is not one of ${STATES.join(", ")}`);
+        const project = flags.project ?? (flags.global ? null : undefined);
+        return print(store.list({ project, unassigned: flags.unassigned, state: flags.state as MemoryState | undefined }));
+      }
+      case "show": {
+        const row = must(id!);
+        for (const [k, v] of Object.entries(row)) console.log(`${k}: ${k === "embedding" ? (v ? `${(v as Float32Array).length} dims` : "null") : v ?? "null"}`);
+        console.log("audit:");
+        for (const a of store.audit(row.id)) console.log(`${a.at}  ${a.action}${a.reason ? `  ${a.reason}` : ""}`);
+        return;
+      }
+      case "search":
+        return print(await searchMemories(store, ownCalls(config, records).embedOf, { query: id!, project: flags.project ?? null }));
+      case "add": {
+        const project = target();
+        const { kind, title, content, from } = flags;
+        if (!kind || !title || !content) return fail(USAGE, 2);
+        if (!KINDS.includes(kind)) return fail(`--kind: ${kind} is not one of ${KINDS.join(", ")}`);
+        if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)))) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
+        const d = await saveMemory(
+          { store, ...ownCalls(config, records), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
+          { kind: kind as MemoryKind, title, content, project, recorded_by: "cli", ...(from ? { valid_from: from } : {}) },
+        );
+        return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);
+      }
+      case "delete":
+        must(id!);
+        return console.log(`deleted ${store.remove(id!, "cli").join(" ")}`);
+      case "restore":
+        return console.log(`restored ${store.restore(id!).id}`);
+      case "move":
+        return console.log(line(store.move(id!, target())));
+    }
+  } catch (e) {
+    fail((e as Error).message); // a store refusal: not found, wrong state
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

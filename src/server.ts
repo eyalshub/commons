@@ -108,8 +108,9 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
     } catch (e) {
       // fail open like applyContext itself: a busy database must not cost the client its request
       log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
+      ctx = { body, header: "memory=0; status=error", status: "error", items: [] };
     }
-    res.setHeader("x-commons-context", ctx?.header ?? "memory=0; status=error"); // merged into forward's writeHead
+    res.setHeader("x-commons-context", ctx.header); // merged into forward's writeHead
   }
 
   // 5. forward; the inbound credential is dropped here. A client disconnect before the response ends aborts the upstream
