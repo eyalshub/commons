@@ -2,3 +2,6 @@ node_modules
 *.db
 .commons/
 commons.yaml
+.env
+.env.*
+!.env.example
