@@ -7,6 +7,14 @@ type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownM
 
 const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usage_output, cache_read: r.cache_read, cache_write: r.cache_write });
 
+/** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived, still NULL in storage and on the table. */
+const NO_FIELD: Record<string, (keyof Usage)[]> = { chat_completions: ["cache_read", "cache_write"], embeddings: ["output", "cache_read", "cache_write"] };
+function pricedUsage(r: RequestRow): Usage {
+  const u = usageOf(r);
+  if (u.input !== null) for (const k of NO_FIELD[r.endpoint] ?? []) u[k] ??= 0;
+  return u;
+}
+
 const FIELDS = [["input", "in"], ["output", "out"], ["cache_read", "cache_read"], ["cache_write", "cache_write"]] as const;
 
 /** A price field is missing for usage the row has (NULL usage counts as needing it): the row cannot be priced, never priced as zero. */
@@ -25,11 +33,12 @@ export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: P
     if (r.endpoint === "count_tokens") continue; // a token count has no usage and is never spend
     const price = catalog.price(r.served_model);
     const usage = usageOf(r);
+    const priced = pricedUsage(r);
     const merged = override ? { ...price, ...override } : price;
-    const computed = compute(usage, merged);
+    const computed = compute(priced, merged);
     const reported = r.cost_usd;
     const cost = reported ?? computed;
-    if (reported === null && priceGap(usage, merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
+    if (reported === null && priceGap(priced, merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
     if (cost !== null) result[r.origin === "commons" ? "overhead" : "agent"] += cost;
   }

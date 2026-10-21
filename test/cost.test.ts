@@ -10,10 +10,12 @@ import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 const config: Config = {
   port: 0,
   data_dir: ".",
-  providers: { anthropic: { kind: "anthropic", key: "k" } },
+  providers: { anthropic: { kind: "anthropic", key: "k" }, openai: { kind: "openai", key: "k" } },
   models: [
     { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced", price: { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 } },
     { name: "claude-haiku-4-5", provider: "anthropic", tier: "fast", price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } },
+    { name: "gpt-5-mini", provider: "openai", tier: "fast", price: { in: 0.25, out: 2, cache_read: 0.025 } },
+    { name: "text-embedding-3-small", provider: "openai", tier: "fast", price: { in: 0.02 } },
   ],
   aliases: {},
   defaults: { anthropic: "anthropic" },
@@ -153,4 +155,47 @@ test("count_tokens rows are left out of the table, the totals and unknownModels"
   expect(r.lines.map((l) => l.seq)).toEqual([1]);
   expect(r.unknownModels).toEqual([]);
   expect(renderCostTable(r)).not.toMatch(/mystery-9/);
+});
+
+const gpt = { endpoint: "chat_completions", served_model: "gpt-5-mini", cache_read: null, cache_write: null } as const;
+
+test("chat_completions row with input/output and NULL cache fields is priced from in/out (gpt price without cache_write)", () => {
+  const r = priceRequests([row(1, gpt)], catalog);
+  // 1000*0.25 + 200*2 = 650 µ$
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00065, 9);
+  expect(r.lines[0]!.unknown).toBe(false);
+  expect(r.agent).toBeCloseTo(0.00065, 9);
+  expect(r.unknownModels).toEqual([]);
+});
+
+test("chat_completions row with every usage field NULL (stream died) stays unknown", () => {
+  const r = priceRequests([row(1, { ...gpt, usage_input: null, usage_output: null })], catalog);
+  expect(r.lines[0]!.unknown).toBe(true);
+  expect(r.unknownModels).toEqual(["gpt-5-mini"]);
+});
+
+test("messages row with NULL cache_write stays unknown (Anthropic reports the field)", () => {
+  const r = priceRequests([row(1, { cache_write: null })], catalog);
+  expect(r.lines[0]!.unknown).toBe(true);
+  expect(r.agent).toBe(0);
+});
+
+test("embeddings row with input only is priced from in; its model is not in unknownModels", () => {
+  const r = priceRequests([row(1, { endpoint: "embeddings", origin: "commons", served_model: "text-embedding-3-small", usage_input: 4000, usage_output: null, cache_read: null, cache_write: null })], catalog);
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00008, 9);
+  expect(r.overhead).toBeCloseTo(0.00008, 9);
+  expect(r.unknownModels).toEqual([]);
+});
+
+test("the table still prints - for the NULL fields of a priced row", () => {
+  const r = priceRequests([row(1, gpt)], catalog);
+  expect(r.lines[0]!.usage).toEqual({ input: 1000, output: 200, cache_read: null, cache_write: null });
+  expect(renderCostTable(r).split("\n")[1]).toMatch(/^\s*1\s+gpt-5-mini\s+1000\s+200\s+-\s+-\s+\$0\.000650$/);
+});
+
+test("a reported cost still wins over the computed one", () => {
+  const r = priceRequests([row(1, { ...gpt, cost_usd: 0.01 })], catalog);
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00065, 9);
+  expect(r.lines[0]!.reported).toBe(0.01);
+  expect(r.agent).toBe(0.01);
 });
