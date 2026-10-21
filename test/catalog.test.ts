@@ -68,3 +68,22 @@ test("price returns undefined for an uncatalogued model", () => {
   expect(cat.price("claude-opus-5")).toBeUndefined();
   expect(cat.price("gpt-x")).toBeUndefined();
 });
+
+const kinded = new Catalog({ ...config, models: [{ name: "gpt-6", provider: "openrouter", tier: "balanced" }, ...config.models] });
+
+test("pick alias: anthropic format skips an openai-kind first-of-tier model; openai format takes it", () => {
+  expect(kinded.resolve("commons-auto", "anthropic").model).toBe("claude-sonnet-5");
+  expect(kinded.resolve("commons-auto", "openai")).toMatchObject({ model: "gpt-6", providerName: "openrouter", source: "alias" });
+});
+
+test("pick alias with no tier model of the client's kind throws the M5 message; a model alias is not filtered", () => {
+  expect(() => cat.resolve("commons-auto", "openai")).toThrow(CatalogError);
+  expect(() => cat.resolve("commons-auto", "openai")).toThrow("aliases.commons-auto: no catalog model with tier balanced for openai clients until translation (M5)");
+  expect(cat.resolve("commons-fixed", "anthropic").model).toBe("deepseek/deepseek-v4-flash");
+});
+
+test("has: true for a catalog name, false for an alias or unknown name", () => {
+  expect(cat.has("claude-opus-5")).toBe(true);
+  expect(cat.has("commons-auto")).toBe(false);
+  expect(cat.has("gpt-x")).toBe(false);
+});

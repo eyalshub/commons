@@ -248,3 +248,12 @@ test("schema has reflection_runs and memory_saves; failure check rejects 'other'
   const idx = db.prepare("select name from sqlite_master where type = 'index' and name = 'reflection_runs_conv'").all();
   expect(idx).toHaveLength(1);
 });
+
+test("switchedFrom and compareGroup are written to switched_from and compare_group; absent → NULL", () => {
+  const { db, store } = setup();
+  const a = store.write(record({ switchedFrom: "claude-opus-4", compareGroup: "cg_1" }));
+  const b = store.write(record());
+  const get = (id: string) => db.prepare("select switched_from, compare_group from requests where id = ?").get(id);
+  expect(get(a.requestId)).toEqual({ switched_from: "claude-opus-4", compare_group: "cg_1" });
+  expect(get(b.requestId)).toEqual({ switched_from: null, compare_group: null });
+});

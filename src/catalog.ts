@@ -30,15 +30,26 @@ export class Catalog {
 
     const alias = aliases[name];
     if (alias) {
-      const entry = alias.model ? models.find((m) => m.name === alias.model) : models.find((m) => m.tier === alias.pick);
+      // a pick takes only models the client's format can talk to until M5 translates (D2); a named model is the user's call
+      const entry = alias.model
+        ? models.find((m) => m.name === alias.model)
+        : models.find((m) => m.tier === alias.pick && providers[m.provider]?.kind === format);
       const r = found(entry, "alias");
-      if (!r) throw new CatalogError(`aliases.${name}: no catalog model ${alias.model ? `named ${alias.model}` : `with tier ${alias.pick}`}`);
+      if (!r)
+        throw new CatalogError(
+          `aliases.${name}: no catalog model ${alias.model ? `named ${alias.model}` : `with tier ${alias.pick} for ${format} clients until translation (M5)`}`,
+        );
       return r;
     }
 
     const providerName = defaults[format];
     if (!providerName) throw new CatalogError(`model ${name} is not in the catalog and defaults.${format} is not set`);
     return { requested: name, model: name, providerName, provider: providers[providerName], entry: undefined, source: "passthrough" };
+  }
+
+  /** A catalog entry with exactly that name (aliases and passthrough names are not entries). */
+  has(model: string): boolean {
+    return this.config.models.some((m) => m.name === model);
   }
 
   price(model: string): Price | undefined {

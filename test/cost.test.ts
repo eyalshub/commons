@@ -28,7 +28,7 @@ function row(seq: number, over: Partial<RequestRow> = {}): RequestRow {
     requested_model: "claude-sonnet-5", served_model: "claude-sonnet-5", served_provider: "anthropic", stream: 1,
     request_json: null, response_json: null, delta_json: null,
     usage_input: 1000, usage_output: 200, cache_read: 9000, cache_write: 500, cost_usd: null,
-    first_byte_ms: null, duration_ms: 1, stop_reason: "end_turn", turn_id: null, error_json: null, ...over,
+    first_byte_ms: null, duration_ms: 1, stop_reason: "end_turn", turn_id: null, switched_from: null, compare_group: null, error_json: null, ...over,
   };
 }
 

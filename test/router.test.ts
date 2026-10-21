@@ -1,0 +1,80 @@
+import { test, expect } from "vitest";
+import { Catalog } from "../src/catalog.ts";
+import type { Config, ModelEntry } from "../src/config.ts";
+import { openDb } from "../src/db.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, route } from "../src/router.ts";
+
+const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
+const OPUS: ModelEntry = { name: "claude-opus-5", provider: "anthropic", tier: "balanced" };
+
+function catalog(models: ModelEntry[]): Catalog {
+  return new Catalog({
+    port: 0, data_dir: "/tmp/commons",
+    providers: { anthropic: { kind: "anthropic", key: "a" } },
+    models,
+    aliases: { [AUTO_ALIAS]: { pick: "balanced" } },
+    defaults: { anthropic: "anthropic" },
+    memory: { enabled: false, quiet_minutes: 15, judge_model: "x", reflection_model: "x", max_memories_per_pass: 5, inject_limit: 5 },
+    trajectory: { store_bodies: "full", mask_secrets: true },
+  } as Config);
+}
+
+const T0 = "2026-10-21T10:00:00.000Z";
+const later = (ms: number) => new Date(Date.parse(T0) + ms).toISOString();
+
+function setup(bound: string | null = null, boundAt: string | null = null) {
+  const db = openDb(":memory:");
+  db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at, bound_model, bound_at) values ('cv_1', 'k', 'claude_code', ?, ?, ?, ?)").run(T0, T0, bound, boundAt);
+  const binding = () => db.prepare("select bound_model, bound_at from conversations where id = 'cv_1'").get();
+  return { db, binding };
+}
+const auto = (now: string) => ({ name: AUTO_ALIAS, format: "anthropic" as const, conversationId: "cv_1", now });
+
+test("a non-auto name resolves statelessly and leaves bound_model untouched", () => {
+  const { db, binding } = setup("claude-opus-5", T0);
+  const r = route(db, catalog([SONNET, OPUS]), { name: "claude-sonnet-5", format: "anthropic", conversationId: "cv_1", now: later(1000) });
+  expect(r).toMatchObject({ resolved: { model: "claude-sonnet-5", source: "catalog" }, switchedFrom: null });
+  expect(binding()).toEqual({ bound_model: "claude-opus-5", bound_at: T0 });
+});
+
+test("first commons-auto request binds the tier pick; bound_at = now; switchedFrom null", () => {
+  const { db, binding } = setup();
+  const r = route(db, catalog([SONNET, OPUS]), auto(T0));
+  expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "claude-sonnet-5", source: "alias" }, switchedFrom: null });
+  expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
+});
+
+test("a later request keeps the bound model after the catalog gains a new first-of-tier model, and slides bound_at", () => {
+  const { db, binding } = setup("claude-sonnet-5", T0);
+  const r = route(db, catalog([OPUS, SONNET]), auto(later(BINDING_TTL_MS)));
+  expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "claude-sonnet-5", source: "alias" }, switchedFrom: null });
+  expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: later(BINDING_TTL_MS) });
+});
+
+test("bound model removed from the catalog → re-pick, switchedFrom = the old name", () => {
+  const { db, binding } = setup("claude-sonnet-4", T0);
+  const r = route(db, catalog([OPUS]), auto(later(1000)));
+  expect(r).toMatchObject({ resolved: { model: "claude-opus-5" }, switchedFrom: "claude-sonnet-4" });
+  expect(binding()).toEqual({ bound_model: "claude-opus-5", bound_at: later(1000) });
+});
+
+test("binding idle 25 h → re-pick; same model → switchedFrom null; other model → switchedFrom set", () => {
+  const h25 = later(25 * 3_600_000);
+  const same = setup("claude-sonnet-5", T0);
+  expect(route(same.db, catalog([SONNET, OPUS]), auto(h25))).toMatchObject({ resolved: { model: "claude-sonnet-5" }, switchedFrom: null });
+  expect(same.binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: h25 });
+  const other = setup("claude-sonnet-5", T0);
+  expect(route(other.db, catalog([OPUS, SONNET]), auto(h25))).toMatchObject({ resolved: { model: "claude-opus-5" }, switchedFrom: "claude-sonnet-5" });
+});
+
+test("bind with a stale old value changes nothing and returns the current bound model (Review Focus 1)", () => {
+  const { db, binding } = setup();
+  expect(bind(db, "cv_1", null, "claude-sonnet-5", T0)).toBe("claude-sonnet-5");
+  expect(bind(db, "cv_1", null, "claude-opus-5", later(1))).toBe("claude-sonnet-5");
+  expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
+});
+
+test("route on a missing conversation row throws", () => {
+  const { db } = setup();
+  expect(() => route(db, catalog([SONNET]), { ...auto(T0), conversationId: "cv_none" })).toThrow("conversation cv_none not found");
+});

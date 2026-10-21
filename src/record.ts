@@ -32,6 +32,8 @@ export type RequestRecord = {
   durationMs: number;
   stopReason: string | null;
   error: TypedError | null;
+  switchedFrom?: string | null; // absent = NULL
+  compareGroup?: string | null;
 };
 export type ConversationRow = {
   id: string;
@@ -69,6 +71,8 @@ export type RequestRow = {
   duration_ms: number;
   stop_reason: string | null;
   turn_id: string | null;
+  switched_from: string | null;
+  compare_group: string | null;
   error_json: string | null;
 };
 
@@ -79,8 +83,9 @@ const UPSERT_CONVERSATION = `insert into conversations(id, session_id, conversat
   on conflict(id) do update set last_at = excluded.last_at, request_count = request_count + 1, project = coalesce(project, excluded.project)
   returning request_count`;
 const INSERT_REQUEST = `insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream,
-  request_json, response_json, delta_json, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, error_json)
-  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  request_json, response_json, delta_json, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, error_json,
+  switched_from, compare_group)
+  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 /** Response content blocks for the JSONL line: Anthropic `content`, else the first OpenAI choice's message, else none. */
 function contentOf(response: unknown): unknown[] {
@@ -154,6 +159,7 @@ export class RecordStore {
         opts.storeBodies === "none" ? null : deltaJson,
         rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.costUsd,
         rec.firstByteMs, rec.durationMs, rec.stopReason, rec.error ? this.json(rec.error) : null, // masked: upstream.unreachable carries the fetch message
+        rec.switchedFrom ?? null, rec.compareGroup ?? null,
       );
       line.seq = seq;
       mkdirSync(opts.trajectoriesDir, { recursive: true });
