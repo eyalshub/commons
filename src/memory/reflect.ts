@@ -215,8 +215,10 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     if (run.failure === null || run.failure === "parse") {
       db.prepare("update conversations set reflected_through = ?, last_failure = ? where id = ?").run(run.to_turn, run.failure, conversationId);
     } else {
-      const recent = db.prepare("select failure from reflection_runs where conversation_id = ? and from_turn = ? order by rowid desc limit ?").all(conversationId, run.from_turn, PARK_AFTER) as { failure: string | null }[];
-      if (recent.length === PARK_AFTER && recent.every((r) => r.failure === "save" || r.failure === "call"))
+      // Parks at every PARK_AFTER-th failure in a row on this from_turn, so after an un-park (`reflect --now`) the count starts over.
+      const recent = db.prepare("select failure from reflection_runs where conversation_id = ? and from_turn = ? order by rowid desc").all(conversationId, run.from_turn) as { failure: string | null }[];
+      const streak = recent.findIndex((r) => r.failure !== "save" && r.failure !== "call");
+      if ((streak < 0 ? recent.length : streak) % PARK_AFTER === 0)
         db.prepare("update conversations set last_failure = ? where id = ?").run(run.failure, conversationId);
     }
     db.exec("commit");

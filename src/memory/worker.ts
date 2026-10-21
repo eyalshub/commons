@@ -1,0 +1,122 @@
+import type { DatabaseSync } from "node:sqlite";
+import { COMMONS_CONVERSATION } from "../llm.ts";
+import type { TypedError } from "../record.ts";
+import { reflectConversation, type ReflectDeps, type ReflectionRun } from "./reflect.ts";
+import { saveMemory, type SaveDeps } from "./save.ts";
+import { MemoryStore, type MemoryInput } from "./store.ts";
+
+export const STALE_CLAIM_MS = 600_000;
+
+const before = (now: string, ms: number) => new Date(Date.parse(now) - ms).toISOString();
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The conversation to reflect next (spec §10.5 step 1): new turns, quiet since its last client request, not parked, not claimed; oldest quiet first. */
+export function pickConversation(db: DatabaseSync, now: string, quietMinutes: number): string | null {
+  const row = db
+    .prepare(
+      `select c.id from conversations c
+       join (select conversation_id, max(at) as quiet from requests where origin = 'client' group by conversation_id) q on q.conversation_id = c.id
+       where c.id != ? and coalesce(c.last_failure, '') not in ('save', 'call')
+         and exists (select 1 from turns t where t.conversation_id = c.id and t.idx > c.reflected_through)
+         and q.quiet < ? and (c.reflecting_since is null or c.reflecting_since < ?)
+       order by q.quiet, c.id limit 1`,
+    )
+    .get(COMMONS_CONVERSATION, before(now, quietMinutes * 60_000), before(now, STALE_CLAIM_MS)) as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
+/** One conditional update, so of two claimers (also in two processes) exactly one wins; a claim older than 10 minutes is retaken. */
+export function claim(db: DatabaseSync, conversationId: string, now: string): boolean {
+  return (
+    db.prepare("update conversations set reflecting_since = ? where id = ? and (reflecting_since is null or reflecting_since < ?)").run(now, conversationId, before(now, STALE_CLAIM_MS))
+      .changes === 1
+  );
+}
+
+export function release(db: DatabaseSync, conversationId: string): void {
+  db.prepare("update conversations set reflecting_since = null where id = ?").run(conversationId);
+}
+
+export type Maintenance = { promoted: number; savedFromSchedule: number; expired: number; failed: number };
+
+/** Spec §10.6: linked due rows promote directly; parentless ones go through the save (§10.2) and are then dropped; old superseded rows expire. */
+export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, today: string, log: (e: TypedError) => void): Promise<Maintenance> {
+  const raw = new MemoryStore(db, (t) => t); // stored text is already masked; masking it again degrades it (memory-store.md §3)
+  const promoted = raw.promoteDue(today).length;
+  let savedFromSchedule = 0;
+  let failed = 0;
+  for (const row of raw.dueUnlinked(today)) {
+    const input: MemoryInput = { kind: row.kind, title: row.title, content: row.content, project: row.project, valid_from: row.valid_from, confidence: row.confidence };
+    if (row.recorded_by !== null) input.recorded_by = row.recorded_by;
+    if (row.source_conversation_id !== null) input.source_conversation_id = row.source_conversation_id;
+    try {
+      await saveMemory({ ...save, store: raw }, input);
+      raw.dropPromoted(row.id);
+      savedFromSchedule++;
+    } catch (e) {
+      // The row stays scheduled; next hour's retry is an exact repeat of what was saved, so it comes back unchanged.
+      log({ code: "memory.promote_failed", owner: "commons", retry: "backoff", message: messageOf(e) });
+      failed++;
+    }
+  }
+  return { promoted, savedFromSchedule, expired: raw.expireSuperseded(today), failed };
+}
+
+export type WorkerDeps = { reflect: ReflectDeps; save: Omit<SaveDeps, "store">; quietMinutes: number; log: (e: TypedError | ReflectionRun | Maintenance) => void };
+
+/** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`. All work runs one piece at a time. */
+export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainMs?: number } = {}): { stop: () => Promise<void>; tick: () => Promise<void> } {
+  const { pollMs = 60_000, maintainMs = 3_600_000 } = opts;
+  const { db } = deps.reflect;
+  let stopped = false;
+  let running: Promise<void> = Promise.resolve();
+  const timers = new Set<NodeJS.Timeout>();
+  const serial = (work: () => Promise<void>) =>
+    (running = running.then(work).catch((e) => deps.log({ code: "reflection.tick_failed", owner: "commons", retry: "unknown", message: messageOf(e) })));
+  const maintainOnce = async () => deps.log(await maintain(db, deps.save, deps.reflect.today(), deps.log));
+  const reflectOnce = async () => {
+    const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
+    if (id && claim(db, id, deps.reflect.now())) {
+      try {
+        await reflectConversation(deps.reflect, id);
+      } finally {
+        release(db, id);
+      }
+    }
+  };
+  // Each run schedules the next after it ends, so a slow pass never stacks up behind its own timer.
+  const every = (work: () => Promise<void>, ms: number) => {
+    const next = () => {
+      if (stopped) return;
+      const t = setTimeout(() => {
+        timers.delete(t);
+        void serial(work).then(next);
+      }, ms).unref();
+      timers.add(t);
+    };
+    return next;
+  };
+  void serial(maintainOnce).then(every(maintainOnce, maintainMs));
+  every(reflectOnce, pollMs)();
+  return {
+    tick: () => serial(reflectOnce),
+    stop: async () => {
+      stopped = true;
+      for (const t of timers) clearTimeout(t);
+      await running;
+    },
+  };
+}
+
+/** `commons reflect --now`: ignores quiet, un-parks (a fresh start for the park count, reflect.ts), and refuses a conversation another pass holds. */
+export async function reflectNow(deps: WorkerDeps, conversationId: string): Promise<ReflectionRun | null> {
+  const { db } = deps.reflect;
+  if (!db.prepare("select 1 from conversations where id = ?").get(conversationId)) throw new Error(`conversation ${conversationId} not found`);
+  if (!claim(db, conversationId, deps.reflect.now())) throw new Error(`conversation ${conversationId} is being reflected`);
+  try {
+    db.prepare("update conversations set last_failure = null where id = ? and last_failure in ('save', 'call')").run(conversationId);
+    return await reflectConversation(deps.reflect, conversationId);
+  } finally {
+    release(db, conversationId);
+  }
+}
