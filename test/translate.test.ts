@@ -1,7 +1,12 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { forward } from "../src/forward.ts";
+import { sseEvents } from "../src/sse.ts";
 import { toOpenAIRequest } from "../src/translate/openai.ts";
 import { anthropicUsage, stopReason, toAnthropicError, toAnthropicMessage } from "../src/translate/anthropic.ts";
+import { anthropicStream } from "../src/translate/stream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 
 type Obj = Record<string, any>;
@@ -278,4 +283,166 @@ test("toAnthropicError: OpenAI error JSON → Anthropic envelope with the status
   const long = "<html>" + "x".repeat(1000);
   expect(JSON.parse(toAnthropicError(502, long)).error.message).toBe(long.slice(0, 500));
   expect(JSON.parse(toAnthropicError(400, "{}")).error.message).toBe("{}");
+});
+
+// --- Task 3: OpenAI stream → Anthropic SSE frames -------------------------------
+
+const chunk = (delta: Obj, finish_reason: string | null = null, extra: Obj = {}): Obj => ({ id: "chatcmpl_s", object: "chat.completion.chunk", model: "gpt-x", choices: [{ index: 0, delta, finish_reason }], ...extra });
+const usageChunk = (usage: Obj): Obj => ({ id: "chatcmpl_s", object: "chat.completion.chunk", model: "gpt-x", choices: [], usage });
+const parse = (frame: string): { event: string; data: Obj } => {
+  const m = /^event: (\S+)\ndata: (.*)\n\n$/s.exec(frame);
+  if (!m) throw new Error(`not an SSE frame: ${frame}`);
+  return { event: m[1]!, data: JSON.parse(m[2]!) };
+};
+const run = (events: (Obj | "[DONE]")[], model = "claude-x"): { frames: string[]; evs: { event: string; data: Obj }[] } => {
+  const t = anthropicStream(model);
+  const frames = events.flatMap((e) => t.feed(e));
+  return { frames, evs: frames.map(parse) };
+};
+/** Review Focus 3: message_start first; blocks start → deltas → stop with indexes 0, 1, 2… and one open at a time. */
+function expectLegal(evs: { event: string; data: Obj }[]) {
+  expect(evs[0]!.event).toBe("message_start");
+  let open: number | null = null;
+  let next = 0;
+  for (const { event, data } of evs.slice(1)) {
+    expect(data.type).toBe(event);
+    if (event === "content_block_start") { expect(open).toBeNull(); expect(data.index).toBe(next++); open = data.index; }
+    else if (event === "content_block_delta") expect(data.index).toBe(open);
+    else if (event === "content_block_stop") { expect(data.index).toBe(open); open = null; }
+    else if (event === "message_delta" || event === "message_stop") expect(open).toBeNull();
+  }
+}
+
+test("text stream: message_start, one text block start/deltas/stop, message_delta end_turn with usage, message_stop", () => {
+  const { evs } = run([
+    chunk({ role: "assistant" }),
+    chunk({ content: "Hel" }),
+    chunk({ content: "lo" }),
+    chunk({}, "stop"),
+    usageChunk({ prompt_tokens: 12, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 4 } }),
+    "[DONE]",
+  ]);
+  expect(evs).toEqual([
+    { event: "message_start", data: { type: "message_start", message: { id: "msg_chatcmpl_s", type: "message", role: "assistant", model: "claude-x", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } } },
+    { event: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } },
+    { event: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } } },
+    { event: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } } },
+    { event: "content_block_stop", data: { type: "content_block_stop", index: 0 } },
+    { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { input_tokens: 8, output_tokens: 2, cache_read_input_tokens: 4, cache_creation_input_tokens: 0 } } },
+    { event: "message_stop", data: { type: "message_stop" } },
+  ]);
+  expectLegal(evs);
+});
+
+test("text then two tool calls with arguments in pieces: blocks 0,1,2, one open at a time, partial_json concatenates to the arguments", () => {
+  const { evs } = run([
+    chunk({ role: "assistant", content: "Reading." }),
+    chunk({ tool_calls: [{ index: 0, id: "call_a", type: "function", function: { name: "Read", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '{"pa' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: 'th":"a"}' } }] }),
+    chunk({ tool_calls: [{ index: 1, id: "call_b", type: "function", function: { name: "Bash", arguments: '{"cmd":' } }] }),
+    chunk({ tool_calls: [{ index: 1, function: { arguments: '"ls"}' } }] }),
+    chunk({}, "tool_calls"),
+    "[DONE]",
+  ]);
+  expectLegal(evs);
+  const starts = evs.filter((e) => e.event === "content_block_start").map((e) => e.data.content_block);
+  expect(starts).toEqual([
+    { type: "text", text: "" },
+    { type: "tool_use", id: "call_a", name: "Read", input: {} },
+    { type: "tool_use", id: "call_b", name: "Bash", input: {} },
+  ]);
+  const json = (i: number) => evs.filter((e) => e.event === "content_block_delta" && e.data.index === i).map((e) => e.data.delta.partial_json).join("");
+  expect(JSON.parse(json(1))).toEqual({ path: "a" });
+  expect(JSON.parse(json(2))).toEqual({ cmd: "ls" });
+  expect(evs.filter((e) => e.event === "content_block_delta" && e.data.delta.type === "input_json_delta" && e.data.delta.partial_json === "")).toEqual([]);
+  expect(evs.at(-2)!.data.delta.stop_reason).toBe("tool_use");
+});
+
+test("finish_reason tool_calls → stop_reason tool_use; length → max_tokens", () => {
+  const stop = (finish: string) => run([chunk({ content: "x" }), chunk({}, finish), "[DONE]"]).evs.find((e) => e.event === "message_delta")!.data.delta.stop_reason;
+  expect(stop("tool_calls")).toBe("tool_use");
+  expect(stop("length")).toBe("max_tokens");
+});
+
+test("no [DONE] → no content_block_stop for the open block and no message_stop (Review Focus 3)", () => {
+  const { evs } = run([chunk({ content: "partial" }), chunk({}, "stop"), usageChunk({ prompt_tokens: 1, completion_tokens: 1 })]);
+  expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta"]);
+});
+
+test("a mid-stream error event emits event: error and nothing after it", () => {
+  const t = anthropicStream("claude-x");
+  const frames = [chunk({ content: "so far" }), { id: "chatcmpl_s", error: { code: 502, message: "provider died" }, choices: [{ index: 0, delta: {}, finish_reason: "error" }] }].flatMap((e) => t.feed(e));
+  const evs = frames.map(parse);
+  expect(evs.at(-1)).toEqual({ event: "error", data: { type: "error", error: { type: "api_error", message: "provider died" } } });
+  expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta", "error"]);
+  expect([t.feed(chunk({ content: "more" })), t.feed("[DONE]")]).toEqual([[], []]);
+});
+
+test("a tool call without id gets toolu_<n>_<message id>; reasoning deltas emit nothing", () => {
+  const { evs } = run([
+    chunk({ role: "assistant", reasoning: "thinking..." }),
+    chunk({ reasoning_content: "more thinking" }),
+    chunk({ content: "ok" }),
+    chunk({ tool_calls: [{ index: 0, function: { name: "Read", arguments: "{}" } }] }),
+    chunk({}, "tool_calls"),
+    "[DONE]",
+  ]);
+  expect(evs.map((e) => e.event)).toEqual([
+    "message_start", "content_block_start", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop",
+  ]);
+  expect(evs[4]!.data.content_block).toEqual({ type: "tool_use", id: "toolu_1_msg_chatcmpl_s", name: "Read", input: {} });
+  expect(JSON.stringify(evs)).not.toContain("thinking");
+  expect(run(["[DONE]"]).evs.map((e) => e.event)).toEqual(["message_start", "message_delta", "message_stop"]);
+});
+
+test("every frame parses as SSE with sseEvents and JSON data; the frames re-assembled by forward's Anthropic assembler equal toAnthropicMessage of the same answer", async () => {
+  const message = { role: "assistant", content: "Two calls.", tool_calls: [
+    { id: "call_a", type: "function", function: { name: "Read", arguments: '{"path":"a.sh"}' } },
+    { id: "call_b", type: "function", function: { name: "Bash", arguments: "" } },
+  ] };
+  const usage = { prompt_tokens: 40, completion_tokens: 9, prompt_tokens_details: { cached_tokens: 30 } };
+  // the mock's own OpenAI stream shape, parsed as forward parses it
+  const upstream = [
+    chunk({ role: "assistant" }),
+    chunk({ content: message.content }),
+    ...message.tool_calls.map((t, index) => chunk({ tool_calls: [{ index, ...t }] })),
+    chunk({}, "tool_calls"),
+    usageChunk(usage),
+    "[DONE]" as const,
+  ];
+  const { frames } = run(upstream);
+  const toBytes = (parts: string[]) => new ReadableStream<Uint8Array>({ start(c) { for (const p of parts) c.enqueue(Buffer.from(p)); c.close(); } });
+  const parsed: { event?: string; data: string }[] = [];
+  for await (const ev of sseEvents(toBytes(frames))) parsed.push(ev);
+  expect(parsed.length).toBe(frames.length);
+  for (const ev of parsed) expect(JSON.parse(ev.data).type).toBe(ev.event);
+
+  // forward against an anthropic-kind upstream that sends the translated frames: its private assembler builds the message
+  const server = createServer((_req, res) => {
+    _req.resume();
+    _req.on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); for (const f of frames) res.write(f); res.end(); });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const sink = { writeHead() {}, write() {}, end() {} };
+    const cap = await forward(
+      {
+        resolved: { requested: "claude-x", model: "claude-x", providerName: "a", provider: { kind: "anthropic", key: "sk-test-provider-key", url }, source: "catalog" },
+        format: "anthropic",
+        body: { model: "claude-x", stream: true, messages: [{ role: "user", content: "hi" }] },
+        headers: { "content-type": "application/json" },
+        signal: new AbortController().signal,
+      },
+      sink,
+    );
+    expect(cap.error).toBeNull();
+    expect(cap.parseFault).toBeNull();
+    expect(cap.responseBody).toEqual(toAnthropicMessage({ id: "chatcmpl_s", choices: [{ index: 0, message, finish_reason: "tool_calls" }], usage }, "claude-x"));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
