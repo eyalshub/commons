@@ -118,7 +118,8 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
     if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
     return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
   }
-  return done("created", store.insert(incoming, vector).id);
+  // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, promoteDue makes it active.
+  return done("created", store.insert(incoming, vector, incoming.valid_from! > today ? "scheduled" : "active").id);
 }
 
 /** The configured judge model through `complete`; null on any throw (timeout, abort, bad response) or unreadable answer. */

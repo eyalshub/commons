@@ -292,3 +292,66 @@ test("cli: memory list --unassigned shows only _unassigned rows", () => {
   expect(run(dir, "memory", "list", "--state", "superseded").stdout).toBe("");
   expect(run(dir, "memory", "list", "--state", "gone").status).toBe(1);
 });
+
+test("cli: memory delete then restore brings back the live row and its history; restore of a never-deleted id exits 1", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "Tuesdays", "--project", "shop").stdout);
+  const db = openDb(join(dir, "commons.db"));
+  const { superseded } = new MemoryStore(db, (t) => t).supersede(id, { kind: "fact", title: "deploy window", content: "Thursdays", project: "shop" }, null, "conflict");
+  db.close();
+  const listed = run(dir, "memory", "list").stdout;
+  expect(run(dir, "memory", "delete", id).status).toBe(0);
+  const r = run(dir, "memory", "restore", id);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toMatch(new RegExp(`^undeleted ${id} ${superseded.id}$`, "m"));
+  expect(run(dir, "memory", "list").stdout).toBe(listed);
+  expect(run(dir, "memory", "search", "thursdays", "--project", "shop").stdout).toMatch(new RegExp(`^${id}  active`));
+  const never = run(dir, "memory", "restore", "mem_0000000000000000");
+  expect(never.status).toBe(1);
+  expect(never.stderr.trim()).toMatch(/^memory mem_0000000000000000 not found/);
+});
+
+test("cli: memory move refuses a superseded row and _unassigned; add refuses _unassigned and an impossible date", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global").stdout);
+  const db = openDb(join(dir, "commons.db"));
+  const { superseded } = new MemoryStore(db, (t) => t).supersede(id, { kind: "fact", title: "deploy window", content: "Thursdays", project: null }, null, "conflict");
+  db.close();
+  const m = run(dir, "memory", "move", superseded.id, "--project", "shop");
+  expect(m.status).toBe(1);
+  expect(m.stderr.trim()).toBe(`memory ${superseded.id} is superseded; move the live row, its history follows`);
+  for (const r of [run(dir, "memory", "move", id, "--project", "_unassigned"), add(dir, "--title", "x", "--content", "y", "--project", "_unassigned")]) {
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/--project: _unassigned is reserved/);
+  }
+  const bad = add(dir, "--title", "x", "--content", "y", "--global", "--from", "2026-02-30");
+  expect(bad.status).toBe(1);
+  expect(bad.stderr).toMatch(/--from: 2026-02-30 is not a YYYY-MM-DD date/);
+  expect(run(dir, "memory", "list").stdout.trim().split("\n")).toHaveLength(2);
+});
+
+test("cli: memory add --from a future date with a new title stores it scheduled", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const a = add(dir, "--title", "code freeze", "--content", "starts in 2099", "--global", "--from", "2099-01-01");
+  expect(a.status).toBe(0);
+  expect(run(dir, "memory", "list").stdout).toMatch(new RegExp(`^${idOf(a.stdout)}  scheduled  fact  global  2099-01-01  `));
+});
+
+test("cli: memory list on a database locked by another writer exits 1 with one line, no stack trace", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global");
+  const db = openDb(join(dir, "commons.db"));
+  db.exec("begin exclusive");
+  try {
+    const r = run(dir, "memory", "list");
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toMatch(/^database is locked$/);
+  } finally {
+    db.exec("rollback");
+    db.close();
+  }
+});

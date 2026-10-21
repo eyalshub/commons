@@ -88,10 +88,10 @@ export class MemoryStore {
     }
   }
 
-  private writeAudit(memoryId: string, action: string, reason: string | null, before: MemoryRow | undefined, after: MemoryRow | undefined): void {
+  private writeAudit(memoryId: string, action: string, reason: string | null, before: MemoryRow | undefined, after: MemoryRow | undefined, at = this.now()): void {
     this.db
       .prepare("insert into memory_audit(id, memory_id, action, reason, before_json, after_json, at) values (?, ?, ?, ?, ?, ?, ?)")
-      .run(`aud_${randomBytes(8).toString("hex")}`, memoryId, action, reason, auditJson(before), auditJson(after), this.now());
+      .run(`aud_${randomBytes(8).toString("hex")}`, memoryId, action, reason, auditJson(before), auditJson(after), at);
   }
 
   private must(id: string, state?: MemoryState): MemoryRow {
@@ -140,9 +140,9 @@ export class MemoryStore {
     return after;
   }
 
-  private deleteRow(row: MemoryRow, action: string, reason: string | null): void {
+  private deleteRow(row: MemoryRow, action: string, reason: string | null, at?: string): void {
     this.db.prepare("delete from memories where id = ?").run(row.id);
-    this.writeAudit(row.id, action, reason, row, undefined);
+    this.writeAudit(row.id, action, reason, row, undefined, at);
   }
 
   insert(input: MemoryInput, embedding: Float32Array | null, state: MemoryState = "active", supersededBy: string | null = null): MemoryRow {
@@ -272,16 +272,49 @@ export class MemoryStore {
           )
           .all(id) as DbRow[]
       ).map(fromDb);
-      for (const row of rows) this.deleteRow(row, "remove", reason);
+      const at = this.now(); // one time for the whole chain: `undelete` finds the call by it
+      for (const row of rows) this.deleteRow(row, "remove", reason, at);
       return rows.map((r) => r.id);
     });
   }
 
-  /** Moves the row and its chain to another project (or global, `null`). */
+  /** Undoes the last `remove` that took `id`: re-inserts that call's chain (the rows linked to `id` by `superseded_by`) from before_json, parents first, values as they were. Expired rows are not restorable. */
+  undelete(id: string): MemoryRow[] {
+    return this.tx(() => {
+      if (this.get(id)) throw new Error(`memory ${id} is not deleted`);
+      const last = this.db.prepare("select at from memory_audit where memory_id = ? and action = 'remove' order by at desc, rowid desc limit 1").get(id) as { at: string } | undefined;
+      if (!last) throw new Error(`memory ${id} not found, and no delete of it to undo`);
+      const removed = new Map<string, MemoryRow & { embedding: number[] | null }>();
+      for (const r of this.db.prepare("select before_json from memory_audit where action = 'remove' and at = ? order by rowid").all(last.at) as { before_json: string }[]) {
+        const row = JSON.parse(r.before_json);
+        removed.set(row.id, row);
+      }
+      // A remove at the same instant may hold other chains: keep only the one `id` belongs to.
+      let root = removed.get(id)!;
+      while (root.superseded_by && removed.has(root.superseded_by)) root = removed.get(root.superseded_by)!;
+      const chain = [root];
+      for (let i = 0; i < chain.length; i++) for (const r of removed.values()) if (r.superseded_by === chain[i]!.id && !chain.includes(r)) chain.push(r);
+      const insert = this.db.prepare(`insert into memories(${COLS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      return chain.filter((r) => !this.get(r.id)).map((r) => {
+        insert.run(
+          r.id, r.kind, r.project, r.title, r.content, r.state, r.valid_from, r.superseded_by, r.confidence, r.source_conversation_id, r.recorded_by,
+          toBlob(r.embedding ? new Float32Array(r.embedding) : null), r.created_at, r.updated_at, r.last_reviewed_at,
+        );
+        const row = this.must(r.id);
+        this.writeAudit(r.id, "restore", "undelete", undefined, row);
+        return row;
+      });
+    });
+  }
+
+  /** Moves an active row and its chain to another project (or global, `null`); each moved row is audited. */
   move(id: string, project: string | null): MemoryRow {
     return this.tx(() => {
-      this.must(id);
-      this.db.prepare("update memories set project = ? where superseded_by = ?").run(project, id);
+      const row = this.must(id);
+      // A moved history row would leave its chain split across scopes, and a scheduled one would lose the move at promotion.
+      if (row.state !== "active") throw new Error(`memory ${id} is ${row.state}; move the live row, its history follows`);
+      // A history row keeps its updated_at: for a superseded row it is the supersede time expireSuperseded counts from.
+      for (const child of this.select(["superseded_by = ?"], [id])) this.setValues(child.id, { project }, child.updated_at, "move", null);
       return this.setValues(id, { project }, this.now(), "move", null);
     });
   }

@@ -55,6 +55,7 @@ create table if not exists context_blocks(
 /** Opens (or creates) the SQLite file and its schema. ":memory:" works. */
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
+  db.exec("pragma busy_timeout = 5000"); // a concurrent writer (serve, cost, the cli) waits instead of failing at once
   db.exec(SCHEMA);
   return db;
 }

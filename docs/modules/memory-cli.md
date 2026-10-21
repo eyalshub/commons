@@ -15,9 +15,10 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 - `memory show <id>`: every column as `name: value` (`embedding: N dims` or `null`), then `audit:` and one line per audit entry, `at  action  reason`.
 - `memory search <query> [--project P]`: `searchMemories` with limit 5; without `--project` it searches global only (the unknown-project rule). Keyword-only unless `memory.embedding` is set and that provider has its key.
 - `memory add --kind K --title T --content C (--project P | --global) [--from YYYY-MM-DD]`: prints `<outcome> <id>  judge: <judge>` from the `SaveDecision`. Neither or both of `--project`/`--global` exit 2 with usage; a bad kind or date exits 1 naming the flag. `recorded_by = "cli"`.
-- `memory delete <id>` (prints every removed id: the row and its chain), `memory restore <id>` (a superseded id; prints the live id), `memory move <id> (--project P | --global)` (prints the moved row's line).
+- `memory delete <id>` (prints every removed id: the row and its chain), `memory restore <id>` (a superseded id still present: swaps it back, prints `restored <live id>`; an id no longer present: undoes its last delete with `MemoryStore.undelete`, prints `undeleted <ids>`), `memory move <id> (--project P | --global)` (active rows only; prints the moved row's line).
+- `--project _unassigned` is refused in `add` and `move` (exit 1): that scope is for memories with no project yet, and only a move out of it makes sense.
 - Row line: `id  state  kind  project|global  valid_from  title: content`, content cut to 80 characters plus `…`.
-- Exit codes: 2 for usage (missing subcommand, id, scope or required flag), 1 for a missing database (every subcommand but `add`), a missing id (`memory <id> not found`) or a store refusal (`memory <id> is active, not superseded`).
+- Exit codes: 2 for usage (missing subcommand, id, scope or required flag), 1 for a missing database (every subcommand but `add`), a missing id (`memory <id> not found`), a store refusal (`memory <id> is active, not superseded`, `memory <id> is superseded; move the live row, its history follows`), an impossible `--from` (`2026-02-30`) or a database still locked after the 5 s `busy_timeout` (`database is locked`, one line). The database is opened inside the command's `try`.
 
 ## 3. Decisions not in the plan, and why
 
@@ -26,6 +27,7 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 - **The judge is silent unless the judge model's provider has a key** (a `async () => null` judge), and the embedding is null unless the embedding provider has one. `loadConfig` with `allowMissingKeys` leaves the key empty, and calling a provider with an empty key would only add a 401 row to the record.
 - **`add` creates `data_dir`** (as `serve` does); every other subcommand fails with `no memories yet at <path>` when the database does not exist, like `cost`, and creates nothing.
 - **Judge and embedding calls from the CLI are recorded under `cv_commons`**, the same conversation `serve` uses for its own calls (llm.md).
+- **Review round 1:** `delete` stays a hard delete (the plan's `remove`), and `restore` undoes it from the audit trail (spec §10.2: a wrong supersede or delete is restorable by one command); `move` refuses non-active rows and audits every chain row; `openDb` sets `busy_timeout = 5000`; a new memory with a future `--from` is stored `scheduled` (memory-save.md); `--from` must round-trip through `Date`; `_unassigned` is refused as a target.
 - **Server fix (carried from the stage 4 review):** the catch now sets `ctx = { body, header: "memory=0; status=error", status: "error", items: [] }`; the header and the record both read `ctx`, so the throw path is no longer the one path with no `context` field.
 
 ## 4. How to test
@@ -34,16 +36,17 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 npm test
 ```
 
-Passing output ends with `Test Files  18 passed (18)` and `Tests  244 passed (244)` (237 before this stage plus 7 cli tests; the server change is one more assertion in an existing test). The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
+Passing output ends with `Test Files  18 passed (18)` and `Tests  251 passed (251)` (237 before this stage plus 7 cli tests; then review round 1: 4 cli tests, 2 store tests, 1 save probe; the server change is one more assertion in an existing test). The locked-database cli test holds `begin exclusive` from the test process, so it waits out the 5 s timeout. The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
 
 ## 5. Known limits
 
 - **No `--limit` on `search` and no paging on `list`**: search returns at most 5, list returns everything.
 - **`add` cannot produce a conflict without a judge key**: with a silent judge a same-title, different-value save becomes a second row (Review Focus 1); fixing it then means `delete` plus `add`, or `restore`.
 - **`show` prints the audit's action, reason and time, not its before/after JSON**; read `memory_audit` for the full values.
-- **`delete` removes the row's chain too** (its superseded copies and scheduled values), as `MemoryStore.remove` does; there is no single-row delete.
+- **`delete` removes the row's chain too** (its superseded copies and scheduled values), as `MemoryStore.remove` does; there is no single-row delete. `restore <id>` undoes the last delete that took `id`, the whole chain, from the audit trail; rows dropped by `expireSuperseded` (90 days) are not restorable, and an id deleted twice comes back from its last delete only.
+- **A scheduled new memory is not a reconciliation candidate** until it is promoted (candidates are active rows only), so adding the same text again before its date creates a second scheduled row.
 - **`promoteDue` and `expireSuperseded` never run from the CLI**: a scheduled row stays scheduled until something calls them (M3's reflection pass).
-- Same concurrency caveat as `cost`: the CLI opens the database read-write with no `busy_timeout`, so a collision with a `serve` write can raise `SQLITE_BUSY`; the error prints and the command exits 1.
+- **Concurrency:** the CLI opens the database read-write; with `busy_timeout = 5000` a collision with a `serve` write waits up to 5 s, then prints `database is locked` and exits 1.
 
 ## 6. What the next stage needs to know
 

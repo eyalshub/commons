@@ -215,5 +215,15 @@
       { "title": "Editor", "state": "superseded", "project": "p1", "content": "uses emacs" },
       { "title": "Editor", "state": "active", "project": null, "content": "uses vim", "confidence": 55 }
     ]
+  },
+  {
+    "id": "future_dated_new_memory_scheduled",
+    "type": "save",
+    "steps": [
+      { "save": { "title": "Freeze", "content": "code freeze starts", "valid_from": "2026-12-15" }, "expect": { "outcome": "created", "judge": "not_asked" } }
+    ],
+    "expect": [
+      { "title": "Freeze", "state": "scheduled", "valid_from": "2026-12-15" }
+    ]
   }
 ]

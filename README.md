@@ -74,11 +74,11 @@ npx commons memory show <id>                   # every column plus its audit tra
 npx commons memory search <query> [--project P]
 npx commons memory add --kind fact --title "deploy window" --content "Tuesdays" (--project P | --global) [--from 2026-11-01]
 npx commons memory delete <id>
-npx commons memory restore <id>                # a superseded value back to live
+npx commons memory restore <id>                # a superseded value back to live, or undo a delete
 npx commons memory move <id> (--project P | --global)
 ```
 
-`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3.
+`add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. In this milestone memories are written only by `memory add`; reflection, which writes them from finished conversations, arrives in M3. Nothing runs on a schedule yet either: a scheduled memory is not promoted on its date and superseded values are not expired after 90 days until M3's worker does it. Until it is promoted, a scheduled memory is injected marked `(from <date>)`.
 
 Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request.
 

@@ -230,3 +230,36 @@ test("normalizeText / wordSet / overlap on punctuation, case and short words", (
   expect(overlap(new Set(), new Set())).toBe(0);
   expect(overlap(new Set(["x"]), new Set())).toBe(0);
 });
+
+test("undelete: a removed chain comes back byte-equal, searchable, with a restore audit per row", () => {
+  const s = fresh();
+  const live = s.insert(fact("Owner"), vec(1, 0.5));
+  const { superseded } = s.supersede(live.id, fact("Owner", "p1", { content: "v2" }), vec(0.25, 1), "conflict");
+  const sched = s.schedule(live.id, fact("Owner", "p1", { content: "v3", valid_from: "2027-01-01" }), null, "scheduled");
+  const other = s.insert(fact("Other"), null);
+  const before = [live.id, superseded.id, sched.id].map((id) => s.get(id)!);
+  s.remove(other.id, "user"); // same clock: a separate remove must not come back with this one
+  s.remove(live.id, "user");
+  expect(s.undelete(superseded.id).map((r) => r.id).sort()).toEqual(before.map((r) => r.id).sort());
+  expect(before.map((r) => s.get(r.id))).toEqual(before);
+  expect(s.get(other.id)).toBeUndefined();
+  expect(s.keyword("v2", "p1", 5).map((h) => h.id)).toEqual([live.id]);
+  expect(s.candidates("p1").map((r) => r.id)).toEqual([live.id]);
+  for (const r of before) expect(s.audit(r.id).at(-1)).toMatchObject({ action: "restore", reason: "undelete", before: null, after: { id: r.id } });
+  expect(() => s.undelete(live.id)).toThrow(/is not deleted/);
+  expect(() => s.undelete("mem_0000000000000000")).toThrow(/mem_0000000000000000 not found/);
+});
+
+test("move: refuses a superseded or scheduled row; each chain row that follows gets its own move audit", () => {
+  const s = fresh();
+  const live = s.insert(fact("Owner"), null);
+  const { superseded } = s.supersede(live.id, fact("Owner", "p1", { content: "v2" }), null, "conflict");
+  const sched = s.schedule(live.id, fact("Owner", "p1", { content: "v3", valid_from: "2027-01-01" }), null, "scheduled");
+  expect(() => s.move(superseded.id, "p2")).toThrow(/is superseded; move the live row, its history follows/);
+  expect(() => s.move(sched.id, "p2")).toThrow(/is scheduled; move the live row/);
+  s.move(live.id, "p2");
+  for (const id of [live.id, superseded.id, sched.id]) {
+    expect(s.get(id)).toMatchObject({ project: "p2" });
+    expect(s.audit(id).filter((a) => a.action === "move")).toEqual([expect.objectContaining({ before: expect.objectContaining({ project: "p1" }), after: expect.objectContaining({ project: "p2" }) })]);
+  }
+});

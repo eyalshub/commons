@@ -51,7 +51,7 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 - **No grouping by turn, date range or model**, and no per-conversation summary beyond the two totals; `turn_id` is not printed.
 - **`check` does not print configuration problems**, although spec §14 says it should; it runs the marker script only.
 - **Totals are plain floating-point sums** printed with `toFixed(6)`; the test compares to six decimals for that reason.
-- **Concurrent access.** `cost` opens the database read-write (`openDb` runs `create table if not exists`) with no `busy_timeout`, so a `cost` run that collides with a `serve` write can see `SQLITE_BUSY` on either side (record-and-turns.md §5).
+- **Concurrent access.** `cost` opens the database read-write (`openDb` runs `create table if not exists`) ; since M2 stage 5 `openDb` sets `busy_timeout = 5000`, so a collision with a `serve` write waits up to 5 s before `SQLITE_BUSY` (record-and-turns.md §5).
 - **`serve` has no graceful shutdown**: Ctrl-C ends the process at once, and an in-flight request's row is never written (server.md §5). A listen failure other than a port in use prints Node's error message and exits 1.
 - **`init` writes only to the current directory** and reads only `process.env`; there is no `--force` and no `--path`.
 - **The smoke produced no priced row** (no API key on the author's machine; see README). The cost path on real provider usage is covered by the fixture replay only.

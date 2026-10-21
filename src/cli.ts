@@ -12,7 +12,7 @@ import { openDb } from "./db.ts";
 import { COMMONS_CONVERSATION, embed, type OwnCallDeps } from "./llm.ts";
 import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
 import { searchMemories } from "./memory/search.ts";
-import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore } from "./memory/store.ts";
+import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
@@ -144,6 +144,7 @@ const line = (r: MemoryRow) => `${r.id}  ${r.state}  ${r.kind}  ${r.project ?? "
 /** --project P or --global, exactly one; usage otherwise. */
 function target(): string | null {
   if (!!flags.project === flags.global) return fail(USAGE, 2);
+  if (flags.project === UNASSIGNED) return fail(`--project: ${UNASSIGNED} is reserved for memories with no project yet`);
   return flags.project ?? null;
 }
 
@@ -168,11 +169,11 @@ async function memory(): Promise<void> {
   const { dbPath, opts } = storage(config);
   if (sub === "add") mkdirSync(opts.trajectoriesDir, { recursive: true });
   else if (!existsSync(dbPath)) return fail(`no memories yet at ${dbPath}`);
-  const records = new RecordStore(openDb(dbPath), opts);
-  const store = new MemoryStore(records.db, (t) => records.mask(t));
-  const must = (memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
+  const must = (store: MemoryStore, memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
   const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
   try {
+    const records = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const store = new MemoryStore(records.db, (t) => records.mask(t));
     switch (sub) {
       case "list": {
         if ([!!flags.project, flags.global, flags.unassigned].filter(Boolean).length > 1) return fail(USAGE, 2);
@@ -181,7 +182,7 @@ async function memory(): Promise<void> {
         return print(store.list({ project, unassigned: flags.unassigned, state: flags.state as MemoryState | undefined }));
       }
       case "show": {
-        const row = must(id!);
+        const row = must(store, id!);
         for (const [k, v] of Object.entries(row)) console.log(`${k}: ${k === "embedding" ? (v ? `${(v as Float32Array).length} dims` : "null") : v ?? "null"}`);
         console.log("audit:");
         for (const a of store.audit(row.id)) console.log(`${a.at}  ${a.action}${a.reason ? `  ${a.reason}` : ""}`);
@@ -194,7 +195,7 @@ async function memory(): Promise<void> {
         const { kind, title, content, from } = flags;
         if (!kind || !title || !content) return fail(USAGE, 2);
         if (!KINDS.includes(kind)) return fail(`--kind: ${kind} is not one of ${KINDS.join(", ")}`);
-        if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)))) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
+        if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)) || new Date(from).toISOString().slice(0, 10) !== from)) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
         const d = await saveMemory(
           { store, ...ownCalls(config, records), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
           { kind: kind as MemoryKind, title, content, project, recorded_by: "cli", ...(from ? { valid_from: from } : {}) },
@@ -202,10 +203,12 @@ async function memory(): Promise<void> {
         return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);
       }
       case "delete":
-        must(id!);
+        must(store, id!);
         return console.log(`deleted ${store.remove(id!, "cli").join(" ")}`);
       case "restore":
-        return console.log(`restored ${store.restore(id!).id}`);
+        // a row still here is a superseded value to swap back; a missing one is a delete to undo
+        if (store.get(id!)) return console.log(`restored ${store.restore(id!).id}`);
+        return console.log(`undeleted ${store.undelete(id!).map((r) => r.id).join(" ")}`);
       case "move":
         return console.log(line(store.move(id!, target())));
     }
