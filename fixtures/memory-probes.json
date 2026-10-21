@@ -169,7 +169,7 @@
     "judge": { "Editor -> Editor": "conflict" },
     "steps": [
       { "save": { "title": "Editor", "content": "uses vim", "project": null } },
-      { "save": { "title": "Editor", "content": "uses emacs", "project": "p1", "valid_from": "2026-11-01" }, "expect": { "outcome": "created", "judge": "conflict" } },
+      { "save": { "title": "Editor", "content": "uses emacs", "project": "p1", "valid_from": "2026-11-01" }, "expect": { "outcome": "scheduled", "judge": "conflict" } },
       { "promote": "2026-11-01" }
     ],
     "expect": [
@@ -220,7 +220,7 @@
     "id": "future_dated_new_memory_scheduled",
     "type": "save",
     "steps": [
-      { "save": { "title": "Freeze", "content": "code freeze starts", "valid_from": "2026-12-15" }, "expect": { "outcome": "created", "judge": "not_asked" } }
+      { "save": { "title": "Freeze", "content": "code freeze starts", "valid_from": "2026-12-15" }, "expect": { "outcome": "scheduled", "judge": "not_asked" } }
     ],
     "expect": [
       { "title": "Freeze", "state": "scheduled", "valid_from": "2026-12-15" }

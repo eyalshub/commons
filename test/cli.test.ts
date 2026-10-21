@@ -355,3 +355,19 @@ test("cli: memory list on a database locked by another writer exits 1 with one l
     db.close();
   }
 });
+
+test("cli: cost on a database locked by another writer exits 1 with one line, no stack trace", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const db = openDb(join(dir, "commons.db"));
+  db.exec("begin exclusive");
+  try {
+    const r = run(dir, "cost", "--last");
+    expect(r.status).toBe(1);
+    expect(r.stderr.trim()).toMatch(/^database is locked$/);
+  } finally {
+    db.exec("rollback");
+    db.close();
+  }
+});

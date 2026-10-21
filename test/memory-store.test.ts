@@ -263,3 +263,36 @@ test("move: refuses a superseded or scheduled row; each chain row that follows g
     expect(s.audit(id).filter((a) => a.action === "move")).toEqual([expect.objectContaining({ before: expect.objectContaining({ project: "p1" }), after: expect.objectContaining({ project: "p2" }) })]);
   }
 });
+
+test("undelete refuses a row expired or promoted after its delete was undone, and brings back only rows still deleted", () => {
+  const s = fresh();
+  // A: delete X, restore X, move X, expire its history, then restore an expired id
+  clock = "2026-01-01T10:00:00.000Z";
+  const x = s.insert(fact("Owner"), null);
+  const { superseded: sup1 } = s.supersede(x.id, fact("Owner", "p1", { content: "v2" }), null, "conflict");
+  const { superseded: sup2 } = s.supersede(x.id, fact("Owner", "p1", { content: "v3" }), null, "conflict");
+  s.remove(x.id, "user");
+  s.undelete(x.id);
+  s.move(x.id, "p2");
+  clock = "2026-10-20T10:00:00.000Z";
+  expect(s.expireSuperseded("2026-10-20")).toBe(2);
+  expect(() => s.undelete(sup1.id)).toThrow(new RegExp(`memory ${sup1.id} .*expire, not a delete`));
+  expect(s.list({}).map((r) => [r.id, r.project])).toEqual([[x.id, "p2"]]);
+  expect(s.get(sup2.id)).toBeUndefined();
+  // B: schedule S on Y, delete Y, restore Y, promote S, then restore S
+  const y = s.insert(fact("Freeze"), null);
+  const sched = s.schedule(y.id, fact("Freeze", "p1", { content: "freeze later", valid_from: "2026-11-01" }), null, "scheduled");
+  s.remove(y.id, "user");
+  s.undelete(y.id);
+  s.promoteDue("2026-11-01");
+  expect(() => s.undelete(sched.id)).toThrow(/promote, not a delete/);
+  expect(s.get(y.id)).toMatchObject({ state: "active", content: "freeze later" });
+  expect(s.list({ state: "scheduled" })).toEqual([]);
+  // a chain row restored on its own after the delete stays out of a later undelete of the same delete
+  const z = s.insert(fact("Host"), null);
+  const { superseded: zs } = s.supersede(z.id, fact("Host", "p1", { content: "beta" }), null, "conflict");
+  s.remove(z.id, "user");
+  s.undelete(zs.id); // brings back the chain (z and zs)
+  s.remove(zs.id, "user"); // a later delete of zs alone
+  expect(s.undelete(zs.id).map((r) => r.id)).toEqual([zs.id]);
+});

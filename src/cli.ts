@@ -117,18 +117,23 @@ function cost(): void {
   const config = load({ allowMissingKeys: true }); // a report needs the prices, not the credentials
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) fail(`no recordings yet at ${dbPath}`);
-  const store = new RecordStore(openDb(dbPath), opts);
-  const id = arg ?? (store.db.prepare("select id from conversations order by last_at desc limit 1").get() as { id: string } | undefined)?.id;
-  if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
-  if (!store.conversation(id)) fail(`no conversation ${id} in ${dbPath}`);
-  const given: [keyof PriceOverride, string, string | undefined][] = [["in", "input", flags.input], ["out", "output", flags.output], ["cache_read", "cache-read", flags["cache-read"]], ["cache_write", "cache-write", flags["cache-write"]]];
-  const override: PriceOverride = {};
-  for (const [k, flag, v] of given) {
-    if (v === undefined) continue;
-    if (Number.isNaN(Number(v))) fail(`--${flag}: ${v} is not a number`);
-    override[k] = Number(v);
+  try {
+    // inside the try: a locked database is one line, not a stack
+    const store = new RecordStore(openDb(dbPath), opts);
+    const id = arg ?? (store.db.prepare("select id from conversations order by last_at desc limit 1").get() as { id: string } | undefined)?.id;
+    if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
+    if (!store.conversation(id)) fail(`no conversation ${id} in ${dbPath}`);
+    const given: [keyof PriceOverride, string, string | undefined][] = [["in", "input", flags.input], ["out", "output", flags.output], ["cache_read", "cache-read", flags["cache-read"]], ["cache_write", "cache-write", flags["cache-write"]]];
+    const override: PriceOverride = {};
+    for (const [k, flag, v] of given) {
+      if (v === undefined) continue;
+      if (Number.isNaN(Number(v))) fail(`--${flag}: ${v} is not a number`);
+      override[k] = Number(v);
+    }
+    process.stdout.write(renderCostTable(priceRequests(store.requests(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
+  } catch (e) {
+    fail((e as Error).message);
   }
-  process.stdout.write(renderCostTable(priceRequests(store.requests(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
 }
 
 function check(): void {

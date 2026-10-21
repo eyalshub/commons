@@ -282,8 +282,15 @@ export class MemoryStore {
   undelete(id: string): MemoryRow[] {
     return this.tx(() => {
       if (this.get(id)) throw new Error(`memory ${id} is not deleted`);
-      const last = this.db.prepare("select at from memory_audit where memory_id = ? and action = 'remove' order by at desc, rowid desc limit 1").get(id) as { at: string } | undefined;
+      const latest = this.db.prepare("select action, at from memory_audit where memory_id = ? order by at desc, rowid desc limit 1");
+      const last = latest.get(id) as { action: string; at: string } | undefined;
       if (!last) throw new Error(`memory ${id} not found, and no delete of it to undo`);
+      // Only the latest change is undone: a row expired or promoted after its delete was undone stays gone.
+      if (last.action !== "remove") throw new Error(`memory ${id} not found; its last change was ${last.action}, not a delete`);
+      const stillRemoved = (rowId: string) => {
+        const l = latest.get(rowId) as { action: string; at: string } | undefined;
+        return l?.action === "remove" && l.at === last.at;
+      };
       const removed = new Map<string, MemoryRow & { embedding: number[] | null }>();
       for (const r of this.db.prepare("select before_json from memory_audit where action = 'remove' and at = ? order by rowid").all(last.at) as { before_json: string }[]) {
         const row = JSON.parse(r.before_json);
@@ -295,7 +302,7 @@ export class MemoryStore {
       const chain = [root];
       for (let i = 0; i < chain.length; i++) for (const r of removed.values()) if (r.superseded_by === chain[i]!.id && !chain.includes(r)) chain.push(r);
       const insert = this.db.prepare(`insert into memories(${COLS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      return chain.filter((r) => !this.get(r.id)).map((r) => {
+      return chain.filter((r) => stillRemoved(r.id) && !this.get(r.id)).map((r) => {
         insert.run(
           r.id, r.kind, r.project, r.title, r.content, r.state, r.valid_from, r.superseded_by, r.confidence, r.source_conversation_id, r.recorded_by,
           toBlob(r.embedding ? new Float32Array(r.embedding) : null), r.created_at, r.updated_at, r.last_reviewed_at,
