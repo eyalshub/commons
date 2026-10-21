@@ -78,6 +78,20 @@ test("cli: cost --last prints a table with one line per request and both totals"
   expect(r.stdout).toMatch(/overhead\s+\$0\.250000/);
 });
 
+test("cli: cost --last picks the latest client request, not a newer reflection call on another conversation", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const db = openDb(join(dir, "commons.db"));
+  // reflection's own call is recorded on the client conversation and moves its last_at
+  db.prepare("insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms) values ('rq5', 'conv_old', 2, '2026-10-21T10:00:00Z', 'messages', 'commons', 'reflection', 'claude-sonnet-5', 'claude-sonnet-5', 'anthropic', 0, 1)").run();
+  db.prepare("update conversations set last_at = '2026-10-21T10:00:00Z' where id = 'conv_old'").run();
+  db.close();
+  const r = run(dir, "cost", "--last");
+  expect(r.status).toBe(0);
+  expect(r.stdout).toMatch(/2\s+mystery-9/); // conv_new
+});
+
 test("cli: cost <conversation> with overrides prices every row at the given rates", () => {
   const dir = tmp();
   configWith(dir);
@@ -502,6 +516,57 @@ test("cli: reflect when the reflection model's key variable is unset exits 1 nam
   const r = await runAsync(dir, "reflect");
   expect(r.status).toBe(1);
   expect(r.stderr.trim()).toBe("memory.reflection_model claude-haiku-5: $COMMONS_TEST_REFLECT_KEY is not set");
+});
+
+test("cli: plain reflect lists each parked conversation after its runs", async () => {
+  const dir = tmp();
+  reflectConfig(dir, "http://127.0.0.1:9");
+  seedConversation(dir, "cv_p", QUIET);
+  const db = openDb(join(dir, "commons.db"));
+  db.prepare("update conversations set last_failure = 'save' where id = 'cv_p'").run();
+  db.close();
+  const r = await runAsync(dir, "reflect");
+  expect(r.status).toBe(0);
+  expect(r.stdout).toBe("promoted 0  from schedule 0  expired 0  failed 0\nnothing to reflect\nparked cv_p  last_failure save\n");
+});
+
+test("cli: reflect on a conversation claimed by another process: --now exits 1, the loop skips it and reflects the rest", async () => {
+  const dir = tmp();
+  const mock = await mockProvider(JSON.stringify({ memories: [] }));
+  try {
+    reflectConfig(dir, mock.url);
+    seedConversation(dir, "cv_held", QUIET);
+    seedConversation(dir, "cv_free", "2026-01-01T11:00:00.000Z");
+    const db = openDb(join(dir, "commons.db"));
+    const since = new Date().toISOString();
+    db.prepare("update conversations set reflecting_since = ? where id = 'cv_held'").run(since);
+    db.close();
+    const now = await runAsync(dir, "reflect", "--now", "cv_held");
+    expect(now.status).toBe(1);
+    expect(now.stderr.trim()).toBe("conversation cv_held is being reflected");
+    const loop = await runAsync(dir, "reflect");
+    expect(loop.status).toBe(0);
+    expect(loop.stdout).toBe("promoted 0  from schedule 0  expired 0  failed 0\ncv_free  turns 1-1  returned 0  saved 0  unchanged 0  failed 0  ok\n");
+    const after = openDb(join(dir, "commons.db"));
+    expect(after.prepare("select id, reflecting_since from conversations order by id").all()).toEqual([{ id: "cv_free", reflecting_since: null }, { id: "cv_held", reflecting_since: since }]);
+    after.close();
+  } finally {
+    mock.close();
+  }
+});
+
+test("cli: a keyless reflection provider is allowed only as a local openai server (url): reflect accepts it; serve and reflect refuse a keyless anthropic one", async () => {
+  const dir = tmp();
+  const path = join(dir, "commons.yaml");
+  const yaml = (provider: string) =>
+    `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  local: ${provider}\nmodels:\n  - { name: llama, provider: local, tier: fast }\nmemory: { enabled: true, reflection_model: llama, judge_model: llama }\n`;
+  seedConversation(dir, "cv_busy", new Date().toISOString());
+  writeFileSync(path, yaml('{ kind: openai, url: "http://127.0.0.1:9/v1" }'));
+  expect(await runAsync(dir, "reflect")).toMatchObject({ status: 0, stdout: "promoted 0  from schedule 0  expired 0  failed 0\nnothing to reflect\n" });
+  writeFileSync(path, yaml("{ kind: anthropic }"));
+  const refused = "memory.reflection_model llama: providers.local.key is not set\n";
+  expect(await runAsync(dir, "reflect")).toMatchObject({ status: 1, stderr: refused });
+  expect(await runAsync(dir, "serve", "--config", path)).toMatchObject({ status: 1, stderr: refused });
 });
 
 test("cli: reflect --now when the mock returns garbage twice prints failure parse and exits 0; the raw reply file exists", async () => {

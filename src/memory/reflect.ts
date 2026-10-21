@@ -214,10 +214,11 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     ).run(run.id, run.conversation_id, run.at, run.from_turn, run.to_turn, run.turns, run.memories_returned, run.saved, run.unchanged, run.failed, run.parse_ok ? 1 : 0, run.attempts, run.failure, run.model, run.usage_input, run.usage_output, run.ms);
     if (run.failure === null || run.failure === "parse") {
       db.prepare("update conversations set reflected_through = ?, last_failure = ? where id = ?").run(run.to_turn, run.failure, conversationId);
-    } else {
-      // Parks at every PARK_AFTER-th failure in a row on this from_turn, so after an un-park (`reflect --now`) the count starts over.
-      const recent = db.prepare("select failure from reflection_runs where conversation_id = ? and from_turn = ? order by rowid desc").all(conversationId, run.from_turn) as { failure: string | null }[];
-      const streak = recent.findIndex((r) => r.failure !== "save" && r.failure !== "call");
+    } else if (run.failure === "save") {
+      // Parks at every PARK_AFTER-th save failure in a row on this from_turn, so after an un-park (`reflect --now`) the count starts over.
+      // A `call` failure never parks (§10.5 step 5; the picker backs it off) and neither counts nor breaks the streak.
+      const recent = db.prepare("select failure from reflection_runs where conversation_id = ? and from_turn = ? and coalesce(failure, '') != 'call' order by rowid desc").all(conversationId, run.from_turn) as { failure: string | null }[];
+      const streak = recent.findIndex((r) => r.failure !== "save");
       if ((streak < 0 ? recent.length : streak) % PARK_AFTER === 0)
         db.prepare("update conversations set last_failure = ? where id = ?").run(run.failure, conversationId);
     }

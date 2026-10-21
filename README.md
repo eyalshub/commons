@@ -1,6 +1,6 @@
 # Commons
 
-Commons is a local gateway between a coding agent (Claude Code, or any client that speaks the OpenAI chat format) and the model providers, using your own API keys. It forwards every request unchanged and records each call as a trajectory in SQLite and JSONL: turns, tool calls joined to their results, token usage and cost. Memory and routing come in later milestones and build on these records.
+Commons is a local gateway between a coding agent (Claude Code, or any client that speaks the OpenAI chat format) and the model providers, using your own API keys. It forwards every request unchanged and records each call as a trajectory in SQLite and JSONL: turns, tool calls joined to their results, token usage and cost. On top of these records it keeps memories across conversations: ones you add with `commons memory`, and ones a reflection worker draws from quiet conversations. Routing comes in a later milestone (M4).
 
 ## Install
 
@@ -91,7 +91,7 @@ npx commons reflect                       # promote and expire once, then reflec
 npx commons reflect --now <conversation>  # that conversation, quiet or not
 ```
 
-Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unchanged 1  failed 0  ok`); a failure says `failure parse`, `save` or `call` and still exits 0. A reply that is not JSON twice is kept, masked, in `<data_dir>/reflection-failures/<conversation>-<turn>.txt`, and those turns are not read again. Three failed saves or calls in a row on the same turns park the conversation until `commons reflect --now` on it. The transcript (masked, cut to about 12,000 characters) is sent to the reflection model's provider; those calls are recorded in the reflected conversation, so `commons cost <conversation>` shows them as overhead.
+Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unchanged 1  failed 0  ok`); a failure says `failure parse`, `save` or `call` and still exits 0. A reply that is not JSON twice is kept, masked, in `<data_dir>/reflection-failures/<conversation>-<turn>.txt`, and those turns are not read again. A failed call (provider down, timeout) is retried after another quiet period, so an outage costs one call per conversation per period. Three failed saves in a row on the same turns park the conversation until `commons reflect --now` on it; plain `commons reflect` ends with one line per parked conversation (`parked <conversation>  last_failure save`). The transcript (masked, cut to about 12,000 characters) is sent to the reflection model's provider; those calls are recorded in the reflected conversation, so `commons cost <conversation>` shows them as overhead.
 
 ## What is recorded, and what is masked
 

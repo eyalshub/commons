@@ -10,18 +10,21 @@ export const STALE_CLAIM_MS = 600_000;
 const before = (now: string, ms: number) => new Date(Date.parse(now) - ms).toISOString();
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The conversation to reflect next (spec §10.5 step 1): new turns, quiet since its last client request, not parked, not claimed; oldest quiet first. */
-export function pickConversation(db: DatabaseSync, now: string, quietMinutes: number): string | null {
+/** The conversation to reflect next (spec §10.5 step 1): new turns, quiet since its last client request, not parked, not claimed, not in `skip`; oldest quiet first.
+ * A conversation whose latest run failed with `call` waits one quiet period from that run, so an outage costs one call per conversation per period. */
+export function pickConversation(db: DatabaseSync, now: string, quietMinutes: number, skip: string[] = []): string | null {
+  const quiet = before(now, quietMinutes * 60_000);
   const row = db
     .prepare(
       `select c.id from conversations c
        join (select conversation_id, max(at) as quiet from requests where origin = 'client' group by conversation_id) q on q.conversation_id = c.id
-       where c.id != ? and coalesce(c.last_failure, '') not in ('save', 'call')
+       where c.id != ? and coalesce(c.last_failure, '') != 'save' and c.id not in (select value from json_each(?))
          and exists (select 1 from turns t where t.conversation_id = c.id and t.idx > c.reflected_through)
          and q.quiet < ? and (c.reflecting_since is null or c.reflecting_since < ?)
+         and coalesce((select r.failure = 'call' and r.at >= ? from reflection_runs r where r.conversation_id = c.id order by r.rowid desc limit 1), 0) = 0
        order by q.quiet, c.id limit 1`,
     )
-    .get(COMMONS_CONVERSATION, before(now, quietMinutes * 60_000), before(now, STALE_CLAIM_MS)) as { id: string } | undefined;
+    .get(COMMONS_CONVERSATION, JSON.stringify(skip), quiet, before(now, STALE_CLAIM_MS), quiet) as { id: string } | undefined;
   return row?.id ?? null;
 }
 
@@ -72,7 +75,13 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
   let running: Promise<void> = Promise.resolve();
   const timers = new Set<NodeJS.Timeout>();
   const serial = (work: () => Promise<void>) =>
-    (running = running.then(work).catch((e) => deps.log({ code: "reflection.tick_failed", owner: "commons", retry: "unknown", message: messageOf(e) })));
+    (running = running.then(work).catch((e) => {
+      try {
+        deps.log({ code: "reflection.tick_failed", owner: "commons", retry: "unknown", message: messageOf(e) });
+      } catch {
+        // a throwing log must not reject the chain: every later piece of work would be skipped
+      }
+    }));
   const maintainOnce = async () => deps.log(await maintain(db, deps.save, deps.reflect.today(), deps.log));
   const reflectOnce = async () => {
     const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
@@ -108,13 +117,31 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
   };
 }
 
+/** `commons reflect`: every quiet conversation once, each claimed and released around its own pass (no claim goes stale in a long run).
+ * A conversation lost to another process's claim is skipped; none is picked twice in a run, or a failed `save` would be retried until it parks. */
+export async function* reflectQuiet(deps: WorkerDeps): AsyncGenerator<ReflectionRun> {
+  const { db } = deps.reflect;
+  const seen: string[] = [];
+  for (let id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen); id; id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen)) {
+    seen.push(id);
+    if (!claim(db, id, deps.reflect.now())) continue;
+    let run: ReflectionRun | null;
+    try {
+      run = await reflectConversation(deps.reflect, id);
+    } finally {
+      release(db, id);
+    }
+    if (run) yield run;
+  }
+}
+
 /** `commons reflect --now`: ignores quiet, un-parks (a fresh start for the park count, reflect.ts), and refuses a conversation another pass holds. */
 export async function reflectNow(deps: WorkerDeps, conversationId: string): Promise<ReflectionRun | null> {
   const { db } = deps.reflect;
   if (!db.prepare("select 1 from conversations where id = ?").get(conversationId)) throw new Error(`conversation ${conversationId} not found`);
   if (!claim(db, conversationId, deps.reflect.now())) throw new Error(`conversation ${conversationId} is being reflected`);
   try {
-    db.prepare("update conversations set last_failure = null where id = ? and last_failure in ('save', 'call')").run(conversationId);
+    db.prepare("update conversations set last_failure = null where id = ? and last_failure = 'save'").run(conversationId);
     return await reflectConversation(deps.reflect, conversationId);
   } finally {
     release(db, conversationId);

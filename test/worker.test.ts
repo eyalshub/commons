@@ -9,7 +9,7 @@ import { redactSecrets } from "../src/redact.ts";
 import { PARK_AFTER, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
 import type { SaveDeps } from "../src/memory/save.ts";
 import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
-import { claim, maintain, pickConversation, reflectNow, release, startWorker, STALE_CLAIM_MS, type WorkerDeps } from "../src/memory/worker.ts";
+import { claim, maintain, pickConversation, reflectNow, reflectQuiet, release, startWorker, STALE_CLAIM_MS, type WorkerDeps } from "../src/memory/worker.ts";
 
 const TODAY = "2026-10-21";
 const YESTERDAY = "2026-10-20";
@@ -72,16 +72,58 @@ test("an origin commons row (the reflection call itself) newer than the quiet wi
   expect(pickConversation(db, NOW, 15)).toBe("cv_a");
 });
 
-test("cv_commons, fully reflected, parked (save|call) conversations are never picked; last_failure parse is picked again when new turns arrive", () => {
+test("cv_commons, fully reflected, parked (save) conversations are never picked; last_failure parse is picked again when new turns arrive", () => {
   const db = openDb(":memory:");
   seed(db, COMMONS_CONVERSATION, { lastClient: minutesAgo(90) });
   seed(db, "cv_done", { lastClient: minutesAgo(80), turns: 2, reflected: 2 });
   seed(db, "cv_save", { lastClient: minutesAgo(70), lastFailure: "save" });
-  seed(db, "cv_call", { lastClient: minutesAgo(60), lastFailure: "call" });
   seed(db, "cv_parse", { lastClient: minutesAgo(50), turns: 2, reflected: 2, lastFailure: "parse" });
   expect(pickConversation(db, NOW, 15)).toBeNull();
   db.prepare("insert into turns(id, conversation_id, idx, started_seq, prompt_text, status) values ('cv_parse_t3', 'cv_parse', 3, 3, 'more', 'completed')").run();
   expect(pickConversation(db, NOW, 15)).toBe("cv_parse");
+});
+
+const runRow = (db: DatabaseSync, id: string, at: string, failure: string | null) =>
+  db.prepare("insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, ms) values (?, ?, ?, 1, 2, 2, 0, 0, 0, 0, 0, 1, ?, 'm', 1)").run(`ref_${id}_${at}`, id, at, failure);
+
+test("pickConversation backs off a call failure: skipped while its latest run failed with call inside the quiet window, picked after it or after another run", () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_a", { lastClient: minutesAgo(60) });
+  runRow(db, "cv_a", minutesAgo(5), "call");
+  expect(pickConversation(db, NOW, 15)).toBeNull();
+  expect(pickConversation(db, new Date(Date.parse(NOW) + 11 * 60_000).toISOString(), 15)).toBe("cv_a"); // 16 minutes after the failure
+  runRow(db, "cv_a", minutesAgo(4), "save"); // the latest run is not a call failure
+  expect(pickConversation(db, NOW, 15)).toBe("cv_a");
+  expect(pickConversation(db, NOW, 15, ["cv_a"])).toBeNull(); // the skip list
+});
+
+test("a call failure never parks: PARK_AFTER call failures leave last_failure null", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_a");
+  const w = worker(db, async () => {
+    throw Object.assign(new Error("no answer"), { owner: "provider", retry: "backoff" });
+  });
+  for (let i = 0; i < PARK_AFTER + 1; i++) expect(await reflectConversation(w.deps.reflect, "cv_a")).toMatchObject({ failure: "call" });
+  expect(conv(db, "cv_a")).toEqual({ reflected_through: 0, reflecting_since: null, last_failure: null });
+});
+
+test("reflectQuiet: every quiet conversation once, each released after its pass; a failed save is not picked again in the run; a claimed one is skipped", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_a", { lastClient: minutesAgo(40) });
+  seed(db, "cv_b", { lastClient: minutesAgo(30) });
+  seed(db, "cv_c", { lastClient: minutesAgo(50), reflecting: minutesAgo(1) }); // held by another process
+  db.exec("create trigger lock before insert on memories when new.title = 'About cv_a' begin select raise(abort, 'database is locked'); end");
+  const w = worker(db);
+  const held: (string | null)[] = [];
+  const runs = [];
+  for await (const run of reflectQuiet(w.deps)) {
+    held.push(conv(db, run.conversation_id).reflecting_since);
+    runs.push(run);
+  }
+  expect(runs.map((r) => [r.conversation_id, r.failure])).toEqual([["cv_a", "save"], ["cv_b", null]]);
+  expect(held).toEqual([null, null]); // released before the next one starts
+  expect(conv(db, "cv_a")).toEqual({ reflected_through: 0, reflecting_since: null, last_failure: null });
+  expect(conv(db, "cv_c")).toEqual({ reflected_through: 0, reflecting_since: minutesAgo(1), last_failure: null });
 });
 
 test("claim: two claims → one true; a claim 11 minutes old is retaken; release clears it", () => {
@@ -206,9 +248,30 @@ test("startWorker: a tick that throws is logged and the next tick runs", async (
   expect(w.logs).toContainEqual(expect.objectContaining({ code: "reflection.tick_failed", message: "clock broke" }));
 });
 
+test("startWorker: a log that throws inside the chain's catch does not stop later work", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_a");
+  let clock = 0;
+  const w = worker(db, undefined, () => {
+    if (clock++ === 0) throw new Error("clock broke");
+    return NOW;
+  });
+  const log = w.deps.log;
+  w.deps.log = (e) => {
+    if ((e as { code?: string }).code === "reflection.tick_failed") throw new Error("stderr closed");
+    log(e);
+  };
+  const loop = startWorker(w.deps, { pollMs: 5 });
+  try {
+    await vi.waitFor(() => expect(w.logs.some((l) => "from_turn" in l)).toBe(true));
+  } finally {
+    await loop.stop();
+  }
+});
+
 test("reflectNow: un-parks, ignores quiet, refuses when claimed by someone else, unknown id throws", async () => {
   const db = openDb(":memory:");
-  seed(db, "cv_parked", { lastClient: minutesAgo(1), lastFailure: "call" });
+  seed(db, "cv_parked", { lastClient: minutesAgo(1), lastFailure: "save" });
   const w = worker(db);
   const run = await reflectNow(w.deps, "cv_parked");
   expect(run).toMatchObject({ conversation_id: "cv_parked", failure: null, saved: 1 });
@@ -223,15 +286,14 @@ test("reflectNow: un-parks, ignores quiet, refuses when claimed by someone else,
 test("reflectNow is a fresh start for the park count: one more failure does not re-park, PARK_AFTER more do", async () => {
   const db = openDb(":memory:");
   seed(db, "cv_a");
-  const w = worker(db, async () => {
-    throw Object.assign(new Error("no answer"), { owner: "provider", retry: "backoff" });
-  });
+  db.exec("create trigger lock before insert on memories when new.title = 'About cv_a' begin select raise(abort, 'database is locked'); end");
+  const w = worker(db);
   for (let i = 0; i < PARK_AFTER; i++) await reflectConversation(w.deps.reflect, "cv_a");
-  expect(conv(db, "cv_a").last_failure).toBe("call");
-  expect(await reflectNow(w.deps, "cv_a")).toMatchObject({ failure: "call", from_turn: 1 });
+  expect(conv(db, "cv_a").last_failure).toBe("save");
+  expect(await reflectNow(w.deps, "cv_a")).toMatchObject({ failure: "save", from_turn: 1 });
   expect(conv(db, "cv_a").last_failure).toBeNull();
   for (let i = 1; i < PARK_AFTER - 1; i++) await reflectConversation(w.deps.reflect, "cv_a");
   expect(conv(db, "cv_a").last_failure).toBeNull();
   await reflectConversation(w.deps.reflect, "cv_a");
-  expect(conv(db, "cv_a").last_failure).toBe("call");
+  expect(conv(db, "cv_a").last_failure).toBe("save");
 });

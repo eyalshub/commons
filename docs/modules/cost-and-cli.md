@@ -24,7 +24,7 @@ From `src/cost.ts` (the four names the plan lists, nothing else):
 - **An override merges over the catalog price per field** (`{ ...catalogPrice, ...override }`), so `--output 100` alone changes only the output rate; a full override prices every row, catalogued or not, and empties `unknownModels`, while a partial override on an uncatalogued model leaves the row `unknown` (review round 1: it used to price the missing fields at zero). The plan said "applies to every request regardless of model" and left partial overrides open.
 - **A reported cost makes a row known even when its model is uncatalogued**, and keeps the model out of `unknownModels`: the number on the table is real, nothing is missing.
 - **`cost` builds a `RecordStore`** to reuse `conversation(id)` and `requests(id)` (the plan's interface) instead of repeating their SQL; only `serve` creates `data_dir/trajectories`, so `cost` on a fresh `data_dir` fails without leaving anything behind.
-- **`--last` is the conversation with the greatest `last_at`**; a positional id wins over `--last`; `cost` with neither also takes the last one.
+- **`--last` is the conversation of the latest `origin = 'client'` request** (`max(requests.at)`; was the greatest `last_at` until the M3 closing fixes, but reflection's own calls are recorded on the client conversation and move its `last_at`); a positional id wins over `--last`; `cost` with neither also takes the last one.
 - **`serve` binds `127.0.0.1`**, not every interface: the printed URL says `localhost` and the provider keys sit behind that port. `listen(port)` alone would have exposed them on the LAN.
 - **Relative `data_dir` resolves against the current directory** (`path.resolve`), as config-and-catalog.md §6 asked the caller to do; `~` was already expanded by `loadConfig`.
 - **`check` runs the script on the current directory**, which is this repository in every intended use; the script's path is taken relative to `cli.ts`, so `npx commons check` from elsewhere still finds it.
@@ -47,6 +47,7 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 ## 5. Known limits
 
 - **`cost` with a missing key masks nothing for that provider**: an unset `$NAME` expands to `""`, which `ownSecrets` drops, but `cost` never stores anything, so nothing is at stake. `serve` still fails early on the same config.
+- **`--last` never lands on `cv_commons`** or a conversation with only own calls; with no client request recorded at all it says `no conversations recorded`. `cost cv_commons` still prints the own-call rows.
 - **No way to list conversations.** `cost` takes an id or `--last`; finding an older conversation's id means opening the database or the `trajectories/` directory.
 - **No grouping by turn, date range or model**, and no per-conversation summary beyond the two totals; `turn_id` is not printed.
 - **`check` does not print configuration problems**, although spec §14 says it should; it runs the marker script only.

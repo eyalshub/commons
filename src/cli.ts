@@ -12,11 +12,11 @@ import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "./llm.ts";
-import { reflectConversation, type ReflectionRun } from "./memory/reflect.ts";
+import type { ReflectionRun } from "./memory/reflect.ts";
 import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
 import { searchMemories } from "./memory/search.ts";
 import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
-import { claim, maintain, pickConversation, reflectNow, release, startWorker, type WorkerDeps } from "./memory/worker.ts";
+import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from "./memory/worker.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
@@ -89,6 +89,8 @@ function init(): void {
 
 function serve(): void {
   const config = load(); // exits 1 naming the missing variable before anything is opened or bound
+  const keyless = config.memory.enabled && reflectionKeyMissing(config);
+  if (keyless) fail(keyless);
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
   const db = openDb(dbPath);
@@ -127,7 +129,8 @@ function cost(): void {
   try {
     // inside the try: a locked database is one line, not a stack
     const store = new RecordStore(openDb(dbPath), opts);
-    const id = arg ?? (store.db.prepare("select id from conversations order by last_at desc limit 1").get() as { id: string } | undefined)?.id;
+    // by the latest client request: reflection's own calls are recorded on the conversation and move last_at
+    const id = arg ?? (store.db.prepare("select conversation_id as id from requests where origin = 'client' order by at desc limit 1").get() as { id: string } | undefined)?.id;
     if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
     if (!store.conversation(id)) fail(`no conversation ${id} in ${dbPath}`);
     const given: [keyof PriceOverride, string, string | undefined][] = [["in", "input", flags.input], ["out", "output", flags.output], ["cache_read", "cache-read", flags["cache-read"]], ["cache_write", "cache-write", flags["cache-write"]]];
@@ -201,6 +204,19 @@ function workerDeps(config: Config, db: DatabaseSync, records: RecordStore): Wor
   };
 }
 
+/** The reflection model's provider needs a key, unless it is a local server (kind openai with a url and no key in the YAML); null when it may be called. */
+function reflectionKeyMissing(config: Config): string | null {
+  const model = config.memory.reflection_model;
+  const provider = config.models.find((m) => m.name === model)!.provider;
+  const p = config.providers[provider];
+  if (p?.key) return null;
+  const raw = parseYaml(readFileSync(flags.config, "utf8")) as { providers?: Record<string, { key?: unknown }> } | null;
+  const written = raw?.providers?.[provider]?.key;
+  if (written === undefined && p?.kind === "openai" && p.url) return null;
+  const name = /\$[A-Za-z_]\w*/.exec(String(written ?? ""))?.[0] ?? `providers.${provider}.key`;
+  return `memory.reflection_model ${model}: ${name} is not set`;
+}
+
 const runLine = (r: ReflectionRun) =>
   `${r.conversation_id}  turns ${r.from_turn}-${r.to_turn}  returned ${r.memories_returned}  saved ${r.saved}  unchanged ${r.unchanged}  failed ${r.failed}  ${r.failure ? `failure ${r.failure}` : "ok"}`;
 
@@ -209,13 +225,8 @@ async function reflect(): Promise<void> {
   if (arg !== undefined) return fail(USAGE, 2);
   const config = load({ allowMissingKeys: true }); // only the reflection model's key is required; a missing judge or embedding key means silent / none
   if (!config.memory.enabled) return fail("memory is disabled in commons.yaml");
-  const model = config.memory.reflection_model;
-  const provider = config.models.find((m) => m.name === model)!.provider;
-  if (!config.providers[provider]?.key) {
-    const raw = parseYaml(readFileSync(flags.config, "utf8")) as { providers?: Record<string, { key?: unknown }> } | null;
-    const name = /\$[A-Za-z_]\w*/.exec(String(raw?.providers?.[provider]?.key ?? ""))?.[0] ?? `providers.${provider}.key`;
-    return fail(`memory.reflection_model ${model}: ${name} is not set`);
-  }
+  const keyless = reflectionKeyMissing(config);
+  if (keyless) return fail(keyless);
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
   try {
@@ -232,18 +243,13 @@ async function reflect(): Promise<void> {
       return await maintenance();
     }
     await maintenance();
-    // Each reflected conversation stays claimed until the end, so a failed one is not picked again in this run.
-    const held: string[] = [];
-    try {
-      for (let id = pickConversation(db, deps.reflect.now(), deps.quietMinutes); id && claim(db, id, deps.reflect.now()); id = pickConversation(db, deps.reflect.now(), deps.quietMinutes)) {
-        held.push(id);
-        const run = await reflectConversation(deps.reflect, id);
-        if (run) console.log(runLine(run));
-      }
-    } finally {
-      for (const id of held) release(db, id);
+    let ran = 0;
+    for await (const run of reflectQuiet(deps)) {
+      ran++;
+      console.log(runLine(run));
     }
-    if (!held.length) console.log("nothing to reflect");
+    if (!ran) console.log("nothing to reflect");
+    for (const { id } of db.prepare("select id from conversations where last_failure = 'save' order by id").all() as { id: string }[]) console.log(`parked ${id}  last_failure save`);
   } catch (e) {
     fail((e as Error).message);
   }

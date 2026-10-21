@@ -386,13 +386,13 @@ test("non-retryable save failure (store refusal) → counted in failed, failure 
   expect(r.conv()).toEqual({ reflected_through: 2, last_failure: null });
 });
 
-test("third consecutive save/call failure on the same from_turn parks the conversation (last_failure save|call); a success in between resets the count", async () => {
+test("third consecutive save failure on the same from_turn parks the conversation (last_failure save); a call failure between them neither counts nor resets; a success resets; call failures never park", async () => {
   expect(PARK_AFTER).toBe(3);
   const s = twoTurns();
   const r = reflector(s, [timeout()]);
   const ctl = failInsert(r.memStore, "Deploy host");
   ctl.error = new Error("SQLITE_BUSY: database is locked");
-  // call, save, success (watermark then reset by hand to the same from_turn), call, save → not parked
+  // call, save, success (watermark then reset by hand to the same from_turn), call, save, save, call → not parked
   await r.run();
   r.next(reply([m3[1]]));
   expect(await r.run()).toMatchObject({ failure: "save" });
@@ -403,16 +403,18 @@ test("third consecutive save/call failure on the same from_turn parks the conver
   await r.run();
   r.next(reply([m3[1]]));
   expect(await r.run()).toMatchObject({ failure: "save" });
+  expect(await r.run()).toMatchObject({ failure: "save" });
+  r.next(timeout());
+  expect(await r.run()).toMatchObject({ failure: "call" });
   expect(r.conv()).toEqual({ reflected_through: 0, last_failure: null });
-  // the third in a row parks, with this run's failure
+  // the third save in a row parks
+  r.next(reply([m3[1]]));
   expect(await r.run()).toMatchObject({ failure: "save", from_turn: 1 });
   expect(r.conv()).toEqual({ reflected_through: 0, last_failure: "save" });
-  // a call failure as the third gives last_failure call
+  // call failures alone never park (spec §10.5 step 5; the picker backs them off instead)
   const c = reflector(twoTurns(), [timeout()]);
-  for (let i = 0; i < PARK_AFTER - 1; i++) await c.run();
-  expect(c.conv().last_failure).toBeNull();
-  await c.run();
-  expect(c.conv()).toEqual({ reflected_through: 0, last_failure: "call" });
+  for (let i = 0; i < PARK_AFTER + 1; i++) await c.run();
+  expect(c.conv()).toEqual({ reflected_through: 0, last_failure: null });
 });
 
 test("invalid items are counted in failed and do not block the watermark", async () => {
