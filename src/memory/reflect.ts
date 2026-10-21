@@ -83,15 +83,16 @@ function memoriesOf(json: string | null): unknown {
 
 /** Tolerant reading of a reflection reply (spec §10.5 step 4): ok:false only when no `memories` array can be read at all. */
 export function parseReflection(text: string, max: number): Parsed {
-  // The object holding "memories" first, so other braces in the prose do not matter; first "{" to last "}" as the fallback.
-  const key = text.indexOf('"memories"');
-  const open = key < 0 ? -1 : text.lastIndexOf("{", key);
+  // The object around each "memories" in turn, so other braces in the prose do not matter; first "{" to last "}" as the fallback.
+  let items: unknown;
+  for (let key = text.indexOf('"memories"'); key >= 0 && !Array.isArray(items); key = text.indexOf('"memories"', key + 1)) {
+    const open = text.lastIndexOf("{", key);
+    if (open >= 0) items = memoriesOf(objectAt(text, open));
+  }
   const first = text.indexOf("{");
   const last = text.lastIndexOf("}");
-  const items = [open < 0 ? null : objectAt(text, open), first < 0 || last < first ? null : text.slice(first, last + 1)]
-    .map(memoriesOf)
-    .find(Array.isArray);
-  if (!items) return { ok: false };
+  if (!Array.isArray(items) && first >= 0 && last > first) items = memoriesOf(text.slice(first, last + 1));
+  if (!Array.isArray(items)) return { ok: false };
   const memories: ReflectedMemory[] = [];
   let invalid = 0;
   for (const item of items) {

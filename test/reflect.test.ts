@@ -110,6 +110,9 @@ test("parseReflection: plain JSON; JSON in prose; JSON in a ```json fence; trail
   expect(parseReflection(`First: {"note":1} then ${json}`, 5)).toEqual(want);
   expect(parseReflection(`I think {maybe} this: ${json}`, 5)).toEqual(want);
   expect(parseReflection(`${json} (see {notes})`, 5)).toEqual(want);
+  // an earlier "memories" (in prose, or with a non-array value) does not hide the real object
+  expect(parseReflection(`Use {x} for "memories": ${json}`, 5)).toEqual(want);
+  expect(parseReflection(`{"memories":"none"} actually ${json}`, 5)).toEqual(want);
   expect(parseReflection(`Note {x} then {"memories":[{"kind":"fact","title":"a } b","content":"c { d"},]} end }`, 5)).toEqual({
     ok: true, memories: [{ kind: "fact", title: "a } b", content: "c { d" }], invalid: 0,
   });
