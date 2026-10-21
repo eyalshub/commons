@@ -1,6 +1,6 @@
 # Module notes: memory save
 
-Files: `src/memory/save.ts`, `src/memory/prompts.ts`, `fixtures/memory-probes.json`. Tests: `test/memory-save.test.ts`. Plan: Task 5 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §10.3 (and §10.1 for the row).
+Files: `src/memory/save.ts`, `src/memory/prompts.ts`, `fixtures/memory-probes.json`. Tests: `test/memory-save.test.ts`. Plan: Task 5 of `docs/superpowers/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.3 (and §10.1 for the row).
 
 ## 1. What it does
 
@@ -21,7 +21,9 @@ From `src/memory/save.ts`:
 - `type Relationship` re-exported; `type Judge = (incoming, existing, deadline: AbortSignal) => Promise<Relationship | null>` (`null` = silent).
 - `type SaveDecision = { outcome: created | updated | unchanged | superseded | scheduled; memoryId; relationship: Relationship | "none"; judge: Relationship | "silent" | "not_asked"; judgeMs; candidates; best?: { id, distance: number | null, overlap, sameTitle } }`. `memoryId` is the row the save landed on: the live id for `updated`, `unchanged` and `superseded`, the new row for `created` and `scheduled`. `candidates` counts the rows gathered by rule 2 before the top-3 cut; `best` is the top-ranked one.
 - `type SaveDeps = { store: MemoryStore; embedOf: EmbedOf; judge: Judge; today: () => string; log: (line: SaveDecision | TypedError) => void; judgeTimeoutMs?: number }` (default 5,000 ms).
-- `saveMemory(deps, input: MemoryInput): Promise<SaveDecision>` — the six rules of the plan, pinned:
+- `idempotencyKey(m: { kind, title, content }): string` (M3) — sha256 hex of `kind + "\x1f" + title + "\x1f" + content` (spec §10.3 step 6). Reflection (M3 Task 3) passes it as `input.idempotency_key`.
+- `saveMemory(deps, input: MemoryInput): Promise<SaveDecision>` — the six rules of the plan, pinned, plus rule 0 (M3):
+  0. When `input.idempotency_key` and `input.source_conversation_id` are both set and `memory_saves` holds that pair, return `{ outcome: "unchanged", memoryId: <stored memory_id>, relationship: "none", judge: "not_asked", judgeMs: 0, candidates: 0 }` before anything else: no embedding, no judge, no write; the decision is logged. Otherwise, once a decision is reached (every outcome of rules 1–5, an exact repeat included), the pair is inserted with the decision's `memoryId` and `outcome` (`insert or ignore`). Scoped by conversation: the same text from a later conversation is a real save.
   1. `valid_from` defaults to `today()`. The text is masked through `store.mask` once, for the embedding (`title + "\n" + content`), the comparisons and the judge; the store masks again what it writes, from the unmasked input, so stored text is masked exactly once.
   2. Candidates: `store.candidates(project)`; up to 20 with the same `normalizeText(title)` plus the 8 nearest by cosine (or, without a vector, the 200 most recently updated); ranked exact `normalizeText(title + "\n" + content)` → same title → ascending distance (`1 − cosine`, null last) → descending word overlap; top 3 kept.
   3. Askable: same title, or overlap ≥ 0.2, or distance < 0.45. All askable candidates are judged concurrently under one `AbortSignal.timeout(judgeTimeoutMs)`, enforced by the save itself: when the signal fires, every pending verdict becomes `null`, and a judge that throws (even synchronously) is `null`. The first in rank order with `same` or `conflict` decides, preferring a row of the incoming project: a foreign (global) row that ranks higher and says `conflict` does not hide a same-project conflict below it.
@@ -30,7 +32,7 @@ From `src/memory/save.ts`:
   6. Every decision goes to `log`, as the same object the call returns.
 - `makeJudge(own: OwnCallDeps, judgeModel): Judge` — `complete(own, { model, ...judgePrompt(…), maxTokens: 1024, purpose: "judge", signal: deadline })`, `readRelationship` on the text; `null` on any throw or an unreadable answer.
 
-Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMemory`; the server wiring (Task 6) builds `SaveDeps` with `makeJudge(own, config.memory.judge_model)` and `embedOf` bound from `embed`.
+Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMemory`; the worker's maintenance (M3 Task 4) also promotes parentless scheduled rows through it; the server wiring (Task 6) builds `SaveDeps` with `makeJudge(own, config.memory.judge_model)` and `embedOf` bound from `embed`.
 
 ## 3. Decisions not in the plan, and why
 
@@ -42,6 +44,8 @@ Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMe
 - **`makeJudge` passes `timeoutMs: 60_000` to `complete`** and lets the caller's deadline signal be the clock, since the judge does not know `judgeTimeoutMs`. Its `today` is the real clock, not `SaveDeps.today`, which the `Judge` signature does not carry; it only prints the date in the prompt.
 - **`TypedError` in `log`'s union is unused here.** Store errors (`supersede` on a row that is no longer active) propagate to the caller; `embed` failures are logged by `llm.ts` already.
 - **A merge whose content changes writes the incoming vector even when it is `null`** (embedding failed): the stored vector described the old text, and a `null` is scored on the keyword term alone, which is honest.
+- **The pair is recorded for an exact repeat too** (M3 Task 1). The plan says "after a successful store write (any outcome but a skipped one)"; an exact repeat writes no memory row but is a decided save, and recording it makes a retry skip the embedding as well. `insert or ignore` because the save awaits the embedding and the judge between rule 0's read and the insert, and a throw after the store write would look like a retryable failure.
+- **The `promote` probe step runs as the worker will** (M3 Task 1): `store.promoteDue(date)`, then for each `store.dueUnlinked(date)` a `saveMemory` built field by field from the row with `today` = the promote date, then `store.dropPromoted(id)`. The plan names the probe `future_dated_new_memory_scheduled`, but that probe has no `promote` step; the probe that promotes a parentless row is `global_protected_from_future_conflict` (its future-dated project row lands parentless because the conflicting row is global), and it passes unchanged through the new runner. The fixture was not edited.
 - **Probe fixture shape.** `fixtures/memory-probes.json` is a list of `{ id, type, judge?, steps, expect }`; a step is `{ save, vector?, expect? }`, `{ search, expect }`, `{ restore }`, `{ remove }`, `{ move }` or `{ promote }`, rows are named by title (and state for restore). `judge` maps `"<incoming title> -> <existing title>"` to a relationship; a missing pair is silence. The fake `embedOf` maps `title + "\n" + content` of a `save` step to its `vector`. Vectors are 3-dimensional and not normalised (cosine does not care).
 
 ## 4. How to test
@@ -50,7 +54,7 @@ Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMe
 npm test
 ```
 
-Passing output ends with `Test Files  17 passed (17)` and `Tests  221 passed (221)` at this stage (256 after the M2 closing review) (25 in `memory-save`: 17 probes and 8 unit tests; 196 before this stage). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with `Test Files  17 passed (17)` and `Tests  221 passed (221)` at this stage (256 after the M2 closing review; 264 after M3 stage 1, 29 in `memory-save`) (25 in `memory-save`: 17 probes and 8 unit tests; 196 before this stage). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/save.ts')"
@@ -58,7 +62,8 @@ node -e "import('./src/memory/save.ts')"
 
 ## 5. Known limits
 
-- **A future-dated new memory skips reconciliation twice (for M3).** It is stored `scheduled` with no `superseded_by`; `candidates()` returns active rows only, so no later save's judge sees it, and `promoteDue` then makes it active directly. A "code freeze" saved dated 2099 and another saved dated today end as two active duplicates after promotion, against spec §10.2 ("exactly as a save would"). For M3: promote a parentless scheduled row through `saveMemory`.
+- **A future-dated new memory skips reconciliation at save time.** It is stored `scheduled` with no `superseded_by`, and `candidates()` returns active rows only, so no later save's judge sees it while it waits. Its promotion no longer skips it: fixed in M3 Task 1 + 4 (`promoteDue` leaves it; the worker saves it through `saveMemory`, then `dropPromoted`).
+- **Idempotency is not in the store's transaction.** The memory write and the `memory_saves` insert are two statements; a crash between them leaves no pair, and the retry is a normal save (a `same` adds +5 once more). A key with no `source_conversation_id` is ignored.
 - **Without vectors the silent judge only inserts.** Both fallback rules are distance rules, so with no embedding provider, or when the provider is down, a judge timeout on a same-title row creates a second active row instead of merging; nothing is lost, but the two rows stay side by side until the judge is back and a later save reconciles them (or the user removes one). The same-title shortcut was not extended to the fallback because a same title with different content is exactly the case where a silent `same` would hide a change.
 - **Two concurrent saves of the same fact race.** There is no lock in M2: two `saveMemory` calls on the same project each read candidates before either writes, both see no match, and both insert, giving two active rows; or both see the same row, and the second `supersede` runs on a live id that still exists (it succeeds, superseding the first's value one step later) while a `merge` after a `supersede` merges into the new value. The store's transactions keep every single operation whole, but the decision is made outside them. M3's worker runs one pass at a time; the CLI and the worker running together are the open case.
 - **The judge sees 600 characters of each text.** Anything past that (a long procedure, a list of hosts) is invisible to it: two memories that differ only after the cut are judged on identical prefixes and come back `same`, so the merge's word rule decides, and a value change hidden in the tail becomes a longer "same" instead of a conflict. Keep memory content to one line, as the spec says.
@@ -73,6 +78,7 @@ node -e "import('./src/memory/save.ts')"
 
 - Build `SaveDeps` once per server: `store` is the `MemoryStore` built with `recordStore.mask`; `embedOf` is `null` when `config.memory.embedding` is unset, else `(text) => embed(own, { provider, model, text, timeoutMs })`; `judge` is `makeJudge(own, config.memory.judge_model)`; `today` is `() => new Date().toISOString().slice(0, 10)` (or the server's local date, consistently with the worker's `promoteDue`); `log` writes the decision line.
 - `own.conversationId` should be the conversation the save serves, or `COMMONS_CONVERSATION` for the CLI; the judge rows are recorded there with purpose `judge`.
+- Reflection (M3 Task 3) passes `idempotency_key: idempotencyKey({ kind, title, content })` of the model's memory and `source_conversation_id` = the conversation; a rerun of the same pass then returns `unchanged` with the first run's `memoryId` for every memory already saved. The pair's `outcome` column holds the first save's outcome.
 - `saveMemory` throws only when the store throws (a race, see §5); `embedOf` rejections are swallowed as "no vector". Catch and report, do not retry.
 - `SaveDecision.judge === "silent"` with `outcome: "created"` is the signal that the judge was unreachable; the CLI can print it as a warning.
 - The `_unassigned` project goes straight through `input.project`; its candidates are global rows only, so an unassigned save never merges into a project row.

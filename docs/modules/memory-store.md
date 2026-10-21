@@ -1,6 +1,6 @@
 # Module notes: memory store and search
 
-Files: `src/memory/store.ts`, `src/memory/search.ts`. Tests: `test/memory-store.test.ts`, `test/memory-search.test.ts`. Plan: Tasks 3–4 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §10.1, §10.2, §10.4, §10.6.
+Files: `src/memory/store.ts`, `src/memory/search.ts`. Tests: `test/memory-store.test.ts`, `test/memory-search.test.ts`. Plan: Tasks 3–4 of `docs/superpowers/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.1, §10.2, §10.4, §10.6.
 
 ## 1. What it does
 
@@ -12,8 +12,8 @@ Every multi-row operation runs in one transaction; incoming title and content pa
 
 From `src/memory/store.ts`:
 
-- `type MemoryKind`, `type MemoryState`, `type MemoryRow` (the row with `embedding: Float32Array | null`), `type MemoryInput` (`kind`, `title`, `content`, `project`, optional `valid_from`, `recorded_by`, `source_conversation_id`, `confidence`), `type AuditEntry = { action, reason, before, after, at }`, `const UNASSIGNED = "_unassigned"`.
-- `class MemoryStore(db, mask, now?)`. `now` returns an ISO datetime and defaults to the clock; tests inject it. `mask` is a readonly field, so the save (Task 5) can embed, compare and judge the same masked text the store writes.
+- `type MemoryKind`, `type MemoryState`, `type MemoryRow` (the row with `embedding: Float32Array | null`), `type MemoryInput` (`kind`, `title`, `content`, `project`, optional `valid_from`, `recorded_by`, `source_conversation_id`, `confidence`, `idempotency_key` (M3; read only by `saveMemory`, never stored on the row)), `type AuditEntry = { action, reason, before, after, at }`, `const UNASSIGNED = "_unassigned"`.
+- `class MemoryStore(db, mask, now?)`. `now` returns an ISO datetime and defaults to the clock; tests inject it. `mask` is a readonly field, so the save (Task 5) can embed, compare and judge the same masked text the store writes. `db` is a readonly field too (M3), so `saveMemory` reads and writes `memory_saves` on the same connection.
   - `insert(input, embedding, state = "active", supersededBy = null): MemoryRow` — `valid_from` defaults to today, `confidence` to 55. Audit `insert`.
   - `get(id)`, `list({ project?, unassigned?, state? })` — `project` undefined is every project, `null` global only; `unassigned: true` selects the `_unassigned` rows. Most recently updated first.
   - `candidates(project)` — active rows of the project plus global. `visible(project)` — active and scheduled of the project plus global. For both, `null` and `_unassigned` mean global only, so `_unassigned` rows are never returned.
@@ -25,7 +25,9 @@ From `src/memory/store.ts`:
   - `remove(id, reason): string[]` — deletes the row and every row pointing at it through `superseded_by` (superseded copies and scheduled values, recursively), children first; one `remove` audit per row with `before`, all with the same `at`. A missing id returns `[]`.
   - `undelete(id): MemoryRow[]` — undoes the last `remove` that took `id`: re-inserts that call's chain (rows of that `at` linked to `id` through `superseded_by`) from `before_json`, parents first, every column as it was (vectors from the audit's number arrays, so byte-equal); one `restore` audit per row, reason `undelete`. Throws when `id` is present, was never removed, or when its latest audit row (any action, by `at` then rowid) is not a `remove`: a row expired or promoted after its delete was undone stays gone. In the chain, only rows whose latest audit row is a `remove` at that same `at` come back, so a row restored, moved, expired or promoted since is never overwritten by the old snapshot. Review rounds 1 and 2 of stage 5 (spec §10.2: a wrong delete is restorable by one command).
   - `move(id, project): MemoryRow` — moves an active row and its chain; throws on a superseded or scheduled row; one `move` audit per moved row.
-  - `promoteDue(today): MemoryRow[]` — scheduled rows with `valid_from <= today`, in `valid_from` then id order: each supersedes its active row (reason `scheduled`) and is then deleted (audit `promote`); one with no `superseded_by` simply becomes active. Returns the live rows.
+  - `promoteDue(today): MemoryRow[]` — scheduled rows with `valid_from <= today` **and a `superseded_by`**, in `valid_from` then id order: each supersedes its active row (reason `scheduled`) and is then deleted (audit `promote`). Since M3 Task 1 a parentless scheduled row is left alone (no write, no audit). Returns the live rows.
+  - `dueUnlinked(today): MemoryRow[]` — the parentless scheduled rows with `valid_from <= today`, in `valid_from` then id order. The worker (M3 Task 4) saves each through `saveMemory` and then calls `dropPromoted`.
+  - `dropPromoted(id): void` — deletes one scheduled row, audit `promote`, reason `saved`, `before` = the row. Throws when the row is missing or not scheduled.
   - `expireSuperseded(today, days = 90): number` — deletes superseded rows whose `updated_at` date is more than `days` before `today`, audit `expire` each.
   - `audit(memoryId): AuditEntry[]` — oldest first, `before` / `after` parsed from the JSON.
 - `normalizeText(s)` (lower-case, anything not a letter or digit to a space, collapsed, trimmed), `wordSet(s)` (words of 3+ characters), `overlap(a, b)` (Jaccard, 0 when both empty). Used by the save state machine's distance rules (Task 5).
@@ -36,7 +38,7 @@ From `src/memory/search.ts`:
 - `cosine(a, b)` — 0 when either vector has no length; throws `RangeError` on different lengths.
 - `searchMemories(store, embedOf, { query, project, limit = 5 }): Promise<MemoryHit[]>` — see §1. Without a query vector it asks `keyword` for `limit` hits and reads each by `get`, so `N` in `1 − position/N` is the number of hits returned, at most `limit`. Used by context injection (Task 6), `commons memory search` (Task 7) and the save state machine's candidate ranking (Task 5).
 
-Users: the save state machine (Task 5) writes only through `insert`, `supersede`, `schedule`, `merge`; context injection (Task 6) reads through `searchMemories`; the CLI (Task 7) uses `list`, `get`, `restore`, `remove`, `move`, `audit` and `searchMemories`; the hourly worker (M3) calls `promoteDue` and `expireSuperseded`.
+Users: the save state machine (Task 5) writes only through `insert`, `supersede`, `schedule`, `merge`; context injection (Task 6) reads through `searchMemories`; the CLI (Task 7) uses `list`, `get`, `restore`, `remove`, `move`, `audit` and `searchMemories`; the hourly worker (M3) calls `promoteDue`, `dueUnlinked` + `saveMemory` + `dropPromoted`, and `expireSuperseded`.
 
 ## 3. Decisions not in the plan, and why
 
@@ -45,7 +47,7 @@ Users: the save state machine (Task 5) writes only through `insert`, `supersede`
 - **`supersede` keeps the live row's `project`** and ignores `incoming.project`: candidates come from the project plus global, and the spec says a global fact moves to a project only when the user says so, never through a save.
 - **The superseded copy keeps the old `created_at`** (the value's history) and gets `updated_at` = now, which is what `expireSuperseded` measures the 90 days from.
 - **A promoted scheduled row is deleted after the supersede** (audit `promote`, the row in `before`). The three states have no "done" value, and leaving it `scheduled` would promote it again on the next run; the value lives on under the active id.
-- **A scheduled row with no `superseded_by` becomes active on its date** instead of being skipped: `insert(…, "scheduled", null)` is reachable and a future-dated new fact needs some way to arrive.
+- **A scheduled row with no `superseded_by` is not promoted by the store** (M3 Task 1; it used to become active directly, skipping reconciliation). The store only lists it (`dueUnlinked`) and deletes it once a save has taken its value (`dropPromoted`), so the promotion is "exactly as a save would" (spec §10.2).
 - **`move` moves the chain** (superseded copies and scheduled values) with the live row, so `restore` and `promoteDue` never cross projects. Since stage 5 review round 1 only an active row can be moved (a moved history row split its chain, and a moved scheduled row lost the move at promotion), and every chain row gets its own `move` audit; a chain row keeps its `updated_at`, which for a superseded row is the time `expireSuperseded` counts from.
 - **Nested transactions join the outer one** (`db.isTransaction`): `promoteDue` calls the private `replace` (the body of `supersede`) inside its own transaction, and a throw anywhere rolls back the whole run.
 - **`searchMemories` drops score-0 rows** (no vector, or another dimension, and no keyword hit): nothing matched them. Rows above the floor with no keyword hit are kept at `0.7 × cosine`.
@@ -60,7 +62,7 @@ Users: the save state machine (Task 5) writes only through `insert`, `supersede`
 npm test
 ```
 
-Passing output ends with `Test Files  16 passed (16)` and `Tests  196 passed (196)` (14 memory-store, 9 memory-search; 173 before this stage). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with `Test Files  16 passed (16)` and `Tests  196 passed (196)` (14 memory-store, 9 memory-search; 173 before this stage). After M3 stage 1: `Test Files  18 passed (18)`, `Tests  264 passed (264)` (17 memory-store). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/search.ts')"
@@ -74,6 +76,7 @@ node -e "import('./src/memory/search.ts')"
 - **The audit table grows by about two full rows per change, vectors included.** A 1,536-dimension vector is 15 KB of JSON; a store with heavy merge traffic carries most of its size in `memory_audit`. Nothing prunes it.
 - **Restore after a later merge.** `restore(s)` swaps values with the live row as it is now, so when the live row was merged after the supersede, the merged value (not the value that superseded `s`) ends up in the superseded row, restorable by a second `restore`; the intermediate value that the merge replaced is in the audit log only. Restore never looks at who superseded whom in time: it is a swap with the live id.
 - **Two scheduled rows pointing at one active row.** `promoteDue` takes them in `valid_from` then id order and each supersedes in turn, so the later-dated (or, on the same date, the higher id) wins and the earlier value becomes a superseded copy with one hour or less of life as the live value. Nothing warns that two futures were scheduled for the same memory.
+- **A parentless scheduled row past its date stays `scheduled` until the worker runs** (M3 Task 4: at worker start and hourly). Until then it renders as "(from <date>)" and is not a reconciliation candidate. `dueUnlinked`, `saveMemory` and `dropPromoted` are separate calls, not one transaction: a crash between the save and the drop leaves the row to be saved again next run (the save then finds its own copy as an exact repeat, `unchanged`).
 - **One bad row stops `promoteDue`.** A scheduled row whose `superseded_by` points at a row that is no longer active (only reachable by hand-editing the database, since `remove` deletes the chain and `supersede` keeps the live id) throws, and the whole run rolls back; nothing is promoted until it is fixed.
 - **`expireSuperseded` measures from `updated_at`, by calendar date.** A `restore` touching the superseded copy resets its clock; a `move` does not. Rows deleted by `expireSuperseded` (audit `expire`) are not restorable by `undelete`, which only undoes `remove`.
 - **No vector dimension or model is recorded with a row.** A change of embedding model leaves every old vector silently scored as "no vector" once the dimension differs, and silently compared when it happens to match (`docs/modules/llm.md` §5). Re-embedding is the only repair.
@@ -88,5 +91,5 @@ node -e "import('./src/memory/search.ts')"
 - `_unassigned` is a project string on `MemoryInput.project`, never a scope: pass it to `insert` for a conversation with unknown project; `candidates`, `visible`, `keyword` and `searchMemories` treat it as "global only".
 - `searchMemories` with `embedOf: null` never calls anything; with an `embedOf` that returns `null` it falls back the same way (Review Focus 2). Bind `embed` from `llm.ts` as `(text) => embed(deps, { provider, model, text, timeoutMs })`; the 300 ms request-path budget must wrap the whole `searchMemories` call, since the embedding call is inside it.
 - `MemoryHit.state` is `"scheduled"` for a future value: render it as "(from <valid_from>)" (spec §10.2). Scores are only comparable within one search.
-- The hourly worker (M3) calls `promoteDue(today)` then `expireSuperseded(today)` with `today` as an ISO date in the server's local sense; both return what they did, for logging.
+- The hourly worker (M3 Task 4) calls `promoteDue(today)`, then for each row of `dueUnlinked(today)` a `saveMemory` with `{ kind, title, content, project, valid_from, confidence, source_conversation_id, recorded_by }` built field by field from the row and `today` as the save's date, then `dropPromoted(row.id)`; then `expireSuperseded(today)`. The row's text is already masked and `redactSecrets` is not idempotent, so a stored `TOKEN=abcdef…uvwx` masks again to `TOKEN=***` on that save; Task 4 should know (the probe runner in `memory-save.test.ts` does exactly this sequence). `today` is the UTC date `new Date().toISOString().slice(0, 10)`.
 - `audit(id)` entries have `before` / `after` as parsed rows (vectors as number arrays); `commons memory audit <id>` can print them as is. A removed row's last audit holds its whole row in `before`, enough to re-insert it by hand, but there is no `undelete`.
