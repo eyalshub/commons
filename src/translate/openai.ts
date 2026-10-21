@@ -15,10 +15,10 @@ function imagePart(b: Obj): Obj | null {
 function message(m: Obj): Obj[] {
   if (m.role === "assistant") {
     if (typeof m.content === "string") return [{ role: "assistant", content: m.content }];
-    const text = blocks(m.content).filter((b) => b.type === "text").map((b) => b.text).join("");
+    const text = texts(m.content, "");
     const calls = blocks(m.content)
       .filter((b) => b.type === "tool_use")
-      .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input) } }));
+      .map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }));
     return [{ role: "assistant", content: text || null, ...(calls.length ? { tool_calls: calls } : {}) }];
   }
   if (m.role !== "user") return [{ role: m.role, content: texts(m.content, "\n") }];

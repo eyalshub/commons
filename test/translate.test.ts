@@ -446,3 +446,31 @@ test("every frame parses as SSE with sseEvents and JSON data; the frames re-asse
     server.close();
   }
 });
+
+// --- review round 1 ----------------------------------------------------------------
+
+test("a tool_use without input sends arguments {}", () => {
+  expect(msgs({ messages: [{ role: "assistant", content: [{ type: "tool_use", id: "toolu_x", name: "Ping" }] }] })[0]!.tool_calls).toEqual([
+    { id: "toolu_x", type: "function", function: { name: "Ping", arguments: "{}" } },
+  ]);
+});
+
+test("stream tool_calls without index: a new id opens a new block, an entry without id continues the last call", () => {
+  const { evs } = run([
+    chunk({ tool_calls: [{ id: "call_a", type: "function", function: { name: "Read", arguments: '{"path":' } }] }),
+    chunk({ tool_calls: [{ function: { arguments: '"a"}' } }] }),
+    chunk({ tool_calls: [{ id: "call_b", type: "function", function: { name: "Bash", arguments: "{}" } }] }),
+    chunk({}, "tool_calls"),
+    "[DONE]",
+  ]);
+  expectLegal(evs);
+  expect(evs.filter((e) => e.event === "content_block_start").map((e) => e.data.content_block.id)).toEqual(["call_a", "call_b"]);
+  const json = (i: number) => evs.filter((e) => e.event === "content_block_delta" && e.data.index === i).map((e) => e.data.delta.partial_json).join("");
+  expect([JSON.parse(json(0)), JSON.parse(json(1))]).toEqual([{ path: "a" }, {}]);
+});
+
+test("an empty upstream id gives the same message id on the stream and the JSON path", () => {
+  const streamId = run([{ ...chunk({ content: "x" }), id: "" }]).evs[0]!.data.message.id;
+  expect(streamId).toBe(toAnthropicMessage({ id: "", choices: [{ message: { content: "x" } }] }, "m").id);
+  expect(run(["[DONE]"]).evs[0]!.data.message.id).toBe("msg_translated");
+});

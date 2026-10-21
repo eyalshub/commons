@@ -32,6 +32,9 @@ From `src/translate/stream.ts`:
 - **Stream: an `input_json_delta` is emitted only for a non-empty `arguments` piece.** OpenAI's first tool chunk usually carries `arguments: ""`.
 - **Stream: in the generated id `toolu_<n>_<message id>`, the message id is the Anthropic `msg_…` id**, the same one `message_start` sent (for example `toolu_1_msg_chatcmpl_s`). A tool call without `function.name` starts with `name: ""`.
 - **Stream: the `error` frame's message** is `error.message`, or the error object as JSON when there is none.
+- **A `tool_use` without `input` sends `arguments: "{}"`** (review round 1). It never sends a missing key.
+- **Stream: a tool call entry with no `index`** is keyed by its `id`, so a new id opens a new block. An entry with neither `index` nor `id` continues the last call (review round 1). Some OpenAI-compatible servers, such as older Ollama builds, send no index.
+- **The message id uses `?? "translated"` on both the stream and JSON paths**, so an empty upstream id gives `msg_` on both (review round 1).
 - **The last Task 3 test needs forward's assembler and runs without exporting it.** It calls `forward()` against a local `node:http` upstream of kind `anthropic` that sends the translated frames. `Captured.responseBody`, which is the private assembler's output, must equal `toAnthropicMessage` of the same answer. Nothing was deferred to stage 2.
 
 ## 4. How to test
@@ -40,7 +43,7 @@ From `src/translate/stream.ts`:
 npx vitest run test/translate.test.ts
 ```
 
-A passing run prints `Tests  21 passed (21)`: 9 for Task 1, 5 for Task 2 and 7 for Task 3. The full `npm test` prints `Tests  390 passed (390)`. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
+A passing run prints `Tests  24 passed (24)`: 9 for Task 1, 5 for Task 2, 7 for Task 3 and 3 from review round 1. The full `npm test` prints `Tests  393 passed (393)`. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
 
 ```bash
 node -e "import('./src/translate/openai.ts').then(()=>import('./src/translate/anthropic.ts')).then(()=>import('./src/translate/stream.ts'))"
@@ -56,6 +59,7 @@ The Task 1 tests run on the requests rebuilt from `fixtures/claude-code-loop.jso
 - **Server tools** (tools without `input_schema`, such as `web_search`) are dropped. When none are left, there is no `tools` key.
 - **`cache_creation_input_tokens` is always 0 to the client.** OpenAI reports no cache writes, and the record keeps the provider's own usage.
 - **A tool call without an id gets a generated one** (`toolu_<n>_<message id>`). The record's summary, which forward builds from the provider frames, does not have it, so the join for that call is lost.
+- **An assistant message with no text and no `tool_use`** (for example one holding only `thinking`) becomes `{ role: "assistant", content: null }` with no `tool_calls`. Some OpenAI-compatible servers reject that message.
 - **`n > 1` is not handled**: only `choices[0]` is read.
 - **Interleaved tool-call streams are not supported.** An argument piece for an earlier upstream tool index, arriving after a later tool's block has opened, is emitted as a delta on that closed block's index, which breaks the one-open-block rule. OpenAI streams tool calls one after another.
 - **`stop_sequence` is always null**, because OpenAI does not say which stop string matched.

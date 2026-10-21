@@ -12,7 +12,8 @@ export function anthropicStream(model: string): StreamTranslator {
   let ended = false;
   let next = 0; // the next block index
   let open: { index: number; text: boolean } | null = null;
-  const tools = new Map<unknown, number>(); // upstream tool_calls index → block index
+  const tools = new Map<unknown, number>(); // upstream tool_calls index (or id when there is none) → block index
+  let last: unknown; // the key of the last tool call, for an entry with neither index nor id
   let finish: unknown = null;
   let usage: Obj | undefined;
 
@@ -31,7 +32,7 @@ export function anthropicStream(model: string): StreamTranslator {
         return open.index;
       };
       if (id === null) {
-        id = "msg_" + ((ev !== "[DONE]" && ev.id) || "translated");
+        id = "msg_" + ((ev === "[DONE]" ? undefined : ev.id) ?? "translated");
         out.push(frame("message_start", { message: { id, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } }));
       }
       if (ev === "[DONE]") {
@@ -53,10 +54,13 @@ export function anthropicStream(model: string): StreamTranslator {
         out.push(frame("content_block_delta", { index, delta: { type: "text_delta", text: delta.content } }));
       }
       for (const t of delta.tool_calls ?? []) {
-        let index = tools.get(t.index);
+        // some OpenAI-compatible servers send no index: a new id is a new call, no id continues the last one
+        const key = t.index ?? (t.id !== undefined ? "id:" + t.id : last);
+        last = key;
+        let index = tools.get(key);
         if (index === undefined) {
           index = start({ type: "tool_use", id: t.id ?? `toolu_${next}_${id}`, name: t.function?.name ?? "", input: {} }, false);
-          tools.set(t.index, index);
+          tools.set(key, index);
         }
         const piece = t.function?.arguments;
         if (typeof piece === "string" && piece) out.push(frame("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: piece } }));
