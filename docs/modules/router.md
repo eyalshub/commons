@@ -22,7 +22,7 @@ Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NU
 
 ## 3. Decisions not in the plan, and why
 
-- **An unconfigured `commons-auto` is never bound.** When `commons-auto` is not an alias in the config, `resolve` passes it through to `defaults.<format>`; `route` returns that `Resolved` without writing `bound_model` (one line: `pick.source === "passthrough"`). Binding it would store a name that is not a model and re-bind it on every request.
+- **An unconfigured `commons-auto` binds nothing new.** When `commons-auto` is not an alias in the config and the conversation has no live binding, `resolve` passes it through to `defaults.<format>`; `route` returns that `Resolved` without writing `bound_model` (one line: `pick.source === "passthrough"`). Binding it would store a name that is not a model and re-bind it on every request. A conversation already bound to a model still in the catalog keeps it (see §5).
 - **A binding with `bound_model` set and `bound_at` NULL is treated as expired** (re-picked). Only a hand-edited row can look like that.
 - **`startCommons` also takes `db`** (besides the plan's `aliases` and `models`): the two "restarted server" tests need a second server on the first one's database.
 - **`test/cost.test.ts`'s row fixture gained `switched_from: null, compare_group: null`**: `RequestRow` grew two fields, so the literal no longer typechecked.
@@ -41,7 +41,8 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 - **A lock can stall the request for up to 5 seconds (carried 5a).** The binding is one or two small synchronous writes on the request path; another process holding the database lock makes `node:sqlite` wait its busy timeout (5 s) before `SQLITE_BUSY`. That error then fails open (`route.binding_failed`, stateless pick), so the client still gets an answer, but late. Fixing the wait needs async sqlite or WAL.
 - **Fail-open can serve a different model than the binding.** When the binding throws, the stateless pick (first-of-tier today) serves the request and the row has `switched_from` NULL even if the conversation is bound to another model; the binding itself is unchanged.
 - **D2's kind filter until M5.** A `pick` alias only chooses models whose provider kind equals the client's format; a catalog with no such model in the tier answers 400 `model_unresolved` naming M5. A `model` alias is not filtered: an OpenAI-kind model named for Claude Code is forwarded and fails upstream.
-- **A binding is never cleared, only re-picked.** Removing `commons-auto` from the config leaves `bound_model` in place; it is ignored until the next `commons-auto` request re-picks it.
+- **A binding is never cleared, only re-picked.** Removing `commons-auto` from the config leaves `bound_model` in place, and `route` checks the binding before the alias: a conversation bound to a model still in the catalog keeps being served by it (sliding, `source: "alias"`). Only new, expired or removed-model conversations pass `commons-auto` through to `defaults.<format>`.
+- **A 400 for `commons-auto` leaves a conversation row.** `ensureConversation` runs before `route`, so a D2 `CatalogError` (400 `model_unresolved`) leaves the conversation with `request_count 0` and no request row.
 - **`count_tokens` slides the binding too.** A `/v1/messages/count_tokens` call for `commons-auto` routes like a message, so it keeps a binding alive and can be the request that binds it.
 - **Only `commons-auto` binds (D4).** Any other alias is a stateless lookup on every request.
 - **A lost race keeps the winner's model**; when that model is not in this process's catalog (two processes with different configs), this process re-picks over it, and the two can keep re-binding each other.

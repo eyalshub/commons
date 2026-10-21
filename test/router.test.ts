@@ -77,4 +77,5 @@ test("bind with a stale old value changes nothing and returns the current bound 
 test("route on a missing conversation row throws", () => {
   const { db } = setup();
   expect(() => route(db, catalog([SONNET]), { ...auto(T0), conversationId: "cv_none" })).toThrow("conversation cv_none not found");
+  expect(() => bind(db, "cv_none", null, "claude-sonnet-5", T0)).toThrow("conversation cv_none not found");
 });

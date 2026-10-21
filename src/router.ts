@@ -9,7 +9,8 @@ export type Routed = { resolved: Resolved; switchedFrom: string | null };
 export function bind(db: DatabaseSync, conversationId: string, old: string | null, model: string, now: string): string {
   db.prepare("update conversations set bound_model = ?, bound_at = ? where id = ? and bound_model is ?").run(model, now, conversationId, old);
   const row = db.prepare("select bound_model from conversations where id = ?").get(conversationId) as { bound_model: string | null } | undefined;
-  return row?.bound_model ?? model;
+  if (!row) throw new Error(`conversation ${conversationId} not found`);
+  return row.bound_model ?? model;
 }
 
 /**
