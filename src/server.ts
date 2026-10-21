@@ -1,12 +1,13 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
-import type { Catalog, Format, Resolved } from "./catalog.ts";
+import { CatalogError, type Catalog, type Format, type Resolved } from "./catalog.ts";
 import type { Config } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import { errorBody } from "./errors.ts";
 import { forward } from "./forward.ts";
 import { identify } from "./identity.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
+import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
 export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; context?: ContextDeps; log?: (e: TypedError) => void; onRequest?: (status: number, rec: RequestRecord) => void };
@@ -91,9 +92,21 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
 
   // 2. identity, 3. route
   const identity = identify(req.headers, body, format);
-  let resolved: Resolved;
+  let resolved: Resolved | undefined;
+  let switchedFrom: string | null = null;
   try {
-    resolved = deps.catalog.resolve(body.model, format);
+    if (body.model === AUTO_ALIAS) {
+      try {
+        const at = new Date(t0).toISOString();
+        deps.store.ensureConversation(identity, at);
+        ({ resolved, switchedFrom } = routeModel(deps.store.db, deps.catalog, { name: body.model, format, conversationId: identity.conversationId, now: at }));
+      } catch (e) {
+        if (e instanceof CatalogError) throw e;
+        // fail open: a busy database must not cost the client its request; the stateless pick serves it
+        log({ code: "route.binding_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    resolved ??= deps.catalog.resolve(body.model, format);
   } catch (e) {
     return reply(res, format, 400, "model_unresolved", e instanceof Error ? e.message : String(e));
   }
@@ -131,7 +144,7 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
     requestedModel: body.model, servedModel: resolved.model, servedProvider: captured.servedProvider, stream: captured.stream,
     requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
-    stopReason: captured.summary.stopReason, error: captured.error,
+    stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
   };
   deps.onRequest?.(captured.status, rec);
   try {

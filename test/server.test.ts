@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { PROVIDER_KEYS, startCommons, type MockOptions } from "./helpers/mock-upstream.ts";
+import type { ModelEntry } from "../src/config.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
 
 type Obj = Record<string, any>;
@@ -249,4 +250,88 @@ test("a database throw before injection fails open: context.failed logged, clien
   expect((c.mock.calls[0]!.body as Obj).messages).toEqual(body().messages);
   expect(c.logs).toContainEqual(expect.objectContaining({ code: "context.failed", owner: "commons", retry: "never" }));
   expect(JSON.parse(rows()[0]!.delta_json)).toEqual({ kind: "user_text", text: "hi", context: { status: "error", items: [] } });
+});
+
+const AUTO = { aliases: { "commons-auto": { pick: "balanced" as const } } };
+const BAL = (name: string): ModelEntry => ({ name, provider: "anthropic", tier: "balanced" });
+const autoRows = (db: typeof c.db) => db.prepare("select conversation_id, requested_model, served_model, switched_from from requests order by at, seq").all() as Obj[];
+const postTo = (base: string, b: Obj, path = "/v1/messages") => fetch(base + path, { method: "POST", headers: JSON_HDR, body: JSON.stringify(b) });
+
+test("commons-auto: two requests of one conversation are served by the bound model; rows requested_model commons-auto, served_model the bound name, switched_from NULL", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5"), BAL("claude-opus-5")] });
+  try {
+    for (let i = 0; i < 2; i++) expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(200);
+    expect(a.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["claude-sonnet-5", "claude-sonnet-5"]);
+    const r = autoRows(a.db);
+    expect(r).toHaveLength(2);
+    for (const x of r) expect(x).toMatchObject({ requested_model: "commons-auto", served_model: "claude-sonnet-5", switched_from: null });
+  } finally {
+    await a.close();
+  }
+});
+
+test("a restarted server whose catalog has a new first balanced model keeps the old conversation on its model and binds a new conversation to the new one", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  await postTo(a.base, body({ model: "commons-auto" }, SESSION_A));
+  await a.close();
+  const b = await startCommons(script, { ...AUTO, models: [BAL("claude-opus-5"), BAL("claude-sonnet-5")], db: a.db });
+  try {
+    await postTo(b.base, body({ model: "commons-auto" }, SESSION_A));
+    await postTo(b.base, body({ model: "commons-auto" }, SESSION_B));
+    expect(b.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["claude-sonnet-5", "claude-opus-5"]);
+    expect(autoRows(b.db).map((x) => x.switched_from)).toEqual([null, null, null]);
+  } finally {
+    await b.close();
+  }
+});
+
+test("bound model gone from the catalog after a restart → the next row has switched_from = old model", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  await postTo(a.base, body({ model: "commons-auto" }));
+  await a.close();
+  const b = await startCommons(script, { ...AUTO, models: [BAL("claude-opus-5")], db: a.db });
+  try {
+    await postTo(b.base, body({ model: "commons-auto" }));
+    expect(autoRows(b.db).at(-1)).toMatchObject({ served_model: "claude-opus-5", switched_from: "claude-sonnet-5" });
+  } finally {
+    await b.close();
+  }
+});
+
+test("an explicit catalog name in a bound conversation is served as named (never rewritten)", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  try {
+    await postTo(a.base, body({ model: "commons-auto" }));
+    await postTo(a.base, body({ model: "claude-haiku-4-5" }));
+    expect(a.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["claude-sonnet-5", "claude-haiku-4-5"]);
+    expect(autoRows(a.db).at(-1)).toMatchObject({ requested_model: "claude-haiku-4-5", served_model: "claude-haiku-4-5", switched_from: null });
+  } finally {
+    await a.close();
+  }
+});
+
+test("a binding that throws (a before-update trigger on conversations raising database is locked) logs route.binding_failed and the request is served", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  try {
+    a.db.exec("create trigger lock before update of bound_model on conversations begin select raise(abort, 'database is locked'); end");
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(200);
+    expect(a.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["claude-sonnet-5"]);
+    expect(a.logs).toContainEqual(expect.objectContaining({ code: "route.binding_failed", owner: "commons", retry: "never", message: expect.stringMatching(/database is locked/) }));
+    expect(autoRows(a.db)).toEqual([expect.objectContaining({ served_model: "claude-sonnet-5", switched_from: null })]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("commons-auto with no balanced model for the client's format → 400 model_unresolved naming M5, no row", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  try {
+    const res = await postTo(a.base, { model: "commons-auto", messages: [{ role: "user", content: "hi" }] }, "/v1/chat/completions");
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toMatch(/model_unresolved[\s\S]*M5|M5[\s\S]*model_unresolved/);
+    expect(autoRows(a.db)).toEqual([]);
+    expect(a.mock.calls).toEqual([]);
+  } finally {
+    await a.close();
+  }
 });

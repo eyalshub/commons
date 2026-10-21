@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { Catalog } from "../../src/catalog.ts";
-import type { Config } from "../../src/config.ts";
+import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { errorBody } from "../../src/errors.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
@@ -121,7 +122,16 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
 export const PROVIDER_KEYS = { anthropic: "sk-ant-fake1", openai: "sk-oa-fake2" }; // obviously fake, under 18 chars
 
 /** The real server on a random port, wired to a mock upstream, an in-memory db and a temp trajectories dir. */
-export async function startCommons(fixture: FixtureLine[], opts: MockOptions & { maskSecrets?: boolean; memory?: { enabled: boolean; seed?: MemoryInput[]; embedOf?: EmbedOf } } = {}) {
+export async function startCommons(
+  fixture: FixtureLine[],
+  opts: MockOptions & {
+    maskSecrets?: boolean;
+    memory?: { enabled: boolean; seed?: MemoryInput[]; embedOf?: EmbedOf };
+    aliases?: Config["aliases"];
+    models?: ModelEntry[]; // appended to the catalog
+    db?: DatabaseSync; // a restart: reuse the previous run's database
+  } = {},
+) {
   const mock = await startMockUpstream(fixture, opts);
   const dir = mkdtempSync(join(tmpdir(), "commons-test-"));
   const config: Config = {
@@ -132,13 +142,14 @@ export async function startCommons(fixture: FixtureLine[], opts: MockOptions & {
       { name: "claude-sonnet-4-5", provider: "anthropic", tier: "code", price: { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 } },
       { name: "claude-haiku-4-5", provider: "anthropic", tier: "fast", price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } },
       { name: "gpt-5-codex", provider: "openai", tier: "code", price: { in: 1.25, out: 10, cache_read: 0.125 } },
+      ...(opts.models ?? []),
     ],
-    aliases: { sonnet: { model: "claude-sonnet-4-5" } },
+    aliases: { sonnet: { model: "claude-sonnet-4-5" }, ...opts.aliases },
     defaults: { anthropic: "anthropic", openai: "openai" },
     memory: { enabled: opts.memory?.enabled ?? false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
     trajectory: { store_bodies: "full", mask_secrets: true },
   };
-  const db = openDb(":memory:");
+  const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
   const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
   const logs: TypedError[] = [];
