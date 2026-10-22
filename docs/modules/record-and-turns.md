@@ -11,11 +11,12 @@ Files: `src/db.ts`, `src/record.ts`, `src/turns.ts`. Tests: `test/record.test.ts
 ## 2. What it exports and who uses it
 
 From `src/db.ts`:
-- `openDb(path: string): DatabaseSync`: creates the schema with `create table if not exists`, so opening an existing file is a no-op. Used by `serve` and the CLI (Tasks 9–10).
+- `openDb(path: string): DatabaseSync`: creates the schema with `create table if not exists`, so opening an existing file is a no-op. Used by `serve` and the CLI (Tasks 9–10). M6 Task 1: also `journal_mode = wal` on a file and the migrations up to `SCHEMA_VERSION` (1: the §9.1 tables, the legacy run, `request_meta` / `conversation_meta` for old rows), each once; see evidence.md.
 
 From `src/record.ts`:
 - Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them. M4 Task 1: `RequestRecord` gains `switchedFrom?: string | null` and `compareGroup?: string | null` (absent = NULL), `RequestRow` gains `switched_from` and `compare_group`; `write` stores both (set by the router and by compare).
-- `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets })` with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`, `mask(text): string` (the masking `write` applies to bodies, for text stored by other modules). It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
+- M6 Task 3: `type RequestMeta` and `RequestRecord.meta?`; `write` inserts `request_meta` (run, ok, provider kind, sources, translation, timings, `redactions`) and `conversation_meta` (insert or ignore, `project_source = identity.projectSource ?? "none"`) in the request row's transaction, before the JSONL line; a failure there rolls the row back as `record.write_failed`. Columns and who fills each: evidence.md §2.
+- `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets, runId? })` (`runId` default `LEGACY_RUN`, M6) with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`, `mask(text): string` (the masking `write` applies to bodies, for text stored by other modules). It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
 
 From `src/turns.ts`:
 - `type Delta`, `type ResponseSummary` as in the plan.

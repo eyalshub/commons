@@ -12,11 +12,12 @@ Both are pure functions with no I/O; the request path (Task 9) calls them on eve
 
 From `src/redact.ts`:
 - `redactSecrets(text: string, ownSecrets?: readonly string[]): string`. Used by the record store (Task 6) on every stored body and, later, on every memory (M2). `ownSecrets` is the list of `providers.*.key` values from the config.
+- `redactCount(text, ownSecrets?): { text, count }` (M6 Task 3): the same masking, and how many values were masked (each own-secret occurrence and each rule match; a Cookie header counts once). `redactSecrets(t, own) === redactCount(t, own).text`. `RecordStore.write` sums it into `request_meta.redactions`.
 - `maskToken(value: string): string`: `***` under 18 characters, else first 6 + `…` + last 4. Used by `redactSecrets`; exported so log lines can mask a value the same way.
 
 From `src/identity.ts`:
 - `type ClientName = claude_code | codex | other`.
-- `type Identity = { conversationId, conversationKey, sessionId?, client, clientVersion?, project? }`.
+- `type Identity = { conversationId, conversationKey, sessionId?, client, clientVersion?, project?, source?, projectSource? }`. M6 Task 3: `source` is `session_header` (`x-claude-code-session-id` or `session-id`), `metadata` (session from `metadata.user_id`) or `key` (the system + tools hash); `projectSource` is `header` (`x-commons-project`), `cwd` (from the working-directory line) or `none`. `identify` always sets both; they are optional only so pre-M6 `Identity` literals still type-check (evidence.md §3). Stage 2 adds `chat` / `chat_header` and `profile`.
 - `conversationKey(system: unknown, tools: unknown): string`: hex sha256 of `canon(system) + 0x1f + canon(tools)`, keys sorted, `cache_control` dropped at every depth, a string system normalised to one text block.
 - `identify(headers, body, format: Format): Identity`: `headers` is `Record<string, string | string[] | undefined>` with lower-case names, as `node:http` gives them. Used by the request path (Task 9) to find or create the conversation row.
 

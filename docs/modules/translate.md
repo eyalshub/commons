@@ -9,18 +9,19 @@ No I/O, no clock, no randomness: the same input always gives the same bytes, and
 ## 2. What it exports, and who uses it
 
 From `src/translate/openai.ts`:
-- `toOpenAIRequest(body: Record<string, unknown>): Record<string, unknown>`: the plan's Task 1 mapping. Output keys in the order `model, messages, tools, tool_choice, parallel_tool_calls, max_tokens, temperature, top_p, stop, stream`, each only when its source exists. The input is not modified. Used by `forward.prepareBody` (stage 2) and `llm.send` (stage 3).
+- `toOpenAIRequest(body: Record<string, unknown>, dropped?: string[]): Record<string, unknown>`: the plan's Task 1 mapping. M6 Task 3: `dropped` gets unique names of what did not survive: each top-level key not copied (`metadata`, `thinking`, `top_k`, `service_tier`, …), `cache_control` when any was seen in system, messages or tools, `block:<type>` per dropped content block type, `tool:<name>` per server tool (no `input_schema`); the output is identical with or without it. `forward.prepareBody(req, dropped?)` passes it through and `Captured.droppedFields` collects both directions. Output keys in the order `model, messages, tools, tool_choice, parallel_tool_calls, max_tokens, temperature, top_p, stop, stream`, each only when its source exists. The input is not modified. Used by `forward.prepareBody` (stage 2) and `llm.send` (stage 3).
 
 From `src/translate/anthropic.ts`:
 - `stopReason(finish: unknown): string`: `stop → end_turn`, `length → max_tokens`, `tool_calls | function_call → tool_use`, `content_filter → refusal`, anything else `end_turn`.
 - `anthropicUsage(u: Record<string, any> | undefined): { input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }`: `input_tokens = prompt_tokens − cached_tokens`; zeros when usage is missing. Client-facing only.
-- `toAnthropicMessage(body: Record<string, any>, model: string): Record<string, unknown>`: `{ id: "msg_" + (id ?? "translated"), type, role, model, content, stop_reason, stop_sequence: null, usage }`; a text block when the content is a non-empty string, then one `tool_use` per tool call (ids unchanged).
+- `hasReasoning(message)`: `reasoning`, `reasoning_content` or `reasoning_details` present (M6).
+- `toAnthropicMessage(body: Record<string, any>, model: string, dropped?: string[]): Record<string, unknown>` (M6: pushes `reasoning` once when the answer carried reasoning fields): `{ id: "msg_" + (id ?? "translated"), type, role, model, content, stop_reason, stop_sequence: null, usage }`; a text block when the content is a non-empty string, then one `tool_use` per tool call (ids unchanged).
 - `toAnthropicError(status: number, raw: string): string`: `errorBody("anthropic", status, type, message)` with the type taken from the status (400, 401, 403, 404, 413, 429, 503/529, else `api_error`).
 - Used by `forward` (stage 2) on the non-SSE path.
 
 From `src/translate/stream.ts`:
 - `type StreamTranslator = { feed(ev: Record<string, any> | "[DONE]"): string[] }`
-- `anthropicStream(model: string): StreamTranslator`: one per response. `feed` takes one event parsed as `forward` parses it and returns complete frames `event: <type>\ndata: <json>\n\n` in the plan's pinned order: `message_start`; then text and tool_use blocks (start → deltas → stop, indexes 0, 1, 2…, one open at a time); then `message_delta` and `message_stop`, but only on `[DONE]`. An upstream `error` object emits `event: error` and ends the stream. Used by `forward` (stage 2) on the SSE path.
+- `anthropicStream(model: string, dropped?: string[]): StreamTranslator`: one per response (M6: pushes `reasoning` once when a delta carries reasoning; frames unchanged). `feed` takes one event parsed as `forward` parses it and returns complete frames `event: <type>\ndata: <json>\n\n` in the plan's pinned order: `message_start`; then text and tool_use blocks (start → deltas → stop, indexes 0, 1, 2…, one open at a time); then `message_delta` and `message_stop`, but only on `[DONE]`. An upstream `error` object emits `event: error` and ends the stream. Used by `forward` (stage 2) on the SSE path.
 
 ## 3. Decisions not in the plan, and why
 
