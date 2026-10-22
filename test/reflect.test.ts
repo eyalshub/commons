@@ -6,8 +6,9 @@ import { openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
 import { TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
 import type { Identity } from "../src/identity.ts";
-import { buildTranscript, parseReflection, PARK_AFTER, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
+import { buildTranscript, parseReflection, PARK_AFTER, promptHash, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
 import { MemoryStore } from "../src/memory/store.ts";
+import type { DecisionRecord } from "../src/memory/save.ts";
 import type { Completion } from "../src/llm.ts";
 import { reflectionPrompt, JSON_ONLY_NUDGE } from "../src/memory/prompts.ts";
 
@@ -450,4 +451,58 @@ test("parseReflection returns invalidItems with a reason for each invalid item; 
   for (const i of p.invalidItems) expect(i.reason).toMatch(/\S/);
   expect(p.invalidItems[0]!.reason).toMatch(/^kind: /);
   expect(p.invalidItems[2]!.reason).toMatch(/^valid_from: /);
+});
+
+test("a run writes reflection_run_meta with the prompt hash; ask and saveDeps get the run id (the own-call rows they record carry it: cli.test.ts)", async () => {
+  const r = reflector(twoTurns(), [reply(m3.slice(0, 1))]);
+  const runIds: string[] = [];
+  const { ask, saveDeps } = r.deps;
+  r.deps.ask = (id, system, user, runId) => (runIds.push(runId), ask(id, system, user, runId));
+  r.deps.saveDeps = (id, runId) => (runIds.push(runId), saveDeps(id, runId));
+  const run = (await r.run())!;
+  expect(runIds).toEqual([run.id, run.id]);
+  expect(promptHash(r.asked[0]!.system)).toMatch(/^[0-9a-f]{64}$/);
+  expect(r.deps.db.prepare("select * from reflection_run_meta").all()).toEqual([{ reflection_run_id: run.id, prompt_hash: promptHash(r.asked[0]!.system), raw_reply_path: null }]);
+});
+
+test("each saved, unchanged, invalid and failed item has a save decision with source reflection and the run id", async () => {
+  const s = twoTurns();
+  const items = [m3[0], m3[1], { kind: "opinion", title: "x", content: "y" }, { kind: "fact", title: "Boom", content: "this save throws" }];
+  const r = reflector(s, [reply(items)]);
+  r.memStore.insert({ ...m3[1]!, kind: "fact", project: "shop" }, null); // the exact repeat: unchanged
+  s.db.exec("create trigger boom before insert on memories when new.title = 'Boom' begin select raise(abort, 'boom'); end");
+  const decisions: DecisionRecord[] = [];
+  r.deps.saveDeps = (_id, runId) => ({
+    store: r.memStore, embedOf: null, judge: async () => null, today: () => TODAY, log: () => {}, source: "reflection", reflectionRunId: runId, onDecision: (d) => decisions.push(d),
+  });
+  const run = (await r.run())!;
+  expect(run).toMatchObject({ saved: 1, unchanged: 1, failed: 2 });
+  expect(decisions.map((d) => [d.outcome, d.source, d.reflectionRunId, d.errorCode ?? null])).toEqual([
+    ["invalid", "reflection", run.id, "reflection.invalid_item"],
+    ["created", "reflection", run.id, null],
+    ["unchanged", "reflection", run.id, null],
+    ["failed", "reflection", run.id, "ERR_SQLITE_ERROR"],
+  ]);
+});
+
+test("a parse failure keeps the raw reply and raw_reply_path names it; a repeat on the same from_turn adds the run id to the file name and does not overwrite the first", async () => {
+  const s = twoTurns();
+  const r = reflector(s, ["first", "garbage one"]);
+  const first = (await r.run())!;
+  s.db.prepare("update conversations set reflected_through = 0 where id = ?").run(CV);
+  r.next("again", "garbage two");
+  const second = (await r.run())!;
+  expect(readFileSync(join(r.failuresDir, `${CV}-1.txt`), "utf8")).toBe("garbage one");
+  expect(readFileSync(join(r.failuresDir, `${CV}-1-${second.id}.txt`), "utf8")).toBe("garbage two");
+  expect(s.db.prepare("select reflection_run_id, raw_reply_path from reflection_run_meta order by rowid").all()).toEqual([
+    { reflection_run_id: first.id, raw_reply_path: `reflection-failures/${CV}-1.txt` },
+    { reflection_run_id: second.id, raw_reply_path: `reflection-failures/${CV}-1-${second.id}.txt` },
+  ]);
+});
+
+test("buildTranscript with toTurn stops at that turn; without it unchanged", () => {
+  const { db } = twoTurns();
+  expect(buildTranscript(db, CV, 0, 1)).toEqual({ text: ["USER: I always use pnpm", "ASSISTANT: Checking.", "TOOL bash: pnpm 9.1.0", "ASSISTANT: You have pnpm 9."].join("\n"), fromTurn: 1, toTurn: 1, turns: 1 });
+  expect(buildTranscript(db, CV, 0)).toEqual(buildTranscript(db, CV, 0, 2));
+  expect(buildTranscript(db, CV, 1, 1)).toBeNull();
 });

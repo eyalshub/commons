@@ -186,9 +186,9 @@ function target(): string | null {
 }
 
 /** The own-call deps, an embedOf only when the embedding provider has its key, and a judge only when the judge model's provider has one. */
-function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversationId = COMMONS_CONVERSATION) {
+function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversationId = COMMONS_CONVERSATION, reflectionRunId?: string) {
   const catalog = new Catalog(config);
-  const own: OwnCallDeps = { catalog, store, conversationId, log: sink.log };
+  const own: OwnCallDeps = { catalog, store, conversationId, log: sink.log, ...(reflectionRunId ? { reflectionRunId } : {}) };
   const e = config.memory.embedding;
   const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
   const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
@@ -204,16 +204,16 @@ function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId
   const today = () => new Date().toISOString().slice(0, 10);
   const store = new MemoryStore(db, (t) => records.mask(t));
   const onDecision = (d: DecisionRecord) => writeDecision(db, runId, d);
-  const save = (conversationId: string) => {
-    const { embedOf, judge } = ownCalls(config, records, sink, conversationId);
+  const save = (conversationId: string, reflectionRunId?: string) => {
+    const { embedOf, judge } = ownCalls(config, records, sink, conversationId, reflectionRunId);
     return { embedOf, judge, today, log, onDecision };
   };
   return {
     reflect: {
       db,
-      ask: (conversationId, system, user) =>
-        complete(ownCalls(config, records, sink, conversationId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
-      saveDeps: (conversationId) => ({ store, ...save(conversationId), source: "reflection" }),
+      ask: (conversationId, system, user, runId) =>
+        complete(ownCalls(config, records, sink, conversationId, runId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
+      saveDeps: (conversationId, runId) => ({ store, ...save(conversationId, runId), source: "reflection", reflectionRunId: runId }),
       model: config.memory.reflection_model,
       maxMemories: config.memory.max_memories_per_pass,
       today,

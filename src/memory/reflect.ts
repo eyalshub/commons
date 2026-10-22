@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { Completion } from "../llm.ts";
@@ -27,9 +27,10 @@ function replyText(responseJson: string): string {
   }
 }
 
-/** The turns after `afterTurn`, from already-masked columns only, cut after masking (spec §10.5 step 2); null when there are none. */
-export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number): Transcript | null {
-  const turns = db.prepare("select id, idx, prompt_text from turns where conversation_id = ? and idx > ? order by idx").all(conversationId, afterTurn) as {
+/** The turns after `afterTurn` (through `toTurn` when given), from already-masked columns only, cut after masking (spec §10.5 step 2); null when there are none. */
+export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number, toTurn?: number): Transcript | null {
+  const upTo = toTurn === undefined ? "" : " and idx <= ?";
+  const turns = db.prepare(`select id, idx, prompt_text from turns where conversation_id = ? and idx > ?${upTo} order by idx`).all(conversationId, afterTurn, ...(toTurn === undefined ? [] : [toTurn])) as {
     id: string; idx: number; prompt_text: string | null;
   }[];
   if (!turns.length) return null;
@@ -47,6 +48,11 @@ export function buildTranscript(db: DatabaseSync, conversationId: string, afterT
   const whole = lines.join("\n");
   const text = whole.length > HEAD + TAIL ? `${whole.slice(0, HEAD)}\n…\n${whole.slice(-TAIL)}` : whole;
   return { text, fromTurn: turns[0]!.idx, toTurn: turns.at(-1)!.idx, turns: turns.length };
+}
+
+/** sha256 hex of the reflection system prompt: which prompt a run used (reflection_run_meta). */
+export function promptHash(system: string): string {
+  return createHash("sha256").update(system).digest("hex");
 }
 
 export type ReflectedMemory = { kind: MemoryKind; title: string; content: string; valid_from?: string };
@@ -123,10 +129,10 @@ export type ReflectionRun = {
 };
 export type ReflectDeps = {
   db: DatabaseSync;
-  /** complete() with memory.reflection_model, purpose "reflection", maxTokens 2048, timeoutMs 60_000, bound to that conversation. */
-  ask: (conversationId: string, system: string, user: string) => Promise<Completion>;
-  /** judge and embedOf bound to that conversation; store is the server's MemoryStore. */
-  saveDeps: (conversationId: string) => SaveDeps;
+  /** complete() with memory.reflection_model, purpose "reflection", maxTokens 2048, timeoutMs 60_000, bound to that conversation; its row carries the run id. */
+  ask: (conversationId: string, system: string, user: string, runId: string) => Promise<Completion>;
+  /** judge and embedOf bound to that conversation and run; store is the server's MemoryStore; source "reflection", reflectionRunId and onDecision set. */
+  saveDeps: (conversationId: string, runId: string) => SaveDeps;
   model: string;
   maxMemories: number;
   today: () => string;
@@ -157,13 +163,14 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     model: deps.model, usage_input: null, usage_output: null, ms: 0,
   };
   const { system, user } = reflectionPrompt(transcript.text, deps.today(), deps.maxMemories);
+  let rawReplyPath: string | null = null;
 
   let parsed: Parsed = { ok: false };
   for (const prompt of [user, `${user}\n\n${JSON_ONLY_NUDGE}`]) {
     run.attempts++;
     let out: Completion;
     try {
-      out = await deps.ask(conversationId, system, prompt);
+      out = await deps.ask(conversationId, system, prompt, run.id);
     } catch (e) {
       const t = e as Partial<TypedError>;
       deps.log({ code: "reflection.call_failed", owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: messageOf(e) });
@@ -177,7 +184,17 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     deps.log({ code: "reflection.parse_failed", owner: "provider", retry: "input_change", length: out.text.length } as TypedError);
     if (run.attempts === 2) {
       mkdirSync(deps.failuresDir, { recursive: true });
-      writeFileSync(join(deps.failuresDir, `${conversationId}-${run.from_turn}.txt`), deps.mask(out.text));
+      // the first failure of a from_turn keeps M3's name; a repeat adds the run id instead of overwriting it
+      const text = deps.mask(out.text);
+      let name = `${conversationId}-${run.from_turn}.txt`;
+      try {
+        writeFileSync(join(deps.failuresDir, name), text, { flag: "wx" });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        name = `${conversationId}-${run.from_turn}-${run.id}.txt`;
+        writeFileSync(join(deps.failuresDir, name), text);
+      }
+      rawReplyPath = `${basename(deps.failuresDir)}/${name}`; // relative to data_dir
       run.failure = "parse";
     }
   }
@@ -186,7 +203,8 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     run.parse_ok = true;
     run.memories_returned = parsed.memories.length + parsed.invalid;
     run.failed = parsed.invalid;
-    const saveDeps = deps.saveDeps(conversationId);
+    const saveDeps = deps.saveDeps(conversationId, run.id);
+    for (const _ of parsed.invalidItems) saveDeps.onDecision?.({ source: "reflection", reflectionRunId: run.id, outcome: "invalid", errorCode: "reflection.invalid_item" });
     for (const m of parsed.memories) {
       const input: MemoryInput = {
         kind: m.kind, title: m.title, content: m.content, project: conv.project ?? UNASSIGNED,
@@ -213,6 +231,7 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
       `insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, usage_input, usage_output, ms)
        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(run.id, run.conversation_id, run.at, run.from_turn, run.to_turn, run.turns, run.memories_returned, run.saved, run.unchanged, run.failed, run.parse_ok ? 1 : 0, run.attempts, run.failure, run.model, run.usage_input, run.usage_output, run.ms);
+    db.prepare("insert into reflection_run_meta(reflection_run_id, prompt_hash, raw_reply_path) values (?, ?, ?)").run(run.id, promptHash(system), rawReplyPath);
     if (run.failure === null || run.failure === "parse") {
       db.prepare("update conversations set reflected_through = ?, last_failure = ? where id = ?").run(run.to_turn, run.failure, conversationId);
     } else if (run.failure === "save") {

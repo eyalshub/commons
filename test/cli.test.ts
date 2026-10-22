@@ -756,3 +756,39 @@ test("commons memory add/delete/restore/move write meta source cli and add write
   const decisions = dbRows<Record<string, unknown>>(dir, "select d.source, d.outcome, d.memory_id, r.command from save_decisions d join engine_runs r on r.id = d.run_id");
   expect(decisions).toEqual([{ source: "cli", outcome: "created", memory_id: id, command: "memory add" }]);
 });
+
+test("cli: reflect --now: own-call rows (reflection, judge, embedding) carry request_meta.reflection_run_id; the run has its meta row and its decisions the run id", async () => {
+  const dir = tmp();
+  const server = createHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url!.endsWith("/embeddings")) return res.end(JSON.stringify({ data: [{ embedding: [1, 0] }], usage: { prompt_tokens: 3, total_tokens: 3 } }));
+      res.end(JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5", content: [{ type: "text", text: MEMORY_REPLY }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 } }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    writeFileSync(
+      join(dir, "commons.yaml"),
+      `port: 0\ndata_dir: ${dir.replaceAll("\\", "/")}\nproviders:\n  anthropic: { kind: anthropic, key: fake-key-value, url: "${url}" }\n  emb: { kind: openai, key: fake-key-value, url: "${url}/v1" }\nmodels:\n  - { name: claude-haiku-5, provider: anthropic, tier: fast }\nmemory: { enabled: true, embedding: { provider: emb, model: e } }\n`,
+    );
+    seedConversation(dir, "cv_cli", new Date().toISOString());
+    const db = openDb(join(dir, "commons.db"));
+    new MemoryStore(db, (t) => t).insert({ kind: "fact", title: "Deploy host", content: "Deploys run on host beta", project: "shop" }, null); // same title: the judge is asked
+    db.close();
+    const r = await runAsync(dir, "reflect", "--now", "cv_cli");
+    expect(r.status).toBe(0);
+    const [run] = dbRows<{ id: string }>(dir, "select id from reflection_runs");
+    const own = dbRows<{ purpose: string; reflection_run_id: string | null }>(dir, "select r.purpose, m.reflection_run_id from requests r join request_meta m on m.request_id = r.id where r.origin = 'commons' order by r.seq");
+    expect(new Set(own.map((o) => o.purpose))).toEqual(new Set(["reflection", "embedding", "judge"]));
+    for (const o of own) expect(o.reflection_run_id).toBe(run!.id);
+    expect(dbRows(dir, "select reflection_run_id from reflection_run_meta")).toEqual([{ reflection_run_id: run!.id }]);
+    const decisions = dbRows<{ source: string; reflection_run_id: string }>(dir, "select source, reflection_run_id from save_decisions");
+    expect(decisions).toEqual([{ source: "reflection", reflection_run_id: run!.id }]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});
