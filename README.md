@@ -124,6 +124,27 @@ npx commons compare --models gpt-5-mini,openai/gpt-5-mini --prompt-file prompt.t
 
 `--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`. An Anthropic-format request is translated for an `openai`-kind model (that row stores the translated body); an OpenAI-format request is refused for an `anthropic`-kind model. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
 
+## Web search in Open WebUI
+
+A model behind Commons reaches the web only through tools its client runs; Commons forwards the tool calls and records them, and never searches itself. Open WebUI has the tools built in and needs a search engine. SearXNG runs locally with no API key. Its `settings.yml` must allow JSON answers:
+
+```yaml
+use_default_settings: true
+server:
+  secret_key: "<openssl rand -hex 32>"
+  limiter: false
+search:
+  formats: [html, json]
+```
+
+```bash
+docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v <folder with settings.yml>:/etc/searxng searxng/searxng
+```
+
+In Open WebUI, Admin Settings → Web Search: turn web search on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`, save. In a chat, the globe button under the input turns search on for that chat. Open WebUI 0.12 hands the model `search_web` and `fetch_url` as tools among the built-in ones, so the model must support tool calls; a model without them answers from its training data only.
+
+What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write: they reach reflection as `TOOL` lines, so a page can try to plant a memory through them.
+
 ## What is recorded, and what is masked
 
 Each request row keeps the masked request and response bodies (`trajectory.store_bodies: full | delta | none`), the delta since the previous request, usage, stop reason, latency and any typed error. Before anything is stored or truncated, secrets are masked: your own provider keys and the credential shapes listed in [docs/modules/redact-and-identity.md](docs/modules/redact-and-identity.md). Set `trajectory.mask_secrets: false` only for a throwaway database.
