@@ -176,6 +176,9 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
     config.defaults[kind] ??= Object.keys(config.providers).find((n) => config.providers[n].kind === kind);
   if (config.data_dir === "~" || /^~[\\/]/.test(config.data_dir))
     config.data_dir = join(homedir(), config.data_dir.slice(2));
+  // the masker replaces every literal occurrence of a token, so a short one ("chat") would mask ordinary words; "" only from an unset $NAME in a read-only command
+  for (const [name, p] of Object.entries(config.clients))
+    if (p.token.length < 16 && !(opts.allowMissingKeys && p.token === "")) throw new ConfigError(`clients.${name}.token: must be at least 16 characters`);
   return config;
 }
 

@@ -24,6 +24,9 @@ test("matchProfile: x-api-key and Bearer match; a wrong token, an empty token an
   expect(matchProfile(config, { authorization: "Bearer " })).toBeNull();
   expect(matchProfile(config, { "x-api-key": "" })).toBeNull();
   expect(matchProfile(config, {})).toBeNull();
+  // a wrong x-api-key does not hide a right Bearer token, and the other way round (Claude Code with both env vars set)
+  expect(matchProfile(config, { "x-api-key": "sk-ant-something-else", authorization: "Bearer cc-token-0003" })?.name).toBe("claude");
+  expect(matchProfile(config, { "x-api-key": "cc-token-0003", authorization: "Bearer wrong" })?.name).toBe("claude");
   // a profile whose token expanded to "" (read-only commands) never matches
   const empty = { ...config, clients: { x: { token: "", mode: "chat", side_models: [] } } } as unknown as Config;
   expect(matchProfile(empty, { "x-api-key": "" })).toBeNull();

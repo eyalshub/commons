@@ -207,10 +207,10 @@ export async function correctMemory(deps: SaveDeps, id: string, input: { title?:
 }
 
 /** The configured judge model through `complete`; null on any throw (timeout, abort, bad response) or unreadable answer. */
-export function makeJudge(own: OwnCallDeps, judgeModel: string): Judge {
+export function makeJudge(own: OwnCallDeps, judgeModel: string, today: () => string): Judge {
   return async (incoming, existing, deadline) => {
     try {
-      const prompt = judgePrompt(incoming, existing, new Date().toISOString().slice(0, 10));
+      const prompt = judgePrompt(incoming, existing, today());
       const out = await complete(own, { model: judgeModel, ...prompt, maxTokens: 1024, purpose: "judge", timeoutMs: JUDGE_CALL_TIMEOUT_MS, signal: deadline });
       return readRelationship(out.text);
     } catch {

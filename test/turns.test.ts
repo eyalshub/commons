@@ -266,4 +266,9 @@ test("chat deltaOf: no tools, model not a side model â†’ user_text; side model â
   expect(deltaOf(task("### Task:\nRespond to the user query using the provided context", loop.tools), "openai", chat)).toEqual({ kind: "side_call" });
   expect(deltaOf(task("### Task:\nRespond to the user query", loop.tools), "openai")).toEqual({ kind: "user_text", text: "### Task:\nRespond to the user query" }); // agent: unchanged
   expect(deltaOf(task("a ### Task: in the middle"), "openai", chat)).toEqual({ kind: "user_text", text: "a ### Task: in the middle" });
+  // LibreChat's title prompt (UI_TASK_PATTERNS.librechat) on the chat model, OpenAI and Anthropic shape
+  const title = "Provide a concise, 5-word-or-less title for the conversation, using title case conventions. Only return the title itself.\n\nConversation:\nUser: hy\nAI: ";
+  expect(deltaOf(task(title), "openai", chat)).toEqual({ kind: "side_call" });
+  expect(deltaOf({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: title }] }] }, "anthropic", chat)).toEqual({ kind: "side_call" });
+  expect(deltaOf(task(title), "openai")).toEqual({ kind: "side_call" }); // agent: no tools, as before
 });

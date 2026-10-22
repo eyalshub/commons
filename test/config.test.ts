@@ -179,15 +179,18 @@ test("config: clients with $ENV tokens, mode, side_models defaults; require_toke
 require_token: true
 timezone: Asia/Jerusalem
 `;
-  const c = loadConfig(write(clients), { A: "k", LC: "lc-tok", OW: "ow-tok", CC: "cc-tok" });
+  const c = loadConfig(write(clients), { A: "k", LC: "lc-token-0123456789", OW: "ow-token-0123456789", CC: "cc-token-0123456789" });
   expect(c.clients).toEqual({
-    librechat: { token: "lc-tok", mode: "chat", project: "personal", side_models: ["commons-task"] },
-    openwebui: { token: "ow-tok", mode: "chat", project: "home", side_models: [], session_header: "x-openwebui-chat-id" },
-    claude: { token: "cc-tok", mode: "agent", side_models: [] },
+    librechat: { token: "lc-token-0123456789", mode: "chat", project: "personal", side_models: ["commons-task"] },
+    openwebui: { token: "ow-token-0123456789", mode: "chat", project: "home", side_models: [], session_header: "x-openwebui-chat-id" },
+    claude: { token: "cc-token-0123456789", mode: "agent", side_models: [] },
   });
   expect(c.require_token).toBe(true);
   expect(c.timezone).toBe("Asia/Jerusalem");
-  expect(() => loadConfig(write(clients), { A: "k", LC: "lc-tok", OW: "ow-tok" })).toThrow(/clients\.claude\.token: \$CC is not set/);
+  expect(() => loadConfig(write(clients), { A: "k", LC: "lc-token-0123456789", OW: "ow-token-0123456789" })).toThrow(/clients\.claude\.token: \$CC is not set/);
   expect(() => loadConfig(write(`${base}timezone: Mars/Olympus\n`), { A: "k" })).toThrow(/timezone: Mars\/Olympus is not an IANA time zone/);
   expect(() => loadConfig(write(`${base}clients: { x: { token: t, mode: robot } }\n`), { A: "k" })).toThrow(ConfigError);
+  // a short token would mask every occurrence of an ordinary word; an unset one is "" only for read-only commands
+  expect(() => loadConfig(write(`${base}clients: { x: { token: chat, mode: chat } }\n`), { A: "k" })).toThrow(/clients\.x\.token: must be at least 16 characters/);
+  expect(loadConfig(write(clients), { A: "k" }, { allowMissingKeys: true }).clients.claude!.token).toBe("");
 });

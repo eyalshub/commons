@@ -5,18 +5,16 @@ import type { ClientProfile, Config } from "./config.ts";
 
 export type Matched = { name: string; profile: ClientProfile };
 
-
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-/** The inbound token (x-api-key, else Authorization: Bearer) against every profile token, by sha256 and timingSafeEqual; null when none matches. */
+/** Each inbound token (x-api-key and Authorization: Bearer; either may match) against every profile token, by sha256 and timingSafeEqual; null when none matches. */
 export function matchProfile(config: Config, headers: IncomingHttpHeaders): Matched | null {
   const key = headers["x-api-key"];
-  const token = typeof key === "string" && key ? key : /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? "")?.[1];
-  if (!token) return null;
-  const sent = digest(token);
+  // both headers are tried: Claude Code may send ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN together
+  const sent = [typeof key === "string" ? key : "", /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? "")?.[1] ?? ""].filter(Boolean).map(digest);
   let found: Matched | null = null;
   for (const [name, profile] of Object.entries(config.clients))
-    if (profile.token && timingSafeEqual(sent, digest(profile.token)) && !found) found = { name, profile };
+    for (const s of sent) if (profile.token && timingSafeEqual(s, digest(profile.token)) && !found) found = { name, profile };
   return found;
 }
 
@@ -25,11 +23,16 @@ export function ownSecrets(config: Config): string[] {
   return [...Object.values(config.providers).map((p) => p.key), ...Object.values(config.clients).map((c) => c.token)].filter((k): k is string => !!k);
 }
 
-
 /** Each UI's own memory block in a chat-mode system prompt (Stage 0, docs/notes/chat-clients.md); a match sets request_meta.ui_memory. */
 export const UI_MEMORY_PATTERNS: Record<string, RegExp[]> = {
   openwebui: [/<memory_context>[\s\S]*?<\/memory_context>/],
   librechat: [], // none observed
+};
+
+/** Each UI's task prompts (titles, tags, follow-ups, Open WebUI's web-search answer) as the newest user text: a side call in chat mode on any model (Stage 0). */
+export const UI_TASK_PATTERNS: Record<string, RegExp[]> = {
+  openwebui: [/^### Task:/],
+  librechat: [/^Provide a concise, 5-word-or-less title for the conversation/],
 };
 
 /** True when the system prompt (OpenAI system/developer messages, or Anthropic `system`) holds any UI's memory block. */

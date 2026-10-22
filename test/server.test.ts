@@ -662,7 +662,7 @@ test("Open WebUI user headers are never stored or forwarded", async () => {
 
 test("GET /v1/models: OpenAI list with aliases first; anthropic-version → Anthropic shape; only models the format can be served by", async () => {
   await c.close();
-  c = await startChat();
+  c = await startChat({ aliases: { "commons-task": { model: "gpt-5-codex" }, "bad-alias": { model: "nope" } } }); // hand-built: loadConfig would refuse bad-alias
   const openai = await fetch(`${c.base}/v1/models`, { headers: { authorization: "Bearer lc-token-0001" } });
   expect(openai.status).toBe(200);
   expect(await openai.json()).toEqual({ object: "list", data: ["commons-task", "gpt-5-codex"].map((id) => ({ id, object: "model", owned_by: "commons" })) });

@@ -146,13 +146,13 @@ clients:
 timezone: Asia/Jerusalem              # IANA; the date memories are dated with (default: this machine's zone)
 ```
 
-Make each token a long random string (`openssl rand -hex 24`) and export it before `serve`, like a provider key. A token is only compared (as a sha256 hash), never forwarded, stored or logged, and masked if it ever appears in a body. `commons-task` must resolve for an OpenAI-format client, so its tier needs an `openai`-kind model (otherwise point it at one with `{ model: <name> }`). `GET /v1/models` lists the aliases and the catalog models the asking format can be served by, so both UIs fill their model menus from Commons.
+Make each token a long random string (`openssl rand -hex 24`; at least 16 characters, or `serve` refuses it) and export it before `serve`, like a provider key. A token is only compared (as a sha256 hash), never forwarded, stored or logged, and masked if it ever appears in a body. `commons-task` must resolve for an OpenAI-format client, so its tier needs an `openai`-kind model (otherwise point it at one with `{ model: <name> }`). `GET /v1/models` lists the aliases and the catalog models the asking format can be served by, so both UIs fill their model menus from Commons.
 
 What chat mode does with a request carrying a profile token:
 
 - **Conversation.** The UI's per-chat header when `session_header` names one; otherwise the system prompt, the tools and the text of the first user message (images and files do not count). The text is never stored for this; `conversation_meta.first_text_hash` keeps its hash.
 - **Turns and memory.** Every main request is a turn, with or without tools, and memory goes into its newest user message as for Claude Code. Tool loops (Open WebUI's built-in tools, web search) stay tool loops.
-- **Side calls.** A request on one of `side_models`, or whose last user message starts with `### Task:` (Open WebUI's task prompts, on any model), gets no memory and opens no turn. It is recorded with `purpose = side` in the chat it belongs to when that chat already exists, else in the conversation `cv_side`; it never creates a conversation of its own.
+- **Side calls.** A request on one of `side_models`, or whose last user message is one of the UI's task prompts (Open WebUI's `### Task:` prompts, LibreChat's title prompt; on any model), gets no memory and opens no turn. It is recorded with `purpose = side` in the chat it belongs to when that chat already exists, else in the conversation `cv_side`; it never creates a conversation of its own.
 - **The UI's own memory.** A system prompt that holds the UI's memory block (Open WebUI's `<memory_context>`) is marked `ui_memory` on the row. Turn the UI's memory off: Commons remembers for both UIs.
 
 Containers reach Commons on the host as `host.docker.internal` (checked with Docker Desktop on Windows, WSL 2: a container reaches a listener on `127.0.0.1`); give each container `--add-host host.docker.internal:host-gateway` (`extra_hosts` in compose). Commons itself still listens on loopback only.
@@ -201,7 +201,7 @@ endpoints:
 ```
 
 1. Register a local account (LibreChat needs one; it lives in the container's MongoDB). Use a normal browser: a pane that drops cookies on reload logs you out.
-2. `titleModel: commons-task` matters more here than in Open WebUI: LibreChat's title prompt is ordinary text, so on the chat model Commons would take it for a person's first message and start a stray conversation for each title.
+2. `titleModel: commons-task` is recommended, not required: Commons recognises LibreChat's title prompt on any model, but a side name keeps titles off the (often pricier) chat model.
 3. LibreChat sends no system prompt, no tools and no per-chat id, so a chat is known by its first message. It also sends your LibreChat user id (`user`, and `metadata.user_id` on the Anthropic endpoint); Commons does not read it as a session.
 4. LibreChat's memory feature needs its own configuration and is off unless you set it up; leave it off.
 

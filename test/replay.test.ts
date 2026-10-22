@@ -207,8 +207,8 @@ const ANSWER: FixtureLine = {
 };
 
 /** Posts each captured request with the profile's token (Bearer for OpenAI, x-api-key for Anthropic); `side` rewrites a side line's model (a configured title model). */
-async function replayChat(lines: ChatLine[], token: string, side?: string) {
-  const c = await startCommons([ANSWER], { clients: CHAT_CLIENTS, models: CHAT_MODELS, aliases: { "commons-task": { model: "mock-chat" } } });
+async function replayChat(lines: ChatLine[], token: string, side?: string, memory?: { enabled: boolean; seed?: MemoryInput[] }) {
+  const c = await startCommons([ANSWER], { clients: CHAT_CLIENTS, models: CHAT_MODELS, aliases: { "commons-task": { model: "mock-chat" } }, memory });
   try {
     for (const l of lines) {
       const auth: Record<string, string> = l.url === "/v1/messages" ? { "x-api-key": token } : { authorization: `Bearer ${token}` };
@@ -222,7 +222,7 @@ async function replayChat(lines: ChatLine[], token: string, side?: string) {
     const later = new Date(Date.now() + 86_400_000).toISOString();
     const picked = pickConversation(c.db, later, 15);
     const chats = [...new Set(rows.filter((r) => r.purpose === null).map((r) => r.conversation_id))];
-    return { rows, turns, picked, chats, pickedWithoutChats: pickConversation(c.db, later, 15, chats), conversations: c.db.prepare("select * from conversations").all() as Obj[] };
+    return { calls: c.mock.calls as Obj[], rows, turns, picked, chats, pickedWithoutChats: pickConversation(c.db, later, 15, chats), conversations: c.db.prepare("select * from conversations").all() as Obj[] };
   } finally {
     await c.close();
   }
@@ -249,6 +249,16 @@ test("replay: chat-librechat and chat-openwebui fixtures → distinct conversati
   expect(lc.rows.every((r) => r.profile === "librechat" && r.identity_source === "chat")).toBe(true); // metadata.user_id is not a session id
   expect(lc.chats).toContain(lc.picked);
   expect(lc.pickedWithoutChats).toBeNull(); // cv_side has no turns, never reflected
+
+  // LibreChat as captured (titles on the chat model, no titleModel), memory on: titles are task prompts, so cv_side, no turn, no memory
+  const raw = await replayChat(loadChat("chat-librechat.jsonl"), "lc-token-0001", undefined, { enabled: true, seed: [{ kind: "fact", title: "Title", content: "title conversation concise", project: null }] });
+  expect(shape(raw.rows)).toEqual(shape(lc.rows));
+  expect(raw.rows.filter((r) => r.conversation_id === "cv_side").every((r) => r.purpose === "side" && r.turn_id === null && r.requested_model !== "commons-task")).toBe(true);
+  const titleCalls = raw.calls.filter((c) => JSON.stringify(c.body).includes("5-word-or-less"));
+  expect(titleCalls).toHaveLength(4);
+  for (const call of titleCalls) expect(JSON.stringify(call.body)).not.toContain("commons_memory");
+  expect(raw.chats.map((id) => raw.turns.filter((t) => t.conversation_id === id).length)).toEqual([5, 2]);
+  expect(raw.pickedWithoutChats).toBeNull();
 
   // Open WebUI as captured: task prompts on the chat model, the chat-id header on the later chats
   const ow = await replayChat(loadChat("chat-openwebui.jsonl"), "ow-token-0002");

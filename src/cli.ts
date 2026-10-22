@@ -197,7 +197,7 @@ function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversat
   const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
   const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
   const silent: Judge = async () => null;
-  const judge = judgeProvider && config.providers[judgeProvider]?.key ? makeJudge(own, config.memory.judge_model) : silent;
+  const judge = judgeProvider && config.providers[judgeProvider]?.key ? makeJudge(own, config.memory.judge_model, today(config)) : silent;
   return { own, embedOf, judge };
 }
 

@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { openDb } from "../src/db.ts";
 import { complete, type OwnCallDeps } from "../src/llm.ts";
 import { judgePrompt, readRelationship } from "../src/memory/prompts.ts";
+import { todayIn } from "../src/time.ts";
 import { correctMemory, idempotencyKey, makeJudge, saveMemory, writeDecision, type DecisionRecord, type Judge, type Relationship, type SaveDecision, type SaveDeps } from "../src/memory/save.ts";
 import { searchMemories } from "../src/memory/search.ts";
 import { MemoryConflictError, MemoryStore, type MemoryInput, type MemoryRow } from "../src/memory/store.ts";
@@ -195,7 +196,7 @@ test("makeJudge: calls complete with maxTokens 1024 and purpose judge; a thrown 
   const own = { conversationId: "cv_commons" } as OwnCallDeps;
   const { store } = setup();
   const existing = store.insert(mem("Deploy", "deploy at noon"), null);
-  const judge = makeJudge(own, "claude-haiku-4-5");
+  const judge = makeJudge(own, "claude-haiku-4-5", () => "2026-10-21");
   const deadline = AbortSignal.timeout(1000);
   vi.mocked(complete).mockResolvedValueOnce({ text: 'Sure: {"relationship":"conflict"}', usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" });
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBe("conflict");
@@ -206,6 +207,16 @@ test("makeJudge: calls complete with maxTokens 1024 and purpose judge; a thrown 
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBeNull();
   vi.mocked(complete).mockResolvedValueOnce({ text: "I cannot tell.", usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" });
   expect(await judge(mem("Deploy", "deploy at nine"), existing, deadline)).toBeNull();
+});
+
+test("makeJudge: the prompt's today is the configured zone's date (Asia/Jerusalem just after local midnight)", async () => {
+  const own = { conversationId: "cv_commons" } as OwnCallDeps;
+  const { store } = setup();
+  const existing = store.insert(mem("Deploy", "deploy at noon"), null);
+  const judge = makeJudge(own, "claude-haiku-4-5", () => todayIn("Asia/Jerusalem", new Date("2026-10-21T21:30:00Z")));
+  vi.mocked(complete).mockResolvedValueOnce({ text: '{"relationship":"same"}', usage: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" });
+  await judge(mem("Deploy", "deploy at nine"), existing, AbortSignal.timeout(1000));
+  expect(vi.mocked(complete).mock.calls.at(-1)![1].user).toMatch(/^Today is 2026-10-22./);
 });
 
 test("decision log line has outcome, relationship, judge, judgeMs, candidates, best", async () => {

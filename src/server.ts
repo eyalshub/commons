@@ -39,7 +39,8 @@ function sideIdentity(store: RecordStore, id: Identity): Identity {
 export function modelList(config: Config, catalog: Catalog, format: Format): Record<string, unknown> {
   const servable = (name: string) => {
     try {
-      return !(format === "openai" && catalog.resolve(name, format).provider.kind === "anthropic");
+      const kind = catalog.resolve(name, format).provider.kind; // resolved for every entry: a broken alias throws
+      return !(format === "openai" && kind === "anthropic");
     } catch {
       return false; // an alias whose model or tier is missing
     }

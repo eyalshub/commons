@@ -21,7 +21,7 @@ From `src/record.ts`:
 From `src/turns.ts`:
 - `type Delta`, `type ResponseSummary` as in the plan.
 - `deltaOf(body, format): Delta`: `side_call` when `tools` is missing or empty; otherwise looks at the newest message after skipping trailing `role: system` messages. Anthropic: a user message with person text → `user_text`; with only `tool_result` blocks → `tool_results` (`approxTokens = ceil(chars / 4)`); anything else → `continue`. OpenAI: the trailing run of `role: tool` messages → `tool_results` keyed by `tool_call_id`; `role: user` → `user_text`.
-- M6 stage 2: `deltaOf(body, format, chat?: { model, sideModels })`: with `chat`, `side_call` only for a side model or a newest user message starting with `### Task:`; otherwise the classification above, with or without tools (profiles.md).
+- M6 stage 2: `deltaOf(body, format, chat?: { model, sideModels })`: with `chat`, `side_call` only for a side model or a newest user message matching a UI's task prompt (`UI_TASK_PATTERNS`); otherwise the classification above, with or without tools (profiles.md).
 - `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 

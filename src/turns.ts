@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Format } from "./catalog.ts";
+import { UI_TASK_PATTERNS } from "./profiles.ts";
 import type { RecordStore } from "./record.ts";
 
 export type Delta =
@@ -32,12 +33,9 @@ const toolResult = (id: string, content: unknown) => {
   return { id, content: text, approxTokens: Math.ceil(text.length / 4) };
 };
 
-/** An Open WebUI task prompt (title, tags, follow-ups, the web-search answer): a side call in chat mode on any model (M6 Stage 0). */
-const TASK_PROMPT = /^### Task:/;
-
 /**
  * What this request adds since the previous one of its conversation (spec §9 step 7).
- * `chat` (a chat-mode profile, M6 §6.3): a side call only for a side model or a task prompt; otherwise classified as a tool-carrying request.
+ * `chat` (a chat-mode profile, M6 §6.3): a side call only for a side model or a UI's task prompt (`UI_TASK_PATTERNS`); otherwise classified as a tool-carrying request.
  */
 export function deltaOf(body: Record<string, unknown>, format: Format, chat?: { model: string; sideModels: string[] }): Delta {
   if (chat ? chat.sideModels.includes(chat.model) : !Array.isArray(body.tools) || body.tools.length === 0) return { kind: "side_call" };
@@ -45,7 +43,7 @@ export function deltaOf(body: Record<string, unknown>, format: Format, chat?: { 
   let end = messages.length;
   while (end > 0 && messages[end - 1]!.role === "system") end--; // Claude Code's trailing environment block
   const last = messages[end - 1];
-  if (chat && last?.role === "user" && TASK_PROMPT.test(personText(last.content))) return { kind: "side_call" };
+  if (chat && last?.role === "user" && Object.values(UI_TASK_PATTERNS).flat().some((re) => re.test(personText(last.content)))) return { kind: "side_call" };
   if (!last) return { kind: "continue" };
   if (format === "openai" && last.role === "tool") {
     let start = end;
