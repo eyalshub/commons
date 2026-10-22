@@ -18,7 +18,11 @@ import { TurnTracker } from "../../src/turns.ts";
 import { simulateCache, type FixtureLine } from "./replay.ts";
 
 type Obj = Record<string, any>;
-export type MockOptions = { hold?: (body: Obj) => Promise<void> | undefined; onRequest?: ServerDeps["onRequest"] }; // awaited after the first streamed frame
+export type MockOptions = {
+  hold?: (body: Obj) => Promise<void> | undefined; // awaited after the first streamed frame
+  onRequest?: ServerDeps["onRequest"];
+  frames?: (frames: string[]) => string[]; // rewrites a streamed answer's frames (M6: a frame Commons cannot parse)
+};
 
 const JSON_HDR = { "content-type": "application/json" };
 const codeFor = (status: number) => (status === 529 ? "overloaded_error" : status === 429 ? "rate_limit_error" : "api_error");
@@ -112,9 +116,10 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
         return res.end();
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
-      const frames = openai
+      const built = openai
         ? openaiFrames(body.model, message, stopReason, usage, body.stream_options?.include_usage === true)
         : anthropicFrames(body.model, content as Obj[], stopReason, usage);
+      const frames = opts.frames?.(built) ?? built;
       send(frames[0]!);
       await opts.hold?.(body);
       for (const f of frames.slice(1)) send(f);
@@ -165,9 +170,9 @@ export async function startCommons(
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
-  const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
-  const logs: TypedError[] = [];
   const run = startRun(db, config, "serve", null);
+  const store = new RecordStore(db, { runId: run.id, trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
+  const logs: TypedError[] = [];
   const sink = eventSink(db, run.id, (t) => store.mask(t), { stderr: () => {} }); // the logs array is the stderr
   const memories = new MemoryStore(db, (t) => store.mask(t));
   const embedOf = opts.memory?.embedOf ?? null;

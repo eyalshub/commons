@@ -89,7 +89,7 @@ function storage(config: Config) {
 function openRun(config: Config, dbPath: string, opts: ReturnType<typeof storage>["opts"]) {
   const db = openDb(dbPath);
   const run = command === "serve" ? startRun(db, config, "serve", null) : startRun(db, config, "cli", command === "memory" ? `memory ${arg}` : command!);
-  const store = new RecordStore(db, opts);
+  const store = new RecordStore(db, { ...opts, runId: run.id });
   return { db, store, sink: eventSink(db, run.id, (t) => store.mask(t)) };
 }
 

@@ -3,7 +3,7 @@ import type { Provider } from "./config.ts";
 import type { RecordStore, RequestRecord, TypedError, Usage } from "./record.ts";
 import { toOpenAIRequest } from "./translate/openai.ts";
 
-export type OwnCallDeps = { catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void };
+export type OwnCallDeps = { catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void; reflectionRunId?: string };
 export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string };
 /** Conversation row for own calls not tied to a client conversation; the first write creates it with client "commons". */
 export const COMMONS_CONVERSATION = "cv_commons";
@@ -96,6 +96,7 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
     stopReason,
     error: out.error,
     compareGroup: c.compareGroup,
+    meta: { providerKind: kind, reflectionRunId: deps.reflectionRunId ?? null },
   });
   return out;
 }

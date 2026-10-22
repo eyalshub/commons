@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
+import { LEGACY_RUN } from "../src/runs.ts";
 import type { Identity } from "../src/identity.ts";
 
 const identity: Identity = {
@@ -261,4 +262,42 @@ test("switchedFrom and compareGroup are written to switched_from and compare_gro
   const get = (id: string) => db.prepare("select switched_from, compare_group from requests where id = ?").get(id);
   expect(get(a.requestId)).toEqual({ switched_from: "claude-opus-4", compare_group: "cg_1" });
   expect(get(b.requestId)).toEqual({ switched_from: null, compare_group: null });
+});
+
+test("write inserts request_meta in the same transaction: ok, run_id, provider_kind, redactions count; a failing meta insert rolls back the request row", () => {
+  const { db, dir, store } = setup();
+  const secret = "OWNSECRETVALUE123456";
+  const a = store.write(record({
+    requestBody: { model: "sonnet", messages: [{ role: "user", content: `${secret} and API_TOKEN=abcdef1234567890uvwxyz` }] },
+    delta: { kind: "user_text", text: secret },
+    meta: { providerKind: "anthropic", routeSource: "alias", identitySource: "session_header", commonsMs: 4, identityMs: 1, routeMs: 1, contextMs: null },
+  }));
+  const meta = (id: string) => db.prepare("select * from request_meta where request_id = ?").get(id) as Record<string, unknown>;
+  // two masked in the request body, one in the delta; the response has none
+  expect(meta(a.requestId)).toMatchObject({ run_id: LEGACY_RUN, ok: 1, provider_kind: "anthropic", translated: 0, route_source: "alias", identity_source: "session_header", commons_ms: 4, identity_ms: 1, route_ms: 1, context_ms: null, redactions: 3, dropped_fields: null, lost_race: 0, ui_memory: 0, reflection_run_id: null });
+  const e = store.write(record({ error: { code: "upstream.http_500", owner: "provider", retry: "backoff", status: 500 } }));
+  expect(meta(e.requestId)).toMatchObject({ ok: 0, provider_kind: "unknown", redactions: 0 });
+
+  const run = new RecordStore(db, { trajectoriesDir: dir, storeBodies: "delta", maskSecrets: true, ownSecrets: [secret], runId: "run_0123456789abcdef" });
+  const d = run.write(record({ requestBody: { secret }, delta: { kind: "user_text", text: secret }, meta: { providerKind: "openai", translated: true, droppedFields: ["metadata", "cache_control"], parseFault: "commons.parse_failed" } }));
+  // the request body is not stored under "delta", so only the delta's value counts
+  expect(meta(d.requestId)).toMatchObject({ run_id: "run_0123456789abcdef", provider_kind: "openai", translated: 1, dropped_fields: '["metadata","cache_control"]', parse_fault: "commons.parse_failed", redactions: 1 });
+
+  db.exec("create trigger meta_down before insert on request_meta begin select raise(abort, 'meta down'); end");
+  const before = db.prepare("select count(*) as n from requests").get();
+  const lines = readFileSync(join(dir, `${identity.conversationId}.jsonl`), "utf8");
+  expect(() => store.write(record())).toThrow(/meta down/);
+  expect(db.prepare("select count(*) as n from requests").get()).toEqual(before);
+  expect(readFileSync(join(dir, `${identity.conversationId}.jsonl`), "utf8")).toBe(lines);
+});
+
+test("write inserts conversation_meta once per conversation with project_source and profile", () => {
+  const { db, store } = setup();
+  store.write(record({ identity: { ...identity, projectSource: "header" }, meta: { providerKind: "anthropic", profile: "chat" } }));
+  store.write(record({ identity: { ...identity, projectSource: "cwd" }, meta: { providerKind: "anthropic", profile: "other" } }));
+  store.write(record({ identity: { ...identity, conversationId: "cv_none0000000000000000" } }));
+  expect(db.prepare("select conversation_id, project_source, profile, first_text_hash from conversation_meta order by conversation_id").all()).toEqual([
+    { conversation_id: "cv_none0000000000000000", project_source: "none", profile: null, first_text_hash: null },
+    { conversation_id: identity.conversationId, project_source: "header", profile: "chat", first_text_hash: null },
+  ]);
 });

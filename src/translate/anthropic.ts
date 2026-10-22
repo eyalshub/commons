@@ -18,10 +18,14 @@ const parseInput = (args: unknown): unknown => {
   try { return typeof args === "string" && args ? JSON.parse(args) : {}; } catch { return {}; }
 };
 
-/** An OpenAI Chat answer as an Anthropic message; `model` is the name the client sent. Reasoning fields are dropped. */
-export function toAnthropicMessage(body: Record<string, any>, model: string): Record<string, unknown> {
+/** Reasoning fields OpenAI-compatible servers send beside the answer; an Anthropic client gets none of them. */
+export const hasReasoning = (m: Record<string, any> | undefined): boolean => !!(m?.reasoning || m?.reasoning_content || m?.reasoning_details);
+
+/** An OpenAI Chat answer as an Anthropic message; `model` is the name the client sent. Reasoning fields are dropped (and named in `dropped`). */
+export function toAnthropicMessage(body: Record<string, any>, model: string, dropped?: string[]): Record<string, unknown> {
   const choice = body.choices?.[0];
   const message = choice?.message ?? {};
+  if (dropped && hasReasoning(message) && !dropped.includes("reasoning")) dropped.push("reasoning");
   const content: Record<string, unknown>[] = [];
   if (typeof message.content === "string" && message.content) content.push({ type: "text", text: message.content });
   for (const t of message.tool_calls ?? []) content.push({ type: "tool_use", id: t.id, name: t.function?.name, input: parseInput(t.function?.arguments) });

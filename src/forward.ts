@@ -26,6 +26,8 @@ export type Captured = {
   responseBody: unknown | null;
   error: TypedError | null;
   parseFault: TypedError | null; // a frame Commons could not assemble; the caller logs it, the row is not an error
+  translated: boolean; // an Anthropic client on an OpenAI-kind provider
+  droppedFields: string[]; // what translation dropped, both directions (toOpenAIRequest, toAnthropicMessage, anthropicStream)
 };
 
 type Sink = { writeHead(status: number, headers: Record<string, string>): void; write(chunk: Uint8Array): void; end(): void };
@@ -37,9 +39,9 @@ const parseArgs = (s: string): unknown => { try { return JSON.parse(s); } catch 
 /** An Anthropic client on an OpenAI-kind provider (D1 = A: the only direction translated). */
 const translating = (req: UpstreamRequest): boolean => req.format === "anthropic" && req.resolved.provider.kind === "openai";
 
-/** The body as sent upstream: translated when the formats differ, then the plan's allowed edits only; the input is not touched. */
-export function prepareBody(req: UpstreamRequest): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...(translating(req) ? toOpenAIRequest(req.body) : req.body), model: req.resolved.model };
+/** The body as sent upstream: translated when the formats differ (what was dropped goes to `dropped`), then the plan's allowed edits only; the input is not touched. */
+export function prepareBody(req: UpstreamRequest, dropped?: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(translating(req) ? toOpenAIRequest(req.body, dropped) : req.body), model: req.resolved.model };
   const { kind, url } = req.resolved.provider;
   if (kind === "openai" && out.stream === true) out.stream_options = { ...(out.stream_options as Obj), include_usage: true };
   if (url?.includes("openrouter.ai")) out.usage = { ...(out.usage as Obj), include: true };
@@ -155,6 +157,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
   const cap: Captured = {
     status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
     servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null, parseFault: null,
+    translated, droppedFields: [],
   };
   const t0 = Date.now();
   let headed = false;
@@ -162,7 +165,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
   const fault = () => { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; };
   const aborted = (): TypedError | null => (req.signal.aborted ? { code: "client.aborted", owner: "client", retry: "never" } : null);
   try {
-    const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req)), signal: req.signal });
+    const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: req.signal });
     cap.status = res.status;
     const outHeaders: Record<string, string> = {};
     for (const name of ["content-type", "retry-after", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
@@ -175,7 +178,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     );
     if (isSse) {
       const a = assembler(kind);
-      const out = translated ? anthropicStream(clientModel) : null;
+      const out = translated ? anthropicStream(clientModel, cap.droppedFields) : null;
       try {
         for await (const ev of sseEvents(tapped)) {
           // a frame the assembler cannot take is a Commons fault, never a reason to stop draining the client's bytes
@@ -201,7 +204,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
       try { cap.responseBody = JSON.parse(text); } catch { cap.responseBody = text; }
       if (translated) {
         const json = cap.responseBody !== null && typeof cap.responseBody === "object" && !Array.isArray(cap.responseBody);
-        const built = !res.ok ? toAnthropicError(res.status, text) : json ? JSON.stringify(toAnthropicMessage(cap.responseBody as Obj, clientModel)) : null;
+        const built = !res.ok ? toAnthropicError(res.status, text) : json ? JSON.stringify(toAnthropicMessage(cap.responseBody as Obj, clientModel, cap.droppedFields)) : null;
         head(res.status, built === null ? outHeaders : { ...outHeaders, "content-type": "application/json" });
         sink.write(Buffer.from(built ?? text));
       }

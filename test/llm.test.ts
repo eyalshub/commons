@@ -304,3 +304,16 @@ test("send on an upstream 500 throws upstream.http_500 after writing an error ro
   expect(row).toMatchObject({ compare_group: "cg_three", purpose: "compare", cost_usd: null });
   expect(JSON.parse(row!.error_json!)).toMatchObject({ code: "upstream.http_500", status: 500 });
 });
+
+test("own call rows carry request_meta with the provider kind and reflection_run_id when given", async () => {
+  const { deps, db } = setup();
+  await complete(deps, { model: "claude-haiku-4-5", ...judge });
+  await complete({ ...deps, reflectionRunId: "rr_1" }, { model: "gpt-5-mini", ...judge, purpose: "reflection" });
+  await embed(deps, { provider: "openai", model: "text-embedding-3-small", text: "x", timeoutMs: 2000 });
+  const rows = db.prepare("select r.purpose, m.provider_kind, m.reflection_run_id, m.ok, m.identity_source, m.route_source from request_meta m join requests r on r.id = m.request_id order by r.seq").all();
+  expect(rows).toEqual([
+    { purpose: "judge", provider_kind: "anthropic", reflection_run_id: null, ok: 1, identity_source: null, route_source: null },
+    { purpose: "reflection", provider_kind: "openai", reflection_run_id: "rr_1", ok: 1, identity_source: null, route_source: null },
+    { purpose: "embedding", provider_kind: "openai", reflection_run_id: null, ok: 1, identity_source: null, route_source: null },
+  ]);
+});

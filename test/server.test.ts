@@ -385,13 +385,13 @@ test("OpenAI client on an anthropic-kind model → 400 format_unsupported, no ro
 test("server: each refusal code (invalid_json, invalid_request, model_unresolved, format_unsupported, request_too_large, not_found, count_tokens 404) writes one refusal event and no request row", async () => {
   const b = await startCommons(script, { aliases: { broken: { model: "not-in-catalog" } } });
   try {
-    const send = (path: string, raw: string | Buffer) => fetch(b.base + path, { method: "POST", headers: JSON_HDR, body: raw });
+    const send = (path: string, raw: string) => fetch(b.base + path, { method: "POST", headers: JSON_HDR, body: raw });
     const statuses = [
       (await send("/v1/messages", "{not json")).status,
       (await send("/v1/messages", JSON.stringify({ model: "sonnet" }))).status,
       (await send("/v1/messages", JSON.stringify(body({ model: "broken" })))).status,
       (await send("/v1/chat/completions", JSON.stringify({ model: "sonnet", messages: [{ role: "user", content: "hi" }] }))).status,
-      (await send("/v1/messages", Buffer.alloc(20 * 1024 * 1024 + 1, 32))).status,
+      (await send("/v1/messages", " ".repeat(20 * 1024 * 1024 + 1))).status,
       (await send("/v1/nope", "{}")).status,
       (await send("/v1/messages/count_tokens", JSON.stringify(body({ model: "gpt-5-codex", stream: undefined })))).status,
     ];
@@ -420,4 +420,57 @@ test("server: upstream error on a recorded request → error event carrying conv
     expect.objectContaining({ kind: "error", code: "upstream.http_500", owner: "provider", retry: "backoff", conversation_id: row!.conversation_id, request_id: row!.id, run_id: c.run.id }),
   ]);
   expect(JSON.parse(c.events()[0]!.json)).toEqual({ status: 500 });
+});
+
+const meta = (db: typeof c.db) => db.prepare("select m.* from request_meta m join requests r on r.id = m.request_id order by r.at, r.seq").all() as Obj[];
+
+test("native stream row: request_meta provider_kind anthropic, translated 0, route_source catalog, identity_source session_header, commons_ms ≥ identity_ms + route_ms", async () => {
+  const res = await post("/v1/messages", JSON.stringify(body({ model: "claude-sonnet-4-5", stream: true })), { ...JSON_HDR, "x-claude-code-session-id": SESSION_B });
+  await res.text();
+  const [m] = meta(c.db);
+  expect(m).toMatchObject({ run_id: c.run.id, ok: 1, provider_kind: "anthropic", translated: 0, route_source: "catalog", identity_source: "session_header", parse_fault: null, dropped_fields: null, context_ms: null, embed_ms: null, redactions: 0 });
+  expect(m!.commons_ms).toBeGreaterThanOrEqual(m!.identity_ms + m!.route_ms);
+  expect([m!.commons_ms, m!.identity_ms, m!.route_ms].every(Number.isInteger)).toBe(true);
+  expect(c.db.prepare("select project_source from conversation_meta").all()).toEqual([{ project_source: "none" }]);
+});
+
+test("translated row: translated 1, provider_kind openai, dropped_fields from the client body", async () => {
+  const res = await post("/v1/messages", JSON.stringify(body({ model: "gpt-5-codex" })));
+  await res.text();
+  const [m] = meta(c.db);
+  expect(m).toMatchObject({ ok: 1, provider_kind: "openai", translated: 1, route_source: "catalog", identity_source: "metadata" });
+  expect(JSON.parse(m!.dropped_fields).sort()).toEqual(["cache_control", "metadata", "unknown_future_field"]);
+});
+
+test("aborted stream and upstream error rows: ok 0, parse_fault set when forward reported one", async () => {
+  hold = () => new Promise(() => {});
+  const ac = new AbortController();
+  const res = await fetch(`${c.base}/v1/messages`, { method: "POST", headers: JSON_HDR, body: JSON.stringify(body({ stream: true })), signal: ac.signal });
+  await res.body!.getReader().read();
+  ac.abort();
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  hold = undefined;
+  script.splice(0, script.length, line(), line({ response: { status: 500 } }));
+  await (await post("/v1/messages", JSON.stringify(body()))).text();
+  expect(meta(c.db).map((m) => [m.ok, m.parse_fault])).toEqual([[0, null], [0, null]]);
+
+  const f = await startCommons([line()], { frames: (frames) => [frames[0]!, "event: content_block_delta\ndata: {not json\n\n", ...frames.slice(1)] });
+  try {
+    await (await postTo(f.base, body({ stream: true }))).text();
+    expect(meta(f.db).map((m) => [m.ok, m.parse_fault])).toEqual([[1, "commons.parse_failed"]]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("commons-auto request: route_source alias; unknown model passed through: passthrough", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-sonnet-5")] });
+  try {
+    await (await postTo(a.base, body({ model: "commons-auto" }))).text();
+    await (await postTo(a.base, body({ model: "claude-unlisted-9" }))).text();
+    await (await postTo(a.base, body({ model: "sonnet" }))).text();
+    expect(meta(a.db).map((m) => m.route_source)).toEqual(["alias", "passthrough", "alias"]);
+  } finally {
+    await a.close();
+  }
 });

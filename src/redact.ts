@@ -45,7 +45,14 @@ const RULES: [RegExp, number, ((m: RegExpExecArray) => boolean)?, ((value: strin
 
 /** Masks secrets in `text` (spec §13). `ownSecrets` (Commons's configured keys) are replaced literally and fully with "***". */
 export function redactSecrets(text: string, ownSecrets: readonly string[] = []): string {
-  for (const s of ownSecrets) if (s) text = text.replaceAll(s, () => "***");
-  for (const [re, group, skip, mask] of RULES) text = maskGroup(text, re, group, skip, mask);
-  return text;
+  return redactCount(text, ownSecrets).text;
+}
+
+/** `redactSecrets`, and how many values it masked (each own-secret occurrence and each rule match; a Cookie header counts once). */
+export function redactCount(text: string, ownSecrets: readonly string[] = []): { text: string; count: number } {
+  let count = 0;
+  const counted = (mask: (value: string) => string) => (value: string) => (count++, mask(value));
+  for (const s of ownSecrets) if (s) text = text.replaceAll(s, () => (count++, "***"));
+  for (const [re, group, skip, mask = maskToken] of RULES) text = maskGroup(text, re, group, skip, counted(mask));
+  return { text, count };
 }

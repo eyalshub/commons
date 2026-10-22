@@ -9,6 +9,9 @@ export type Identity = {
   client: ClientName;
   clientVersion?: string;
   project?: string;
+  // optional so Identity literals written before M6 still type-check; identify always sets it (Stage 2 adds "chat" and "chat_header")
+  source?: "session_header" | "metadata" | "key";
+  projectSource?: "header" | "cwd" | "none"; // Stage 2 adds "profile"
 };
 
 type Headers = Record<string, string | string[] | undefined>;
@@ -61,19 +64,21 @@ export function identify(headers: Headers, body: Record<string, unknown>, format
           .map((m) => m.content)
       : body.system;
   const userId = (body.metadata as { user_id?: unknown } | undefined)?.user_id;
-  const sessionId =
-    header(headers, "x-claude-code-session-id") ??
-    header(headers, "session-id") ??
-    (format === "anthropic" && typeof userId === "string" ? sessionOf(userId) : undefined);
+  const fromHeader = header(headers, "x-claude-code-session-id") ?? header(headers, "session-id");
+  const sessionId = fromHeader ?? (format === "anthropic" && typeof userId === "string" ? sessionOf(userId) : undefined);
+  const named = header(headers, "x-commons-project");
   const key = conversationKey(system, body.tools);
   const ua = /\b(claude-cli|codex_exec)\/([\w.+-]+)/.exec(String(headers["user-agent"] ?? ""));
   const cwd = /(?:Primary )?[Ww]orking directory: (.+)/.exec(textOf(system))?.[1];
+  const project = named ?? cwd?.trim().split(/[\\/]/).filter(Boolean).at(-1);
   return {
     conversationId: "cv_" + sha256(sessionId ?? key).digest("base64url").slice(0, 22),
     conversationKey: key,
     sessionId,
     client: ua?.[1] === "claude-cli" ? "claude_code" : ua?.[1] === "codex_exec" ? "codex" : "other",
     clientVersion: ua?.[2],
-    project: header(headers, "x-commons-project") ?? cwd?.trim().split(/[\\/]/).filter(Boolean).at(-1),
+    project,
+    source: fromHeader ? "session_header" : sessionId ? "metadata" : "key",
+    projectSource: named ? "header" : project ? "cwd" : "none",
   };
 }

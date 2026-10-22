@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { redactSecrets, maskToken } from "../src/redact.ts";
+import { redactCount, redactSecrets, maskToken } from "../src/redact.ts";
 
 // 24 characters: long enough for the first-6 + last-4 mask. Not a real secret.
 const K = "abcdefghijklmnopqrstuvwx";
@@ -104,4 +104,13 @@ test("maskToken: *** under 18 characters, else first 6 + … + last 4", () => {
   expect(maskToken("")).toBe("***");
   expect(maskToken("a".repeat(17))).toBe("***");
   expect(maskToken("abcdefghijklmnopqr")).toBe("abcdef…opqr");
+});
+
+test("redactCount counts each masked value; text equals redactSecrets", () => {
+  const own = ["OWNVALUE1234567890XYZ"];
+  const text = `${own[0]} twice ${own[0]}; API_KEY=${K}; Authorization: Bearer ${K}; sk-${K}; https://u:${K}@host/x; plain words`;
+  const r = redactCount(text, own);
+  expect(r.text).toBe(redactSecrets(text, own));
+  expect(r.count).toBe(6);
+  expect(redactCount("nothing secret here")).toEqual({ text: "nothing secret here", count: 0 });
 });

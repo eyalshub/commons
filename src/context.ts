@@ -9,7 +9,8 @@ import { personText, type Delta } from "./turns.ts";
 
 export type ContextDeps = { db: DatabaseSync; store: MemoryStore; embedOf: EmbedOf; limit: number; timeoutMs: number; today: () => string; log: (e: TypedError) => void };
 export type ContextStatus = "ok" | "empty" | "cached" | "timeout" | "error" | "skipped";
-export type ContextResult = { body: Record<string, unknown>; header: string; status: ContextStatus; items: string[] };
+export type ContextResult = { body: Record<string, unknown>; header: string; status: ContextStatus; items: string[]; contextMs: number; embedMs: number | null };
+type Decided = Omit<ContextResult, "contextMs" | "embedMs">;
 
 type Message = { role?: string; content?: unknown };
 
@@ -43,13 +44,29 @@ export function withBlock(message: unknown, block: string, format: Format): unkn
   return { ...m, content: `${typeof m.content === "string" ? m.content : ""}\n\n${block}` };
 }
 
-const result = (body: Record<string, unknown>, status: ContextStatus, items: string[] = []): ContextResult => ({ body, header: `memory=${items.length}; status=${status}`, status, items });
+const result = (body: Record<string, unknown>, status: ContextStatus, items: string[] = []): Decided => ({ body, header: `memory=${items.length}; status=${status}`, status, items });
 
-/** Re-inserts every stored block into its own user message, then retrieves one for the newest message when the request opens a turn (plan Task 6, behaviours 1-6). */
-export async function applyContext(
-  deps: ContextDeps,
-  args: { body: Record<string, unknown>; format: Format; conversationId: string; project: string | null; delta: Delta; endpoint: string },
-): Promise<ContextResult> {
+type Args = { body: Record<string, unknown>; format: Format; conversationId: string; project: string | null; delta: Delta; endpoint: string };
+
+/**
+ * Re-inserts every stored block into its own user message, then retrieves one for the newest message when the request opens a turn (plan Task 6, behaviours 1-6).
+ * `contextMs` is the whole call; `embedMs` the request-path embedding when one finished inside the budget, else null.
+ */
+export async function applyContext(deps: ContextDeps, args: Args): Promise<ContextResult> {
+  const t0 = performance.now();
+  let embedMs: number | null = null;
+  const timed: EmbedOf = deps.embedOf && (async (text) => {
+    const start = performance.now();
+    const v = await deps.embedOf!(text);
+    embedMs = Math.round(performance.now() - start);
+    return v;
+  });
+  const r = await decide({ ...deps, embedOf: timed }, args);
+  // non-enumerable: the timings are measurements, not part of what context decided, and M2's tests compare the decision whole
+  return Object.defineProperties(r, { contextMs: { value: Math.round(performance.now() - t0) }, embedMs: { value: embedMs } }) as ContextResult;
+}
+
+async function decide(deps: ContextDeps, args: Args): Promise<Decided> {
   const { db } = deps;
   const { format, conversationId, delta } = args;
   let body = args.body;

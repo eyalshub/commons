@@ -83,6 +83,9 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (!route) return refuse("anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
   const { format, endpoint } = route;
   const t0 = Date.now();
+  // the timing split (request_meta): parts floored, the total ceiled, so commons_ms >= identity_ms + route_ms holds in whole milliseconds
+  const arrival = performance.now();
+  const since = (start: number) => performance.now() - start;
 
   // 1. parse
   const raw = await readBody(req);
@@ -102,7 +105,10 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const body = json as Record<string, unknown> & { model: string };
 
   // 2. identity, 3. route
+  const identityStart = performance.now();
   const identity = identify(req.headers, body, format);
+  const identityMs = Math.floor(since(identityStart));
+  const routeStart = performance.now();
   let resolved: Resolved | undefined;
   let switchedFrom: string | null = null;
   try {
@@ -121,6 +127,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   } catch (e) {
     return refuse(format, 400, "model_unresolved", e instanceof Error ? e.message : String(e), identity.conversationId);
   }
+  const routeMs = Math.floor(since(routeStart));
   // what is not translated is refused before any call, with no row (D1 = A, D4 = A)
   const kind = resolved.provider.kind;
   if (format === "openai" && kind === "anthropic") return refuse(format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`, identity.conversationId);
@@ -136,7 +143,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     } catch (e) {
       // fail open like applyContext itself: a busy database must not cost the client its request
       log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
-      ctx = { body, header: "memory=0; status=error", status: "error", items: [] };
+      ctx = { body, header: "memory=0; status=error", status: "error", items: [], contextMs: Math.round(since(arrival)), embedMs: null };
     }
     res.setHeader("x-commons-context", ctx.header); // merged into forward's writeHead
   }
@@ -149,6 +156,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   });
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
+  const commonsMs = Math.ceil(since(arrival));
   const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
@@ -158,6 +166,11 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
+    meta: {
+      identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
+      translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
+      commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null,
+    },
   };
   deps.onRequest?.(captured.status, rec);
   // the forward's errors are logged after the write so their events carry the row's id

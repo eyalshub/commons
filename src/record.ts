@@ -3,7 +3,8 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Identity } from "./identity.ts";
-import { redactSecrets } from "./redact.ts";
+import { redactCount } from "./redact.ts";
+import { LEGACY_RUN } from "./runs.ts";
 
 export type Usage = { input: number | null; output: number | null; cache_read: number | null; cache_write: number | null };
 export type TypedError = {
@@ -12,6 +13,24 @@ export type TypedError = {
   retry: "never" | "backoff" | "input_change" | "unknown";
   status?: number;
   message?: string;
+};
+/** What the engine decided for one request, written to request_meta beside its row (M6 §9.1). */
+export type RequestMeta = {
+  profile?: string | null;
+  identitySource?: string | null;
+  routeSource?: "alias" | "catalog" | "passthrough" | null;
+  providerKind: "anthropic" | "openai" | "unknown";
+  translated?: boolean;
+  parseFault?: string | null;
+  droppedFields?: string[];
+  lostRace?: boolean;
+  commonsMs?: number | null;
+  identityMs?: number | null;
+  routeMs?: number | null;
+  contextMs?: number | null;
+  embedMs?: number | null;
+  uiMemory?: boolean;
+  reflectionRunId?: string | null;
 };
 export type RequestRecord = {
   identity: Identity;
@@ -34,6 +53,7 @@ export type RequestRecord = {
   error: TypedError | null;
   switchedFrom?: string | null; // absent = NULL
   compareGroup?: string | null;
+  meta?: RequestMeta; // absent: provider_kind unknown, everything else default
 };
 export type ConversationRow = {
   id: string;
@@ -76,7 +96,7 @@ export type RequestRow = {
   error_json: string | null;
 };
 
-type Opts = { trajectoriesDir: string; storeBodies: "full" | "delta" | "none"; maskSecrets: boolean; ownSecrets: string[] };
+type Opts = { trajectoriesDir: string; storeBodies: "full" | "delta" | "none"; maskSecrets: boolean; ownSecrets: string[]; runId?: string }; // runId default LEGACY_RUN
 
 const UPSERT_CONVERSATION = `insert into conversations(id, session_id, conversation_key, client, client_version, project, first_at, last_at, request_count)
   values (?, ?, ?, ?, ?, ?, ?, ?, 1)
@@ -86,6 +106,9 @@ const INSERT_REQUEST = `insert into requests(id, conversation_id, seq, at, endpo
   request_json, response_json, delta_json, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, error_json,
   switched_from, compare_group)
   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT_META = `insert into request_meta(request_id, run_id, ok, profile, identity_source, route_source, provider_kind, translated, parse_fault,
+  dropped_fields, lost_race, commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id)
+  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 /** Response content blocks for the JSONL line: Anthropic `content`, else the first OpenAI choice's message, else none. */
 function contentOf(response: unknown): unknown[] {
@@ -105,20 +128,24 @@ export class RecordStore {
 
   /** The masking `write` applies to every stored body; run it on any text before it is stored or cut. */
   mask(text: string): string {
-    return this.opts.maskSecrets ? redactSecrets(text, this.opts.ownSecrets) : text;
+    return this.masked(text).text;
   }
 
-  private json(body: unknown): string {
-    return this.mask(JSON.stringify(body ?? null));
+  private masked(text: string): { text: string; count: number } {
+    return this.opts.maskSecrets ? redactCount(text, this.opts.ownSecrets) : { text, count: 0 };
   }
 
   write(rec: RequestRecord): { requestId: string; seq: number; conversationId: string } {
     const id = rec.identity;
     const { opts, db } = this;
     const requestId = `rq_${randomBytes(8).toString("hex")}`;
-    const requestJson = this.json(rec.requestBody);
-    const responseJson = this.json(rec.responseBody);
-    const deltaJson = this.json(rec.delta);
+    const request = this.masked(JSON.stringify(rec.requestBody ?? null));
+    const response = this.masked(JSON.stringify(rec.responseBody ?? null));
+    const deltaMasked = this.masked(JSON.stringify(rec.delta ?? null));
+    const [requestJson, responseJson, deltaJson] = [request.text, response.text, deltaMasked.text];
+    const errorJson = rec.error ? this.masked(JSON.stringify(rec.error)) : null; // masked: upstream.unreachable carries the fetch message
+    // values masked across the bodies this write stores
+    const redactions = (opts.storeBodies === "full" ? request.count + response.count : 0) + (opts.storeBodies === "none" ? 0 : deltaMasked.count) + (errorJson?.count ?? 0);
     const body = rec.requestBody as { tools?: unknown; messages?: unknown } | null;
     const delta = JSON.parse(deltaJson);
     const line = {
@@ -158,8 +185,18 @@ export class RecordStore {
         opts.storeBodies === "full" ? responseJson : null,
         opts.storeBodies === "none" ? null : deltaJson,
         rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.costUsd,
-        rec.firstByteMs, rec.durationMs, rec.stopReason, rec.error ? this.json(rec.error) : null, // masked: upstream.unreachable carries the fetch message
+        rec.firstByteMs, rec.durationMs, rec.stopReason, errorJson?.text ?? null,
         rec.switchedFrom ?? null, rec.compareGroup ?? null,
+      );
+      const m = rec.meta;
+      db.prepare(INSERT_META).run(
+        requestId, opts.runId ?? LEGACY_RUN, rec.error ? 0 : 1, m?.profile ?? null, m?.identitySource ?? null, m?.routeSource ?? null,
+        m?.providerKind ?? "unknown", m?.translated ? 1 : 0, m?.parseFault ?? null, m?.droppedFields?.length ? JSON.stringify(m.droppedFields) : null,
+        m?.lostRace ? 1 : 0, m?.commonsMs ?? null, m?.identityMs ?? null, m?.routeMs ?? null, m?.contextMs ?? null, m?.embedMs ?? null,
+        redactions, m?.uiMemory ? 1 : 0, m?.reflectionRunId ?? null,
+      );
+      db.prepare("insert or ignore into conversation_meta(conversation_id, profile, project_source) values (?, ?, ?)").run(
+        id.conversationId, m?.profile ?? null, id.projectSource ?? "none",
       );
       line.seq = seq;
       mkdirSync(opts.trajectoriesDir, { recursive: true });

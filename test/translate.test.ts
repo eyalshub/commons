@@ -474,3 +474,40 @@ test("an empty upstream id gives the same message id on the stream and the JSON 
   expect(streamId).toBe(toAnthropicMessage({ id: "", choices: [{ message: { content: "x" } }] }, "m").id);
   expect(run(["[DONE]"]).evs[0]!.data.message.id).toBe("msg_translated");
 });
+
+test("toOpenAIRequest dropped names: metadata, thinking, top_k, cache_control, block:thinking, tool:<server tool>; output bytes identical with and without the array", () => {
+  const body: Obj = {
+    model: "m", max_tokens: 100, metadata: { user_id: "u" }, thinking: { type: "enabled", budget_tokens: 1000 }, top_k: 5, temperature: 0,
+    system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }],
+    tools: [{ name: "Bash", input_schema: { type: "object" } }, { type: "web_search_20250305", name: "web_search" }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "thinking", thinking: "hmm", signature: "s" }, { type: "text", text: "ok" }] },
+      { role: "user", content: "go" },
+    ],
+  };
+  const dropped: string[] = [];
+  expect(JSON.stringify(toOpenAIRequest(body, dropped))).toBe(JSON.stringify(toOpenAIRequest(body)));
+  expect([...dropped].sort()).toEqual(["block:thinking", "cache_control", "metadata", "thinking", "tool:web_search", "top_k"]);
+  toOpenAIRequest(body, dropped);
+  expect(dropped).toHaveLength(6); // unique names
+  const plain: string[] = [];
+  toOpenAIRequest({ model: "m", max_tokens: 1, messages: [{ role: "user", content: "x" }] }, plain);
+  expect(plain).toEqual([]);
+});
+
+test("toAnthropicMessage and anthropicStream push reasoning when reasoning fields are dropped", () => {
+  const answer = (message: Obj) => ({ id: "c1", choices: [{ message, finish_reason: "stop" }] });
+  const d1: string[] = [];
+  expect(toAnthropicMessage(answer({ content: "x", reasoning_content: "r" }), "m", d1)).toEqual(toAnthropicMessage(answer({ content: "x", reasoning_content: "r" }), "m"));
+  expect(d1).toEqual(["reasoning"]);
+  const d0: string[] = [];
+  toAnthropicMessage(answer({ content: "x" }), "m", d0);
+  expect(d0).toEqual([]);
+  const events: (Obj | "[DONE]")[] = [{ id: "c1", choices: [{ delta: { reasoning: "a" } }] }, { choices: [{ delta: { reasoning_content: "b", content: "x" } }] }, "[DONE]"];
+  const d2: string[] = [];
+  const counted = anthropicStream("m", d2);
+  const plain = anthropicStream("m");
+  expect(events.flatMap((e) => counted.feed(e))).toEqual(events.flatMap((e) => plain.feed(e)));
+  expect(d2).toEqual(["reasoning"]);
+});

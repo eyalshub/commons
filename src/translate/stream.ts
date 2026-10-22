@@ -1,4 +1,4 @@
-import { anthropicUsage, stopReason } from "./anthropic.ts";
+import { anthropicUsage, hasReasoning, stopReason } from "./anthropic.ts";
 
 type Obj = Record<string, any>;
 
@@ -6,8 +6,8 @@ export type StreamTranslator = { feed(ev: Record<string, any> | "[DONE]"): strin
 
 const frame = (type: string, data: Obj): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
 
-/** OpenAI Chat stream events in, Anthropic SSE frames out (plan Task 3 sequence); `model` is the name the client sent. */
-export function anthropicStream(model: string): StreamTranslator {
+/** OpenAI Chat stream events in, Anthropic SSE frames out (plan Task 3 sequence); `model` is the name the client sent. Dropped reasoning is named once in `dropped`. */
+export function anthropicStream(model: string, dropped?: string[]): StreamTranslator {
   let id: string | null = null; // the message id, set by the first event
   let ended = false;
   let next = 0; // the next block index
@@ -49,6 +49,7 @@ export function anthropicStream(model: string): StreamTranslator {
       }
       const choice = ev.choices?.[0];
       const delta: Obj = choice?.delta ?? {};
+      if (dropped && hasReasoning(delta) && !dropped.includes("reasoning")) dropped.push("reasoning");
       if (typeof delta.content === "string" && delta.content) {
         const index = open?.text ? open.index : start({ type: "text", text: "" }, true);
         out.push(frame("content_block_delta", { index, delta: { type: "text_delta", text: delta.content } }));
