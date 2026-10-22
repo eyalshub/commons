@@ -233,3 +233,18 @@ test("a reported cost still wins on OpenAI usage with cached tokens (the M1 fixt
   expect(r.lines[0]).toMatchObject({ reported: 0.01, unknown: false });
   expect(r.agent).toBe(0.01);
 });
+
+// --- M5 stage 3 review round 1 -------------------------------------------------------------------------
+
+test("OpenAI usage with cache_read above input prices the input as 0, never negative", () => {
+  const r = priceRequests([row(1, { ...gpt, usage_input: 500, cache_read: 800 })], catalog);
+  // 0*0.25 + 200*2 + 800*0.025 = 420 µ$
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00042, 9);
+});
+
+test("a translated passthrough row (uncatalogued model on an openai-kind defaults.anthropic) is priced as OpenAI usage with an override", () => {
+  const viaOpenai = new Catalog({ ...config, defaults: { anthropic: "openai" } });
+  const r = priceRequests([row(1, { served_model: "llama-x", cache_read: 800, cache_write: null })], viaOpenai, { in: 0.25, out: 2, cache_read: 0.025, cache_write: 0 });
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00047, 9);
+  expect(priceRequests([row(1, { served_model: "llama-x", cache_write: null })], new Catalog({ ...config, defaults: {} }), { in: 1, out: 1, cache_read: 1, cache_write: 1 }).lines[0]!.unknown).toBe(true); // unresolvable: Anthropic usage
+});

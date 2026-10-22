@@ -9,14 +9,20 @@ const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usa
 
 /** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived (or always, for the price-gap check), still NULL in storage and on the table. */
 const NO_FIELD: Record<string, (keyof Usage)[]> = { chat_completions: ["cache_read", "cache_write"], embeddings: ["output", "cache_read", "cache_write"] };
-/** The endpoint whose usage format the row carries: a messages row served by an openai-kind catalog model was translated, so its usage is OpenAI's. */
-const usageFormat = (r: RequestRow, catalog: Catalog) =>
-  r.endpoint === "messages" && catalog.has(r.served_model) && catalog.resolve(r.served_model, "anthropic").provider.kind === "openai" ? "chat_completions" : r.endpoint;
+/** The endpoint whose usage format the row carries: a messages row whose served model resolves to an openai-kind provider was translated, so its usage is OpenAI's. */
+function usageFormat(r: RequestRow, catalog: Catalog): string {
+  if (r.endpoint !== "messages") return r.endpoint;
+  try {
+    return catalog.resolve(r.served_model, "anthropic").provider?.kind === "openai" ? "chat_completions" : r.endpoint;
+  } catch {
+    return r.endpoint; // no defaults.anthropic for an uncatalogued name: nothing says it was translated
+  }
+}
 function pricedUsage(r: RequestRow, format: string, always = false): Usage {
   const u = usageOf(r);
   const none = NO_FIELD[format];
   if (always || u.input !== null) for (const k of none ?? []) u[k] ??= 0;
-  if (none && u.input !== null) u.input -= u.cache_read ?? 0; // F1: OpenAI's prompt_tokens includes the cached tokens, priced once at cache_read
+  if (none && u.input !== null) u.input = Math.max(0, u.input - (u.cache_read ?? 0)); // F1: OpenAI's prompt_tokens includes the cached tokens, priced once at cache_read
   return u;
 }
 
