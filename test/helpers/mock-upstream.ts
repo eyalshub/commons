@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Catalog } from "../../src/catalog.ts";
 import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
+import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
 import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
@@ -152,6 +153,7 @@ export async function startCommons(
     db?: DatabaseSync; // a restart: reuse the previous run's database
     clients?: Config["clients"]; // M6 client profiles
     requireToken?: boolean;
+    uiDir?: string; // M6: mount the dashboard as serve does, serving this directory
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -187,10 +189,17 @@ export async function startCommons(
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
-  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest });
+  const deps: ServerDeps = { config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest };
+  const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  let dashboard: Dashboard | undefined;
+  if (opts.uiDir) deps.dashboard = dashboard = createDashboard({ config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id });
   return {
-    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    base: `http://127.0.0.1:${port}`,
+    port,
+    config,
+    dashboard,
     mock,
     db,
     store,

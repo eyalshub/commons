@@ -815,3 +815,12 @@ test("cost CLI on a db with two runs at different prices prints each row at its 
   expect(lines[2]).toMatch(/^\s*2\s+claude-sonnet-5 .*\$3\.000000$/);
   expect(r.stdout).toMatch(/^agent\s+\$4\.000000$/m);
 });
+
+test("cli: dashboard prints the link from data_dir/dashboard.token; without one it exits 1 naming serve", () => {
+  const dir = tmp();
+  const config = configWith(dir);
+  expect(run(dir, "dashboard", "--config", config)).toMatchObject({ status: 1, stderr: expect.stringMatching(/start commons serve first/) });
+  writeFileSync(join(dir, "dashboard.token"), "tok_abc123\n");
+  expect(run(dir, "dashboard", "--config", config)).toMatchObject({ status: 0, stdout: "http://127.0.0.1:0/_commons/?t=tok_abc123\n" });
+  expect(run(dir, "dashboard", "extra", "--config", config).status).toBe(2);
+});

@@ -10,6 +10,7 @@ import { Catalog, type Format } from "./catalog.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf } from "./context.ts";
+import { createDashboard } from "./dashboard/http.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
@@ -22,11 +23,11 @@ import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from
 import { ownSecrets } from "./profiles.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { startRun } from "./runs.ts";
-import { createServer } from "./server.ts";
+import { createServer, type ServerDeps } from "./server.ts";
 import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
 
-const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
+const USAGE = `usage: commons init | serve [--config path] | dashboard [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
        commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded] | show <id> | search <query> [--project P]
        commons memory add --kind fact|preference|procedure|contact --title T --content C (--project P | --global) [--from YYYY-MM-DD]
        commons memory delete <id> | restore <id> | move <id> (--project P | --global)
@@ -131,21 +132,45 @@ function serve(): void {
     embedOf: embedding ? requestEmbedOf(own, embedding) : null,
     today: today(config),
   };
-  const server = createServer({
+  const worker = config.memory.enabled ? workerDeps(config, store, sink, runId) : undefined;
+  const deps: ServerDeps = {
     config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event,
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
-  });
+  };
+  const server = createServer(deps);
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
-    if (config.memory.enabled) startWorker(workerDeps(config, store, sink, runId));
+    if (worker) startWorker(worker);
     const port = (server.address() as AddressInfo).port;
+    // the dashboard lives on this listener only (§10.1); its Host check needs the bound port
+    deps.dashboard = createDashboard({
+      config, catalog, db, store, memory: context.store, event: sink.event, port, runId, ...(worker ? { worker } : {}),
+      uiDir: fileURLToPath(new URL("../ui", import.meta.url)),
+    });
     console.log(
       `commons listening on http://localhost:${port}\n` +
         `point your agent at it:\n  ANTHROPIC_BASE_URL=http://localhost:${port}\n  OPENAI_BASE_URL=http://localhost:${port}/v1\n` +
-        `name the project once per repository, in .claude/settings.json:\n  { "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }`,
+        `name the project once per repository, in .claude/settings.json:\n  { "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }\n` +
+        `dashboard (a one-time link; commons dashboard prints a fresh one):\n  ${dashboardUrl(port, deps.dashboard.oneTimeToken())}`,
     );
   });
+}
+
+const dashboardUrl = (port: number, token: string) => `http://127.0.0.1:${port}/_commons/?t=${token}`;
+
+/** `commons dashboard`: a fresh one-time link for the running serve, from the token file it keeps in data_dir (§10.2). */
+function dashboard(): void {
+  if (arg !== undefined) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true });
+  let token = "";
+  try {
+    token = readFileSync(join(resolve(config.data_dir), "dashboard.token"), "utf8").trim();
+  } catch {
+    // no file: serve has never run with this data_dir
+  }
+  if (!token) return fail("no dashboard token: start commons serve first");
+  console.log(dashboardUrl(config.port, token));
 }
 
 function cost(): void {
@@ -392,5 +417,5 @@ async function compare(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, cost, check, memory, reflect, compare };
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { CatalogError, type Catalog, type Format, type Resolved } from "./catalog.ts";
 import type { Config } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
+import type { Dashboard } from "./dashboard/http.ts";
 import { errorBody } from "./errors.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
@@ -18,6 +19,7 @@ export type ServerDeps = {
   config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; context?: ContextDeps; log?: Log;
   event?: (e: EventInput) => void; // refusals before any row (M6 Task 2)
   onRequest?: (status: number, rec: RequestRecord) => void;
+  dashboard?: Dashboard; // /_commons/, mounted only by serve on its 127.0.0.1 listener (M6 §10.1)
 };
 
 const BODY_LIMIT = 20 * 1024 * 1024;
@@ -241,11 +243,13 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (captured.parseFault) log(captured.parseFault, ids);
 }
 
-/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models. Not listening yet. */
+/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; /_commons/ when deps.dashboard is set. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
   const log = deps.log ?? defaultLog;
   return createHttpServer((req, res) => {
-    handle(deps, log, req, res).catch((e) => {
+    // read per request, so serve can attach the dashboard once it knows its port; every other path is the gateway, unchanged
+    const dashboard = deps.dashboard && (req.url ?? "").startsWith("/_commons") ? deps.dashboard : undefined;
+    (dashboard ? dashboard.handle(req, res).then((done) => (done ? undefined : handle(deps, log, req, res))) : handle(deps, log, req, res)).catch((e) => {
       const err = typed(e, "server.internal");
       log(err);
       if (err.code === "client.aborted") return; // nobody is listening
