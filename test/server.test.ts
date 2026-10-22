@@ -323,14 +323,26 @@ test("a binding that throws (a before-update trigger on conversations raising da
   }
 });
 
-test("commons-auto with no balanced model for the client's format → 400 model_unresolved naming M5, no row", async () => {
+test("commons-auto from an openai client with only anthropic-kind balanced models → 400 model_unresolved naming openai clients, no row", async () => {
   const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
   try {
     const res = await postTo(a.base, { model: "commons-auto", messages: [{ role: "user", content: "hi" }] }, "/v1/chat/completions");
     expect(res.status).toBe(400);
-    expect(JSON.stringify(await res.json())).toMatch(/model_unresolved[\s\S]*M5|M5[\s\S]*model_unresolved/);
+    expect(await res.json()).toMatchObject({ error: { code: "model_unresolved", message: expect.stringContaining("no catalog model with tier balanced for openai clients") } });
     expect(autoRows(a.db)).toEqual([]);
     expect(a.mock.calls).toEqual([]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("commons-auto from Claude Code with only an openai-kind balanced model: bound, translated, row served_model the bound name", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [{ name: "gpt-6", provider: "openai", tier: "balanced" }] });
+  try {
+    for (let i = 0; i < 2; i++) expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(200);
+    expect(a.mock.calls.map((x) => [x.url, (x.body as Obj).model])).toEqual([["/v1/chat/completions", "gpt-6"], ["/v1/chat/completions", "gpt-6"]]);
+    for (const x of autoRows(a.db)) expect(x).toMatchObject({ requested_model: "commons-auto", served_model: "gpt-6", switched_from: null });
+    expect(a.db.prepare("select bound_model from conversations").all()).toEqual([{ bound_model: "gpt-6" }]);
   } finally {
     await a.close();
   }

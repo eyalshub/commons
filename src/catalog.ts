@@ -30,14 +30,16 @@ export class Catalog {
 
     const alias = aliases[name];
     if (alias) {
-      // a pick takes only models the client's format can talk to until M5 translates (D2); a named model is the user's call
+      // a pick prefers a model the client's format serves natively, else (anthropic clients only, D1 = A) the first of the tier, translated (D2);
+      // a named model is the user's call
       const entry = alias.model
         ? models.find((m) => m.name === alias.model)
-        : models.find((m) => m.tier === alias.pick && providers[m.provider]?.kind === format);
+        : (models.find((m) => m.tier === alias.pick && providers[m.provider]?.kind === format) ??
+          (format === "anthropic" ? models.find((m) => m.tier === alias.pick) : undefined));
       const r = found(entry, "alias");
       if (!r)
         throw new CatalogError(
-          `aliases.${name}: no catalog model ${alias.model ? `named ${alias.model}` : `with tier ${alias.pick} for ${format} clients until translation (M5)`}`,
+          `aliases.${name}: no catalog model ${alias.model ? `named ${alias.model}` : `with tier ${alias.pick}${format === "openai" ? " for openai clients" : ""}`}`,
         );
       return r;
     }

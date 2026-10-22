@@ -71,14 +71,21 @@ test("price returns undefined for an uncatalogued model", () => {
 
 const kinded = new Catalog({ ...config, models: [{ name: "gpt-6", provider: "openrouter", tier: "balanced" }, ...config.models] });
 
-test("pick alias: anthropic format skips an openai-kind first-of-tier model; openai format takes it", () => {
+test("pick: anthropic client prefers an anthropic-kind model of the tier even when an openai-kind one comes first", () => {
   expect(kinded.resolve("commons-auto", "anthropic").model).toBe("claude-sonnet-5");
   expect(kinded.resolve("commons-auto", "openai")).toMatchObject({ model: "gpt-6", providerName: "openrouter", source: "alias" });
 });
 
-test("pick alias with no tier model of the client's kind throws the M5 message; a model alias is not filtered", () => {
+test("pick: anthropic client with only openai-kind models in the tier gets the first of them", () => {
+  const onlyOpenai = new Catalog({ ...config, models: [{ name: "gpt-6", provider: "openrouter", tier: "balanced" }, { name: "gpt-7", provider: "openrouter", tier: "balanced" }] });
+  expect(onlyOpenai.resolve("commons-auto", "anthropic")).toMatchObject({ model: "gpt-6", providerName: "openrouter", source: "alias" });
+  expect(() => onlyOpenai.resolve("commons-deep", "anthropic")).toThrow("aliases.commons-deep: no catalog model with tier deep");
+});
+
+test("pick: openai client with only anthropic-kind models in the tier → CatalogError naming openai clients; a model alias is not filtered", () => {
   expect(() => cat.resolve("commons-auto", "openai")).toThrow(CatalogError);
-  expect(() => cat.resolve("commons-auto", "openai")).toThrow("aliases.commons-auto: no catalog model with tier balanced for openai clients until translation (M5)");
+  expect(() => cat.resolve("commons-auto", "openai")).toThrow("aliases.commons-auto: no catalog model with tier balanced for openai clients");
+  expect(() => cat.resolve("commons-auto", "openai")).not.toThrow(/M5|translation/);
   expect(cat.resolve("commons-fixed", "anthropic").model).toBe("deepseek/deepseek-v4-flash");
 });
 

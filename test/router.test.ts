@@ -80,7 +80,7 @@ test("route on a missing conversation row throws", () => {
   expect(() => bind(db, "cv_none", null, "claude-sonnet-5", T0)).toThrow("conversation cv_none not found");
 });
 
-test("an openai-format request on a conversation bound to an anthropic-kind model gets the openai pick and leaves the binding untouched (D2)", () => {
+test("an openai client on an anthropic-kind binding gets the stateless pick and leaves the binding (D1 = A)", () => {
   const { db, binding } = setup("claude-sonnet-5", T0);
   const cat = catalog([SONNET, { name: "gpt-5", provider: "openai", tier: "balanced" }], {
     anthropic: { kind: "anthropic", key: "a" },
@@ -89,4 +89,15 @@ test("an openai-format request on a conversation bound to an anthropic-kind mode
   const r = route(db, cat, { ...auto(later(1000)), format: "openai" });
   expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "gpt-5", source: "alias" }, switchedFrom: null });
   expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
+});
+
+test("an anthropic client on a conversation bound to an openai-kind model keeps and slides the binding", () => {
+  const { db, binding } = setup("gpt-5", T0);
+  const cat = catalog([SONNET, { name: "gpt-5", provider: "openai", tier: "balanced" }], {
+    anthropic: { kind: "anthropic", key: "a" },
+    openai: { kind: "openai", key: "o" },
+  } as Config["providers"]);
+  const r = route(db, cat, auto(later(1000)));
+  expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "gpt-5", providerName: "openai", source: "alias" }, switchedFrom: null });
+  expect(binding()).toEqual({ bound_model: "gpt-5", bound_at: later(1000) });
 });

@@ -29,8 +29,8 @@ export function route(db: DatabaseSync, catalog: Catalog, req: { name: string; f
   for (;;) {
     if (bound && at && catalog.has(bound) && Date.parse(now) - Date.parse(at) <= BINDING_TTL_MS) {
       const kept = catalog.resolve(bound, format);
-      // shortcut: a client of the other format gets the stateless pick and leaves the binding as is, until M5 translates
-      if (kept.provider.kind !== format) return { resolved: catalog.resolve(name, format), switchedFrom: null };
+      // an OpenAI client is not translated to an anthropic-kind model (D1 = A): it gets the stateless pick and leaves the binding as is
+      if (format === "openai" && kept.provider.kind === "anthropic") return { resolved: catalog.resolve(name, format), switchedFrom: null };
       db.prepare("update conversations set bound_at = ? where id = ?").run(now, conversationId);
       return { resolved: { ...kept, requested: name, source: "alias" }, switchedFrom: null };
     }
