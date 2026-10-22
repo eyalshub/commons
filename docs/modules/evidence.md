@@ -11,7 +11,7 @@ Every request row gets a `request_meta` row in the same transaction: ok, run, pr
 ## 2. What it exports, and who uses it
 
 From `src/db.ts`:
-- `SCHEMA_VERSION = 2` (stage 3a review: version 2 below); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
+- `SCHEMA_VERSION = 3` (stage 3a review: version 2 below; stage 3b: version 3); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
 
 From `src/runs.ts` (used by `cli.ts` for `serve` and every command that opens the db, and by the test helper):
 - `LEGACY_RUN = "run_legacy"`; `type EngineRun = { id, kind, command, version, configHash }`.
@@ -67,7 +67,9 @@ Request-path embeddings are `origin = 'commons'`, `purpose = 'embedding'` rows *
 
 Pricing: `RecordStore.pricedRows(conversationId)` joins each row's `request_meta.provider_kind` and its run's `engine_runs.price_json`; `priceRequests` prices a row with the snapshot's entry for its served model (the catalog only for a row with no `request_meta`), and reads the usage format from the provider kind (the catalog lookup only for kind `unknown`). `commons cost` uses it; `compare` still passes plain rows (catalog prices of now).
 
-Schema version 2 (stage 3a review round 1): `request_meta.context_status text` (nullable), backfilled once from `json_extract(requests.delta_json, '$.context.status')`; indexes `requests_window` (by `at`, covering every column the dashboard's windows read), `requests_conversation` (by `conversation_id, seq`, covering timelines and per-conversation figures), `turns_start(conversation_id, started_seq)`, `request_meta_reflection(reflection_run_id)` (partial). Same `begin immediate` and re-read as migration 1. Stage 3b's `annotations` label rebuild becomes version 3.
+Schema version 2 (stage 3a review round 1): `request_meta.context_status text` (nullable), backfilled once from `json_extract(requests.delta_json, '$.context.status')`; indexes `requests_window` (by `at`, covering every column the dashboard's windows read), `requests_conversation` (by `conversation_id, seq`, covering timelines and per-conversation figures), `turns_start(conversation_id, started_seq)`, `request_meta_reflection(reflection_run_id)` (partial). Same `begin immediate` and re-read as migration 1. The backfill reads every row's `delta_json` once, so the first start of an M6 build on a large database is slow (the column sits after the bodies: every row's overflow pages are walked), and the request path waits for it (`openDb` runs before `listen`).
+
+Schema version 3 (stage 3b, the `memory_baseline` spec change): `annotations` is rebuilt so its `label` check allows `memory_baseline`: a new table with the same columns in the same order (`annotations_v3`), every row copied, the old table dropped, the new one renamed, `annotations_target` recreated. SQLite cannot alter a check constraint in place; nothing references `annotations`. Same `begin immediate` and re-read as migration 1, so a rerun is a no-op.
 
 ## 3. Decisions not in the plan, and why
 
@@ -91,6 +93,8 @@ Stage 1b:
 - **The test for own-call rows carrying `reflection_run_id` is in `cli.test.ts`**, not `reflect.test.ts`: the binding lives in `cli.ts`'s worker deps; `reflect.test.ts` checks that `ask` and `saveDeps` get the run id and the meta row.
 - **`CostResult.side` is printed** as a `side` line by `renderCostTable` when non-zero (otherwise side spend would vanish from the table); side rows are left out of the cache-hit share too, which reads agent prompt tokens.
 - **`test/runs.test.ts`'s EXPLAIN test** now checks `BACKFILL_KIND_SQL`, the statement `backfill` runs (carried nit from 1a).
+
+- **Schema version 3 edits stage 1a and 3a tests on purpose** (stage 3b): `runs.test.ts` "fresh db …" expects `SCHEMA_VERSION` 3 and rows 1–3, "openDb twice on one file …" three rows, and "schema version 2 …" rolls back with `version >= 2` (it deleted only version 2, so the newer version row would have stopped the migration) and expects version 3 at the end and on the M5 fixture.
 
 ## 4. How to test
 
