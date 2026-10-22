@@ -208,7 +208,9 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       }
       const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
       const models = [...new Set(p.models)];
-      charge(bodyParts(models, format, forwarded ?? null, r.chars ?? 0));
+      // the body that will be sent, for its size and max_tokens (none stored: runCompare refuses before any call)
+      const sent = forwarded ?? (JSON.parse((db.prepare("select request_json from requests where id = ?").get(p.request_id) as { request_json: string | null }).request_json ?? "null") as Obj | null);
+      charge(bodyParts(models, format, sent, r.chars ?? 0));
       let out;
       try {
         out = await runCompare({ catalog, store: deps.store, log: logOf(deps), purposePrefix: DASHBOARD_PURPOSE }, { models, source: { requestId: p.request_id, ...(forwarded ? { body: forwarded } : {}) } });

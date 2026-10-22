@@ -10,7 +10,8 @@
     "test": "vitest run",
     "check": "node scripts/check-no-private-material.mjs .",
     "typecheck": "tsc --noEmit",
-    "serve": "node src/cli.ts serve"
+    "serve": "node src/cli.ts serve",
+    "bench:dashboard": "node scripts/bench-dashboard.ts"
   },
   "dependencies": {
     "yaml": "^2.8.0",

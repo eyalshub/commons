@@ -161,9 +161,10 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     }),
     get("/eval/runs", () => q.evalRuns(db())),
     get("/eval/runs/:id", ({ id }) => found(q.evalRun(db(), id!), `eval run ${id}`)),
-    get("/settings", () => {
+    get("/settings", (_, query) => {
+      const { sizes } = parse(z.object({ sizes: flag }), query);
       const w = q.rangeWindow("30d", deps.config.timezone);
-      return { ...q.settings(db(), deps.config), dashboard_api_ms_p95: metric(db(), "dashboard_api_ms_p95", { from: w.from, to: w.to, tz: w.tz }) };
+      return { ...q.settings(db(), deps.config, sizes), dashboard_api_ms_p95: metric(db(), "dashboard_api_ms_p95", { from: w.from, to: w.to, tz: w.tz }) };
     }),
     get("/metrics", (_, query) => {
       const p = parse(

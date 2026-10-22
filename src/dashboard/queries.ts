@@ -576,21 +576,22 @@ export function storage(db: DatabaseSync, config: Config) {
   };
 }
 
-/** Read-only config with the presence of each key and token, never their text (§10.6). */
-export function settings(db: DatabaseSync, config: Config) {
+/** Read-only config with the presence of each key and token, never their text (§10.6); table bytes only with `sizes` (dbstat walks every page: 1.8 s at 600 MB). */
+export function settings(db: DatabaseSync, config: Config, sizes = false) {
   const providers = Object.fromEntries(Object.entries(config.providers).map(([k, p]) => [k, { kind: p.kind, url: p.url ?? null, key: !!p.key }]));
   const clients = Object.fromEntries(Object.entries(config.clients).map(([k, c]) => [k, { mode: c.mode, project: c.project ?? null, side_models: c.side_models, session_header: c.session_header ?? null, token: !!c.token }]));
   const tables = (db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name not like 'memories_fts_%' order by name").all() as { name: string }[]).map((t) => t.name);
-  let sizes: Record<string, number> = {};
-  try {
-    sizes = Object.fromEntries((db.prepare("select name, sum(pgsize) as bytes from dbstat group by name").all() as { name: string; bytes: number }[]).map((r) => [r.name, r.bytes]));
-  } catch {
-    // dbstat is not compiled into this SQLite: rows only
-  }
+  let bytes: Record<string, number> = {};
+  if (sizes)
+    try {
+      bytes = Object.fromEntries((db.prepare("select name, sum(pgsize) as bytes from dbstat group by name").all() as { name: string; bytes: number }[]).map((r) => [r.name, r.bytes]));
+    } catch {
+      // dbstat is not compiled into this SQLite: rows only
+    }
   return {
     config: { ...config, providers, clients },
     runs: db.prepare("select id, kind, command, started_at, version, git_sha, config_hash from engine_runs order by started_at desc limit 50").all(),
-    tables: tables.map((name) => ({ name, rows: (db.prepare(`select count(*) as n from "${name}"`).get() as { n: number }).n, bytes: sizes[name] ?? null })),
+    tables: tables.map((name) => ({ name, rows: (db.prepare(`select count(*) as n from "${name}"`).get() as { n: number }).n, bytes: bytes[name] ?? null })),
     storage: storage(db, config),
   };
 }

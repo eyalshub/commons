@@ -10,7 +10,9 @@ import { spentToday } from "../src/dashboard/spend.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
+import { capture, planViolations } from "./helpers/plans.ts";
 import { seed } from "./helpers/seed.ts";
+import { readRoutes } from "../src/dashboard/api.ts";
 
 const fixture = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l) as FixtureLine);
 const SMALL = { requests: 600, bigBodies: 3, conversations: 40, memories: 60, audits: 120, contextItems: 300, events: 200 };
@@ -333,4 +335,28 @@ test("overview: every configured profile and agent side by side, empty ones too;
   const o = q.overview(c.db, config, q.rangeWindow("7d", "UTC"));
   expect(o.profiles.librechat).toMatchObject({ requests: 1, open_flags: 1 });
   expect(o.profiles.openwebui!.open_flags).toBe(0);
+});
+
+test("every metric and list query plan uses an index and no body column (small seed)", async () => {
+  const c = await start();
+  const ids: Record<string, string> = {
+    "/conversations/:id": "cv_seed_1", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0", "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed",
+  };
+  // every GET route but the three that read bodies by design (requests/:id, its rebuilt body, the export's delta), and every metric
+  const gets = readRoutes({} as never).filter((r) => r.method === "GET" && !r.path.startsWith("/requests/") && !r.path.startsWith("/annotations/export"));
+  const sqls = await capture(c.db, async () => {
+    for (const r of gets) {
+      const path = `${r.path.replace(/:id/, ids[r.path] ?? "")}${r.path === "/memories/preview" ? "?q=memory" : r.path === "/settings" ? "?sizes=1" : ""}`;
+      expect((await c.api(path)).status, path).toBe(200);
+    }
+    for (const f of Object.values(METRICS)) f(c.db, { from: "2026-01-01", to: "2026-12-31", tz: "UTC" });
+    spentToday(c.db, "UTC");
+  });
+  const { violations, reads } = planViolations(c.db, sqls);
+  expect(violations).toEqual([]);
+  expect(reads).toBeGreaterThan(20);
+  // table sizes walk every page (dbstat): computed only when asked for
+  const plain = (await c.api("/settings")).body;
+  expect(plain.tables.every((t: Obj) => t.bytes === null)).toBe(true);
+  expect((await c.api("/settings?sizes=1")).body.tables.find((t: Obj) => t.name === "requests").rows).toBeGreaterThan(0);
 });
