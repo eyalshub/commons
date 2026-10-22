@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ContextResult } from "./context.ts";
+import type { PricedRow } from "./cost.ts";
 import type { Identity } from "./identity.ts";
 import { redactCount } from "./redact.ts";
 import { LEGACY_RUN } from "./runs.ts";
@@ -238,6 +239,16 @@ export class RecordStore {
   }
 
   /** Ordered by seq. */
+  /** `requests` with each row's request_meta provider kind and its engine run's price snapshot (null for a row without request_meta); ordered by seq. */
+  pricedRows(conversationId: string): PricedRow[] {
+    return this.db
+      .prepare(
+        `select r.*, m.provider_kind, e.price_json from requests r left join request_meta m on m.request_id = r.id left join engine_runs e on e.id = m.run_id
+         where r.conversation_id = ? order by r.seq`,
+      )
+      .all(conversationId) as PricedRow[];
+  }
+
   requests(conversationId: string): RequestRow[] {
     return this.db.prepare("select * from requests where conversation_id = ? order by seq").all(conversationId) as RequestRow[];
   }

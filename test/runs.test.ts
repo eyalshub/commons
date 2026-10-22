@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { openDb, SCHEMA_VERSION } from "../src/db.ts";
-import { backfill, configHash, LEGACY_RUN, priceSnapshot, startRun } from "../src/runs.ts";
+import { backfill, BACKFILL_KIND_SQL, configHash, LEGACY_RUN, priceSnapshot, startRun } from "../src/runs.ts";
 import { RecordStore } from "../src/record.ts";
 import type { Config } from "../src/config.ts";
 
@@ -153,8 +153,7 @@ test("a request written by RecordStore during an open migration transaction on a
 
 test("backfill reads requests by primary key, never a scan (EXPLAIN QUERY PLAN), and skips the update when no legacy row is unknown", () => {
   const db = openDb(m5());
-  const plan = (db.prepare(`explain query plan update request_meta set provider_kind = 'anthropic' where run_id = 'run_legacy' and provider_kind = 'unknown'
-    and (select served_model from requests r where r.id = request_meta.request_id) = 'm'`).all() as Obj[]).map((r) => r.detail as string);
+  const plan = (db.prepare(`explain query plan ${BACKFILL_KIND_SQL}`).all("anthropic", LEGACY_RUN, "m") as Obj[]).map((r) => r.detail as string);
   expect(plan.some((d) => /SEARCH r USING INDEX sqlite_autoindex_requests_1/.test(d))).toBe(true);
   expect(plan.some((d) => /SCAN (r|requests)\b/.test(d))).toBe(false);
   backfill(db, config());

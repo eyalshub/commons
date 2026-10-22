@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { Catalog } from "../src/catalog.ts";
 import type { Config } from "../src/config.ts";
 import type { RequestRow } from "../src/record.ts";
-import { priceRequests, renderCostTable } from "../src/cost.ts";
+import { priceRequests, renderCostTable, type PricedRow } from "../src/cost.ts";
+import { openDb } from "../src/db.ts";
+import { RecordStore } from "../src/record.ts";
+import { priceSnapshot, startRun } from "../src/runs.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 
@@ -259,4 +265,70 @@ test("cache hit counts agent prompt tokens only, with OpenAI's prompt_tokens not
   expect([r.cacheRead, r.prompt]).toEqual([9400, 11500]);
   expect(renderCostTable(r)).toMatch(/^cache hit 81\.7% of agent prompt tokens \(9400 of 11500\)$/m);
   expect(renderCostTable(priceRequests([row(1, { origin: "commons" })], catalog))).not.toMatch(/cache hit/);
+});
+
+const SONNET_PRICE = { in: 2, out: 10, cache_read: 0.2, cache_write: 2.5 };
+
+test("a row priced with its run's snapshot: changing the catalog price after the run does not change its cost", () => {
+  const db = openDb(":memory:");
+  const run = startRun(db, config, "serve", null, "2026-10-22T00:00:00.000Z");
+  const store = new RecordStore(db, { runId: run.id, trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-cost-")), "t"), storeBodies: "none", maskSecrets: false, ownSecrets: [] });
+  const { conversationId } = store.write({
+    identity: { conversationId: "cv_snap", conversationKey: "k", client: "claude_code" }, at: "2026-10-22T00:00:01.000Z", endpoint: "messages", origin: "client",
+    requestedModel: "claude-sonnet-5", servedModel: "claude-sonnet-5", servedProvider: "anthropic", stream: false, requestBody: {}, responseBody: {}, delta: { kind: "user_text", text: "hi" },
+    usage: { input: 1000, output: 200, cache_read: 9000, cache_write: 500 }, costUsd: null, firstByteMs: null, durationMs: 1, stopReason: "end_turn", error: null,
+    meta: { providerKind: "anthropic" },
+  });
+  const rows = store.pricedRows(conversationId);
+  expect(rows).toEqual([expect.objectContaining({ seq: 1, provider_kind: "anthropic", price_json: JSON.stringify(priceSnapshot(config)) })]);
+  const repriced = new Catalog({ ...config, models: config.models.map((m) => (m.name === "claude-sonnet-5" ? { ...m, price: { in: 20, out: 100, cache_read: 2, cache_write: 25 } } : m)) });
+  const before = priceRequests(rows, catalog).agent;
+  // 1000*2 + 200*10 + 9000*0.2 + 500*2.5 = 7050 µ$
+  expect(before).toBeCloseTo(0.00705, 9);
+  expect(priceRequests(rows, repriced).agent).toBe(before);
+  expect(priceRequests(rows.map((r) => ({ ...r, price_json: null })), repriced).agent).toBeCloseTo(0.0705, 9); // no snapshot: the catalog of now
+});
+
+test("provider_kind openai on a messages row prices as OpenAI usage (F1) without a catalog lookup; unknown falls back to the catalog", () => {
+  const noLookup = { price: () => { throw new Error("catalog.price called"); }, resolve: () => { throw new Error("catalog.resolve called"); } } as unknown as Catalog;
+  const snapshot = JSON.stringify({ "gpt-oss": { in: 0.25, out: 2, cache_read: 0.025 } });
+  const translated = row(1, { served_model: "gpt-oss", usage_input: 1000, usage_output: 200, cache_read: 400, cache_write: null, provider_kind: "openai", price_json: snapshot } as Partial<PricedRow>);
+  const r = priceRequests([translated], noLookup);
+  // F1: (1000 - 400)*0.25 + 200*2 + 400*0.025 = 560 µ$
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00056, 9);
+  expect(priceRequests([{ ...translated, provider_kind: "anthropic" }], noLookup).lines[0]!.unknown).toBe(true); // anthropic usage needs a cache_write price
+  const fallback = priceRequests([row(1, { served_model: "gpt-5-mini", cache_read: 400, cache_write: null, provider_kind: "unknown" } as Partial<PricedRow>)], catalog);
+  expect(fallback.lines[0]!.computed).toBeCloseTo(0.00056, 9);
+});
+
+test("the M1 fixture total 0.0237506 is unchanged through pricedRows; a reported cost still wins", async () => {
+  const fixture: FixtureLine[] = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const c = await startCommons(fixture);
+  try {
+    const bodies = rebuildRequests(fixture);
+    for (const [i, line] of fixture.entries()) {
+      const res = await fetch(c.base + line.endpoint, { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" }, body: JSON.stringify(bodies[i]) });
+      await res.text();
+    }
+    const conv = c.db.prepare("select conversation_id from requests limit 1").get()!.conversation_id as string;
+    // the run's snapshot at the spec §8 prices the hand sum uses (sonnet-5's for the served sonnet-4-5); the catalog has no prices at all
+    c.db.prepare("update engine_runs set price_json = ? where id = ?").run(JSON.stringify({ "claude-sonnet-4-5": SONNET_PRICE, "claude-haiku-4-5": { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } }), c.run.id);
+    const priceless = new Catalog({ ...config, models: config.models.map(({ price: _, ...m }) => m) });
+    const r = priceRequests(c.store.pricedRows(conv), priceless);
+    expect(r.lines.filter((l) => l.unknown).map((l) => l.seq)).toEqual([4, 5, 8]);
+    expect(r.agent).toBeCloseTo(0.0237506, 6);
+    expect(r.side).toBe(0);
+    c.db.prepare("update requests set cost_usd = 0.5 where conversation_id = ? and seq = 1").run(conv);
+    expect(priceRequests(c.store.pricedRows(conv), priceless).agent).toBeCloseTo(0.0237506 - 0.0001165 + 0.5, 6);
+  } finally {
+    await c.close();
+  }
+});
+
+test("side rows (origin client, purpose side) are summed in side, not agent", () => {
+  const r = priceRequests([row(1), row(2, { purpose: "side" })], catalog);
+  expect(r.agent).toBeCloseTo(0.00705, 9);
+  expect(r.side).toBeCloseTo(0.00705, 9);
+  expect(renderCostTable(r)).toMatch(/^side\s+\$0\.007050$/m);
+  expect(renderCostTable(priceRequests([row(1)], catalog))).not.toMatch(/^side/m);
 });

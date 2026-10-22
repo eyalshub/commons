@@ -56,13 +56,16 @@ export function startRun(db: DatabaseSync, config: Config, kind: "serve" | "cli"
   return run;
 }
 
+/** Legacy request_meta rows of kind unknown take a provider's kind by served model: (kind, run id, model name). Shared with the EXPLAIN test. */
+export const BACKFILL_KIND_SQL = `update request_meta set provider_kind = ? where run_id = ? and provider_kind = 'unknown'
+    and (select served_model from requests r where r.id = request_meta.request_id) = ?`;
+
 /** Idempotent: the legacy run's empty price snapshot becomes this catalog's; legacy rows of kind unknown whose served model is a catalog model take its provider's kind. */
 export function backfill(db: DatabaseSync, config: Config): void {
   db.prepare("update engine_runs set price_json = ? where id = ? and price_json = '{}'").run(JSON.stringify(priceSnapshot(config)), LEGACY_RUN);
   if (!db.prepare("select 1 from request_meta where run_id = ? and provider_kind = 'unknown' limit 1").get(LEGACY_RUN)) return;
   // driven from request_meta: the served model is a primary-key lookup per row, never a scan of requests
-  const update = db.prepare(`update request_meta set provider_kind = ? where run_id = ? and provider_kind = 'unknown'
-    and (select served_model from requests r where r.id = request_meta.request_id) = ?`);
+  const update = db.prepare(BACKFILL_KIND_SQL);
   for (const m of config.models) {
     const kind = config.providers[m.provider]?.kind;
     if (kind) update.run(kind, LEGACY_RUN, m.name);

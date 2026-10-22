@@ -162,7 +162,7 @@ function cost(): void {
       if (Number.isNaN(Number(v))) fail(`--${flag}: ${v} is not a number`);
       override[k] = Number(v);
     }
-    process.stdout.write(renderCostTable(priceRequests(store.requests(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
+    process.stdout.write(renderCostTable(priceRequests(store.pricedRows(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
   } catch (e) {
     fail((e as Error).message);
   }

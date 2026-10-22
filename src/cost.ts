@@ -1,17 +1,24 @@
 import type { Catalog } from "./catalog.ts";
+import type { Price } from "./config.ts";
 import type { RequestRow, Usage } from "./record.ts";
 
 export type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>;
 export type CostLine = { seq: number; model: string; usage: Usage; reported: number | null; computed: number | null; unknown: boolean };
-type CostResult = { lines: CostLine[]; agent: number; overhead: number; unknownModels: string[]; cacheRead: number; prompt: number };
+/** `agent` is client rows that are not side calls; `side` the client's side calls (purpose "side"); `overhead` Commons's own calls. */
+export type CostResult = { lines: CostLine[]; agent: number; side: number; overhead: number; unknownModels: string[]; cacheRead: number; prompt: number };
+/** A request row with its request_meta provider kind and its engine run's price snapshot (`RecordStore.pricedRows`); both absent on a bare row. */
+export type PricedRow = RequestRow & { provider_kind?: string | null; price_json?: string | null };
 
 const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usage_output, cache_read: r.cache_read, cache_write: r.cache_write });
 
 /** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived (or always, for the price-gap check), still NULL in storage and on the table. */
 const NO_FIELD: Record<string, (keyof Usage)[]> = { chat_completions: ["cache_read", "cache_write"], embeddings: ["output", "cache_read", "cache_write"] };
-/** The endpoint whose usage format the row carries: a messages row whose served model resolves to an openai-kind provider was translated, so its usage is OpenAI's. */
-function usageFormat(r: RequestRow, catalog: Catalog): string {
+/** The endpoint whose usage format the row carries: a messages row served by an openai-kind provider was translated, so its usage is OpenAI's.
+ * The kind is the row's recorded provider kind; a row without one (unknown, pre-M6) falls back to the catalog by served model (M5). */
+function usageFormat(r: PricedRow, catalog: Catalog): string {
   if (r.endpoint !== "messages") return r.endpoint;
+  if (r.provider_kind === "openai") return "chat_completions";
+  if (r.provider_kind === "anthropic") return r.endpoint;
   try {
     return catalog.resolve(r.served_model, "anthropic").provider?.kind === "openai" ? "chat_completions" : r.endpoint;
   } catch {
@@ -37,12 +44,17 @@ function compute(u: Usage, price: PriceOverride | undefined): number | null {
   return FIELDS.reduce((sum, [uk, pk]) => sum + u[uk]! * (price?.[pk] ?? 0), 0) / 1e6;
 }
 
-/** Prices every row: a reported cost wins, else the catalog (or override) price; unknown rows are excluded from both totals. */
-export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): CostResult {
-  const result: CostResult = { lines: [], agent: 0, overhead: 0, unknownModels: [], cacheRead: 0, prompt: 0 };
+/**
+ * Prices every row: a reported cost wins, else the override over the row's run snapshot price (the catalog when the row has no snapshot);
+ * unknown rows are excluded from every total. A price edit after a run never changes what that run's rows cost.
+ */
+export function priceRequests(rows: PricedRow[], catalog: Catalog, override?: PriceOverride): CostResult {
+  const result: CostResult = { lines: [], agent: 0, side: 0, overhead: 0, unknownModels: [], cacheRead: 0, prompt: 0 };
+  const snapshots = new Map<string, Record<string, Price>>();
+  const snapshot = (json: string) => snapshots.get(json) ?? snapshots.set(json, JSON.parse(json) as Record<string, Price>).get(json)!;
   for (const r of rows) {
     if (r.endpoint === "count_tokens") continue; // a token count has no usage and is never spend
-    const price = catalog.price(r.served_model);
+    const price = r.price_json ? snapshot(r.price_json)[r.served_model] : catalog.price(r.served_model);
     const usage = usageOf(r);
     const format = usageFormat(r, catalog);
     const priced = pricedUsage(r, format);
@@ -52,8 +64,9 @@ export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: P
     const cost = reported ?? computed;
     if (reported === null && priceGap(pricedUsage(r, format, true), merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
-    if (cost !== null) result[r.origin === "commons" ? "overhead" : "agent"] += cost;
-    if (r.origin !== "commons" && priced.input !== null) {
+    const side = r.origin !== "commons" && r.purpose === "side";
+    if (cost !== null) result[r.origin === "commons" ? "overhead" : side ? "side" : "agent"] += cost;
+    if (r.origin !== "commons" && !side && priced.input !== null) {
       // priced input is the uncached part in both formats (F1), so prompt tokens = input + cache_read + cache_write
       result.cacheRead += priced.cache_read ?? 0;
       result.prompt += priced.input + (priced.cache_read ?? 0) + (priced.cache_write ?? 0);
@@ -73,7 +86,7 @@ export function renderCostTable(result: CostResult): string {
   ]);
   const widths = head.map((h, i) => Math.max(h.length, ...body.map((r) => r[i]!.length)));
   const fmt = (r: string[]) => r.map((c, i) => (i === 1 || i === 6 ? c.padEnd(widths[i]!) : c.padStart(widths[i]!))).join("  ").trimEnd();
-  const out = [fmt(head), ...body.map(fmt), "", `agent     ${usd(result.agent)}`, `overhead  ${usd(result.overhead)}`];
+  const out = [fmt(head), ...body.map(fmt), "", `agent     ${usd(result.agent)}`, ...(result.side > 0 ? [`side      ${usd(result.side)}`] : []), `overhead  ${usd(result.overhead)}`];
   if (result.prompt > 0) out.push(`cache hit ${((100 * result.cacheRead) / result.prompt).toFixed(1)}% of agent prompt tokens (${result.cacheRead} of ${result.prompt})`);
   if (result.unknownModels.length) out.push(`unknown prices: ${result.unknownModels.join(", ")} (add a price in commons.yaml or pass --input/--output/--cache-read/--cache-write)`);
   return out.join("\n") + "\n";

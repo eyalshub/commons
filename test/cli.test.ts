@@ -792,3 +792,26 @@ test("cli: reflect --now: own-call rows (reflection, judge, embedding) carry req
     await new Promise((r) => server.close(r));
   }
 });
+
+test("cost CLI on a db with two runs at different prices prints each row at its own run's price", () => {
+  const dir = tmp();
+  configWith(dir); // the catalog of now: claude-sonnet-5 at in 2
+  const db = openDb(join(dir, "commons.db"));
+  const runRow = db.prepare("insert into engine_runs(id, kind, command, started_at, version, config_hash, price_json) values (?, 'serve', null, ?, '0.1.0', 'h', ?)");
+  runRow.run("run_a", "2026-10-01T00:00:00Z", JSON.stringify({ "claude-sonnet-5": { in: 1, out: 0, cache_read: 0, cache_write: 0 } }));
+  runRow.run("run_b", "2026-10-10T00:00:00Z", JSON.stringify({ "claude-sonnet-5": { in: 3, out: 0, cache_read: 0, cache_write: 0 } }));
+  db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at, request_count) values ('conv_runs', 'k', 'claude_code', ?, ?, 2)").run("2026-10-01T00:00:00Z", "2026-10-10T00:00:00Z");
+  const req = db.prepare("insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, usage_input, usage_output, cache_read, cache_write, duration_ms) values (?, 'conv_runs', ?, ?, 'messages', 'client', 'claude-sonnet-5', 'claude-sonnet-5', 'anthropic', 1, 1000000, 0, 0, 0, 1)");
+  req.run("rq_a", 1, "2026-10-01T00:00:01Z");
+  req.run("rq_b", 2, "2026-10-10T00:00:01Z");
+  const meta = db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values (?, ?, 1, 'anthropic')");
+  meta.run("rq_a", "run_a");
+  meta.run("rq_b", "run_b");
+  db.close();
+  const r = run(dir, "cost", "conv_runs");
+  expect(r.status).toBe(0);
+  const lines = r.stdout.split("\n");
+  expect(lines[1]).toMatch(/^\s*1\s+claude-sonnet-5 .*\$1\.000000$/);
+  expect(lines[2]).toMatch(/^\s*2\s+claude-sonnet-5 .*\$3\.000000$/);
+  expect(r.stdout).toMatch(/^agent\s+\$4\.000000$/m);
+});
