@@ -9,6 +9,7 @@ import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps, send } from "../src/llm.ts";
 import { RecordStore, type TypedError } from "../src/record.ts";
+import { toOpenAIRequest } from "../src/translate/openai.ts";
 
 type Obj = Record<string, any>;
 type Call = { url: string; headers: Obj; body: Obj; aborted: boolean };
@@ -272,11 +273,24 @@ test("send replays a body: model replaced, stream and stream_options removed, ot
   expect(store.requests(COMMONS_CONVERSATION)[0]).toMatchObject({ origin: "commons", purpose: "compare", compare_group: "cg_one", requested_model: "gpt-5-mini", stream: 0 });
 });
 
-test("send with an anthropic body to an openai-kind model throws commons.format_mismatch and writes no row", async () => {
+test("send with an anthropic body to an openai-kind model: upstream got the translated body, Completion.text from the OpenAI answer, row purpose compare", async () => {
   const { deps, store } = setup();
-  const body = { model: "x", max_tokens: 10, messages: [{ role: "user", content: "hi" }] };
-  await expect(send(deps, { model: "gpt-5-mini", format: "anthropic", body, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_two" })).rejects.toMatchObject({
-    code: "commons.format_mismatch", owner: "commons", retry: "never", message: "gpt-5-mini is served by a openai provider; a anthropic body needs translation (M5)",
+  const body = { model: "x", max_tokens: 10, stream: true, system: "be terse", metadata: { user_id: "u" }, messages: [{ role: "user", content: "hi" }] };
+  const out = await send(deps, { model: "gpt-5-mini", format: "anthropic", body, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_two" });
+  const { stream, stream_options, ...translated } = toOpenAIRequest(body);
+  expect(calls[0]!.url).toBe("/v1/chat/completions");
+  expect(JSON.stringify(calls[0]!.body)).toBe(JSON.stringify({ ...translated, model: "gpt-5-mini" }));
+  expect(calls[0]!.body.messages).toEqual([{ role: "system", content: "be terse" }, { role: "user", content: "hi" }]);
+  expect(out).toMatchObject({ text: "same", model: "gpt-5-mini", servedProvider: "openai" });
+  const [row] = store.requests(COMMONS_CONVERSATION);
+  expect(row).toMatchObject({ endpoint: "chat_completions", purpose: "compare", compare_group: "cg_two", requested_model: "gpt-5-mini" });
+  expect(JSON.parse(row!.request_json!)).toEqual(calls[0]!.body);
+});
+
+test("send with an openai body to an anthropic-kind model throws commons.format_mismatch, no row", async () => {
+  const { deps, store } = setup();
+  await expect(send(deps, { model: "claude-haiku-4-5", format: "openai", body: replay, purpose: "compare", timeoutMs: 2000, compareGroup: "cg_two" })).rejects.toMatchObject({
+    code: "commons.format_mismatch", owner: "commons", retry: "never", message: "claude-haiku-4-5 is served by an anthropic provider; OpenAI bodies are not translated",
   });
   expect(calls).toHaveLength(0);
   expect(store.requests(COMMONS_CONVERSATION)).toHaveLength(0);

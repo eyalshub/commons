@@ -712,9 +712,10 @@ test("cli: compare refusals exit 1 with the message, no row written: unknown req
   seedConversation(dir, "cv_one", QUIET);
   const unknown = run(dir, "compare", "--request", "rq_nope", "--models", "claude-haiku-5");
   expect([unknown.status, unknown.stderr.trim()]).toEqual([1, "request rq_nope not found"]);
+  dbRows(dir, "update requests set endpoint = 'chat_completions' where conversation_id = ?", "cv_one"); // an OpenAI body is not translated (D1 = A)
   const mismatch = run(dir, "compare", "--request", requestOf(dir, "cv_one"), "--models", "claude-haiku-5,gpt-5-mini");
   expect(mismatch.status).toBe(1);
-  expect(mismatch.stderr).toMatch(/^gpt-5-mini: not served by an anthropic provider/);
+  expect(mismatch.stderr).toMatch(/^claude-haiku-5: served by an anthropic provider; OpenAI bodies are not translated/);
   writeFileSync(join(dir, "empty.txt"), " \n");
   const empty = run(dir, "compare", "--prompt-file", "empty.txt", "--models", "claude-haiku-5");
   expect([empty.status, empty.stderr.trim()]).toEqual([1, "prompt file empty.txt is empty"]);

@@ -47,8 +47,9 @@ export async function runCompare(deps: CompareDeps, req: { models: string[]; sou
     if (row.endpoint !== "messages" && row.endpoint !== "chat_completions") throw new CompareError(`request ${id} is not a completion`);
     if (row.request_json === null) throw new CompareError(`request ${id} has no stored body (trajectory.store_bodies is not full)`);
     const format: Format = row.endpoint === "messages" ? "anthropic" : "openai";
-    const mismatched = models.filter((m) => resolve(m, format).provider.kind !== format);
-    if (mismatched.length) throw new CompareError(`${mismatched.join(", ")}: not served by an ${format} provider; a ${format} body needs translation (M5)`);
+    // an Anthropic body is translated for an openai-kind model (send); an OpenAI body is not translated (D1 = A)
+    const mismatched = models.filter((m) => resolve(m, format).provider.kind === "anthropic" && format === "openai");
+    if (mismatched.length) throw new CompareError(`${mismatched.join(", ")}: served by an anthropic provider; OpenAI bodies are not translated`);
     conversationId = row.conversation_id;
     const body = JSON.parse(row.request_json) as Record<string, unknown>;
     call = (own, model) => send(own, { model, format, body, purpose: "compare", timeoutMs, compareGroup: group });

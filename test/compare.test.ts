@@ -159,12 +159,21 @@ test("one model failing (500) gives an error line; the others still answer; the 
   expect(groupRows(store, r.group)).toHaveLength(2);
 });
 
-test("format mismatch on any model → CompareError naming it, no row written", async () => {
+test("compare --request on a messages row with one anthropic-kind and one openai-kind model: both answer, one compare_group", async () => {
   const { store, deps } = setup();
   const id = record(store);
-  const p = runCompare(deps, { models: ["claude-haiku-4-5", "gpt-5-mini", "openai/gpt-5-mini"], source: { requestId: id } });
+  const r = await runCompare(deps, { models: ["claude-haiku-4-5", "gpt-5-mini"], source: { requestId: id } });
+  expect(r.lines.map((l) => [l.model, l.answer, l.error])).toEqual([["claude-haiku-4-5", "an claude-haiku-4-5", null], ["gpt-5-mini", "oa gpt-5-mini", null]]);
+  expect(calls.find((c) => c.url.endsWith("/chat/completions"))!.body).toMatchObject({ model: "gpt-5-mini", messages: [{ role: "user", content: expect.stringContaining("deploy with") }] });
+  expect(groupRows(store, r.group).map((x) => x.endpoint).sort()).toEqual(["chat_completions", "messages"]);
+});
+
+test("compare --request on a chat_completions row with an anthropic-kind model → CompareError, no row", async () => {
+  const { store, deps } = setup();
+  const id = record(store, "chat_completions");
+  const p = runCompare(deps, { models: ["claude-haiku-4-5", "gpt-5-mini", "claude-sonnet-4-5"], source: { requestId: id } });
   await expect(p).rejects.toBeInstanceOf(CompareError);
-  await expect(p).rejects.toThrow(/gpt-5-mini, openai\/gpt-5-mini/);
+  await expect(p).rejects.toThrow("claude-haiku-4-5, claude-sonnet-4-5: served by an anthropic provider; OpenAI bodies are not translated");
   expect(calls).toHaveLength(0);
   expect(compareRows(store).n).toBe(0);
 });

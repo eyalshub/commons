@@ -1,6 +1,7 @@
 import type { Catalog, Format, Resolved } from "./catalog.ts";
 import type { Provider } from "./config.ts";
 import type { RecordStore, RequestRecord, TypedError, Usage } from "./record.ts";
+import { toOpenAIRequest } from "./translate/openai.ts";
 
 export type OwnCallDeps = { catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void };
 export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string };
@@ -141,17 +142,20 @@ export async function complete(
   return run(deps, r, { requested: req.model, body, purpose: req.purpose, timeoutMs: req.timeoutMs, signal: req.signal, compareGroup: req.compareGroup });
 }
 
-/** Replays a client-format body on one model (compare). A provider of another kind throws commons.format_mismatch before any call and writes no row. */
+/**
+ * Replays a client-format body on one model (compare). An Anthropic body to an openai-kind model is translated first (the row stores the
+ * translated body as sent); an OpenAI body to an anthropic-kind model throws commons.format_mismatch before any call and writes no row (D1 = A).
+ */
 export async function send(
   deps: OwnCallDeps,
   req: { model: string; format: Format; body: Record<string, unknown>; purpose: "compare"; timeoutMs: number; compareGroup: string },
 ): Promise<Completion> {
   const r = deps.catalog.resolve(req.model, req.format);
-  if (r.provider.kind !== req.format) {
-    const message = `${req.model} is served by a ${r.provider.kind} provider; a ${req.format} body needs translation (M5)`;
+  if (req.format === "openai" && r.provider.kind === "anthropic") {
+    const message = `${req.model} is served by an anthropic provider; OpenAI bodies are not translated`;
     throw Object.assign(new Error(message), { code: "commons.format_mismatch", owner: "commons", retry: "never", message } satisfies TypedError);
   }
-  const { stream, stream_options, ...body } = req.body;
+  const { stream, stream_options, ...body } = r.provider.kind === req.format ? req.body : toOpenAIRequest(req.body);
   return run(deps, r, { requested: req.model, body: { ...body, model: r.model }, purpose: req.purpose, timeoutMs: req.timeoutMs, compareGroup: req.compareGroup });
 }
 
