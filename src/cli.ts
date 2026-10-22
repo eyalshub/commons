@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { Catalog, type Format } from "./catalog.ts";
@@ -13,6 +12,7 @@ import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { REQUEST_EMBED_MS } from "./context.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
+import { eventSink, type EventSink } from "./events.ts";
 import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "./llm.ts";
 import type { ReflectionRun } from "./memory/reflect.ts";
 import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
@@ -85,12 +85,20 @@ function storage(config: Config) {
   return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets } };
 }
 
-/** Opens the database and records this process's engine run: serve, or the cli command (with its subcommand for memory). */
-function openRun(config: Config, dbPath: string) {
+/** Opens the database, records this process's engine run (serve, or the cli command with its subcommand for memory), and the store and event sink under it. */
+function openRun(config: Config, dbPath: string, opts: ReturnType<typeof storage>["opts"]) {
   const db = openDb(dbPath);
   const run = command === "serve" ? startRun(db, config, "serve", null) : startRun(db, config, "cli", command === "memory" ? `memory ${arg}` : command!);
-  return { db, run };
+  const store = new RecordStore(db, opts);
+  return { db, store, sink: eventSink(db, run.id, (t) => store.mask(t)) };
 }
+
+/** A stderr JSON line for any log line; a TypedError is also an event. */
+const lineLog = (sink: EventSink) => (e: unknown) => {
+  const t = e as Partial<TypedError>;
+  if (typeof t?.code === "string" && typeof t.owner === "string") sink.log(e as TypedError);
+  else console.error(JSON.stringify(e));
+};
 
 function init(): void {
   try {
@@ -108,10 +116,9 @@ function serve(): void {
   if (keyless) fail(keyless);
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
-  const db = openRun(config, dbPath).db;
-  const store = new RecordStore(db, opts);
+  const { db, store, sink } = openRun(config, dbPath, opts);
   const catalog = new Catalog(config);
-  const log = (e: TypedError) => console.error(JSON.stringify(e));
+  const log = sink.log;
   // shortcut: request-path embeddings are recorded under cv_commons, not the conversation they served; EmbedOf carries no conversation id
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
   const embedding = config.memory.embedding;
@@ -121,13 +128,13 @@ function serve(): void {
     today: () => new Date().toISOString().slice(0, 10),
   };
   const server = createServer({
-    config, catalog, store, turns: new TurnTracker(store), context,
+    config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event,
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   });
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
-    if (config.memory.enabled) startWorker(workerDeps(config, db, store));
+    if (config.memory.enabled) startWorker(workerDeps(config, store, sink));
     const port = (server.address() as AddressInfo).port;
     console.log(
       `commons listening on http://localhost:${port}\n` +
@@ -143,7 +150,7 @@ function cost(): void {
   if (!existsSync(dbPath)) fail(`no recordings yet at ${dbPath}`);
   try {
     // inside the try: a locked database is one line, not a stack
-    const store = new RecordStore(openRun(config, dbPath).db, opts);
+    const { store } = openRun(config, dbPath, opts);
     // by the latest client request: reflection's own calls are recorded on the conversation and move last_at
     const id = arg ?? (store.db.prepare("select conversation_id as id from requests where origin = 'client' order by at desc limit 1").get() as { id: string } | undefined)?.id;
     if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
@@ -179,9 +186,9 @@ function target(): string | null {
 }
 
 /** The own-call deps, an embedOf only when the embedding provider has its key, and a judge only when the judge model's provider has one. */
-function ownCalls(config: Config, store: RecordStore, conversationId = COMMONS_CONVERSATION) {
+function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversationId = COMMONS_CONVERSATION) {
   const catalog = new Catalog(config);
-  const own: OwnCallDeps = { catalog, store, conversationId, log: (e) => console.error(JSON.stringify(e)) };
+  const own: OwnCallDeps = { catalog, store, conversationId, log: sink.log };
   const e = config.memory.embedding;
   const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
   const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
@@ -190,20 +197,21 @@ function ownCalls(config: Config, store: RecordStore, conversationId = COMMONS_C
   return { own, embedOf, judge };
 }
 
-/** The reflection worker's deps for `serve` and `reflect`: every own call bound to the conversation it serves (maintenance's to cv_commons); log lines to stderr as JSON. */
-function workerDeps(config: Config, db: DatabaseSync, records: RecordStore): WorkerDeps {
-  const log = (e: unknown) => console.error(JSON.stringify(e));
+/** The reflection worker's deps for `serve` and `reflect`: every own call bound to the conversation it serves (maintenance's to cv_commons); log lines to stderr as JSON, errors and maintenance also as events. */
+function workerDeps(config: Config, records: RecordStore, sink: EventSink): WorkerDeps {
+  const { db } = records;
+  const log = lineLog(sink);
   const today = () => new Date().toISOString().slice(0, 10);
   const store = new MemoryStore(db, (t) => records.mask(t));
   const save = (conversationId: string) => {
-    const { embedOf, judge } = ownCalls(config, records, conversationId);
+    const { embedOf, judge } = ownCalls(config, records, sink, conversationId);
     return { embedOf, judge, today, log };
   };
   return {
     reflect: {
       db,
       ask: (conversationId, system, user) =>
-        complete(ownCalls(config, records, conversationId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
+        complete(ownCalls(config, records, sink, conversationId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
       saveDeps: (conversationId) => ({ store, ...save(conversationId) }),
       model: config.memory.reflection_model,
       maxMemories: config.memory.max_memories_per_pass,
@@ -216,6 +224,7 @@ function workerDeps(config: Config, db: DatabaseSync, records: RecordStore): Wor
     save: save(COMMONS_CONVERSATION),
     quietMinutes: config.memory.quiet_minutes,
     log,
+    event: sink.event,
   };
 }
 
@@ -248,11 +257,11 @@ async function reflect(): Promise<void> {
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
   try {
-    const records = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
-    const { db } = records;
-    const deps = workerDeps(config, db, records);
+    const { db, store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const deps = workerDeps(config, records, sink);
     const maintenance = async () => {
-      const m = await maintain(db, deps.save, deps.reflect.today(), deps.log);
+      const m = await maintain(db, deps.save, deps.reflect.today(), deps.log, deps.event);
+      sink.event({ kind: "maintenance", code: "maintenance.done", json: m });
       console.log(`promoted ${m.promoted}  from schedule ${m.savedFromSchedule}  expired ${m.expired}  failed ${m.failed}`);
     };
     if (flags.now !== undefined) {
@@ -285,7 +294,7 @@ async function memory(): Promise<void> {
   const must = (store: MemoryStore, memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
   const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
   try {
-    const records = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
+    const { store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
     const store = new MemoryStore(records.db, (t) => records.mask(t));
     switch (sub) {
       case "list": {
@@ -302,7 +311,7 @@ async function memory(): Promise<void> {
         return;
       }
       case "search":
-        return print(await searchMemories(store, ownCalls(config, records).embedOf, { query: id!, project: flags.project ?? null }));
+        return print(await searchMemories(store, ownCalls(config, records, sink).embedOf, { query: id!, project: flags.project ?? null }));
       case "add": {
         const project = target();
         const { kind, title, content, from } = flags;
@@ -310,7 +319,7 @@ async function memory(): Promise<void> {
         if (!KINDS.includes(kind)) return fail(`--kind: ${kind} is not one of ${KINDS.join(", ")}`);
         if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)) || new Date(from).toISOString().slice(0, 10) !== from)) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
         const d = await saveMemory(
-          { store, ...ownCalls(config, records), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
+          { store, ...ownCalls(config, records, sink), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
           { kind: kind as MemoryKind, title, content, project, ...(from ? { valid_from: from } : {}) },
         );
         return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);
@@ -357,7 +366,7 @@ async function compare(): Promise<void> {
     mkdirSync(opts.trajectoriesDir, { recursive: true });
   }
   try {
-    const store = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
+    const { store, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
     const catalog = new Catalog(config);
     // the format resolve will use: the recorded row's (an absent row is compare's refusal), complete's anthropic for a prompt
     const endpoint = request === undefined ? undefined : (store.db.prepare("select endpoint from requests where id = ?").get(request) as { endpoint: string } | undefined)?.endpoint;
@@ -373,8 +382,7 @@ async function compare(): Promise<void> {
       const missing = keyMissing(config, provider);
       if (missing) return fail(`compare ${model}: ${missing} is not set`);
     }
-    const log = (e: TypedError) => console.error(JSON.stringify(e));
-    process.stdout.write(renderCompareTable(await runCompare({ catalog, store, log, maxTokens }, { models, source })));
+    process.stdout.write(renderCompareTable(await runCompare({ catalog, store, log: sink.log, maxTokens }, { models, source })));
   } catch (e) {
     fail((e as Error).message); // a CompareError is its message
   }

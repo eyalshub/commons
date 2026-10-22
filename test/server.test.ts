@@ -381,3 +381,43 @@ test("OpenAI client on an anthropic-kind model → 400 format_unsupported, no ro
   expect(rows()).toHaveLength(0);
   expect(c.mock.calls).toHaveLength(0);
 });
+
+test("server: each refusal code (invalid_json, invalid_request, model_unresolved, format_unsupported, request_too_large, not_found, count_tokens 404) writes one refusal event and no request row", async () => {
+  const b = await startCommons(script, { aliases: { broken: { model: "not-in-catalog" } } });
+  try {
+    const send = (path: string, raw: string | Buffer) => fetch(b.base + path, { method: "POST", headers: JSON_HDR, body: raw });
+    const statuses = [
+      (await send("/v1/messages", "{not json")).status,
+      (await send("/v1/messages", JSON.stringify({ model: "sonnet" }))).status,
+      (await send("/v1/messages", JSON.stringify(body({ model: "broken" })))).status,
+      (await send("/v1/chat/completions", JSON.stringify({ model: "sonnet", messages: [{ role: "user", content: "hi" }] }))).status,
+      (await send("/v1/messages", Buffer.alloc(20 * 1024 * 1024 + 1, 32))).status,
+      (await send("/v1/nope", "{}")).status,
+      (await send("/v1/messages/count_tokens", JSON.stringify(body({ model: "gpt-5-codex", stream: undefined })))).status,
+    ];
+    expect(statuses).toEqual([400, 400, 400, 400, 413, 404, 404]);
+    const events = b.events();
+    expect(events.map((e) => [e.kind, e.code, e.owner, e.run_id])).toEqual(
+      ["invalid_json", "invalid_request", "model_unresolved", "format_unsupported", "request_too_large", "not_found", "not_found_error"].map((code) => ["refusal", code, "client", b.run.id]),
+    );
+    expect(events[1]!.message).toMatch(/^messages: /);
+    // after identity the refusal names the conversation it would have joined
+    expect(events.map((e) => e.conversation_id !== null)).toEqual([false, false, true, true, false, false, true]);
+    expect(events.every((e) => e.request_id === null)).toBe(true);
+    expect(b.db.prepare("select count(*) as n from requests").get()).toEqual({ n: 0 });
+  } finally {
+    await b.close();
+  }
+});
+
+test("server: upstream error on a recorded request → error event carrying conversation_id and request_id", async () => {
+  script[0] = line({ response: { status: 500 } });
+  const res = await post("/v1/messages", JSON.stringify(body()));
+  expect(res.status).toBe(500);
+  await res.text();
+  const [row] = rows();
+  expect(c.events()).toEqual([
+    expect.objectContaining({ kind: "error", code: "upstream.http_500", owner: "provider", retry: "backoff", conversation_id: row!.conversation_id, request_id: row!.id, run_id: c.run.id }),
+  ]);
+  expect(JSON.parse(c.events()[0]!.json)).toEqual({ status: 500 });
+});

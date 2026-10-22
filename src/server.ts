@@ -4,13 +4,19 @@ import { CatalogError, type Catalog, type Format, type Resolved } from "./catalo
 import type { Config } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import { errorBody } from "./errors.ts";
+import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
 import { identify } from "./identity.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
-export type ServerDeps = { config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; context?: ContextDeps; log?: (e: TypedError) => void; onRequest?: (status: number, rec: RequestRecord) => void };
+type Log = (e: TypedError, ids?: { conversationId?: string; requestId?: string }) => void;
+export type ServerDeps = {
+  config: Config; catalog: Catalog; store: RecordStore; turns: TurnTracker; context?: ContextDeps; log?: Log;
+  event?: (e: EventInput) => void; // refusals before any row (M6 Task 2)
+  onRequest?: (status: number, rec: RequestRecord) => void;
+};
 
 const BODY_LIMIT = 20 * 1024 * 1024;
 const JSON_HDR = { "content-type": "application/json" };
@@ -62,30 +68,35 @@ const typed = (e: unknown, code: string): TypedError => {
 
 const defaultLog = (e: TypedError) => console.error(JSON.stringify(e));
 
-async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = (req.url ?? "").split("?")[0]!;
+  // a pre-forward refusal: no row, one refusal event
+  const refuse = (format: Format, status: number, code: string, message: string, conversationId?: string) => {
+    deps.event?.({ kind: "refusal", code, owner: "client", message, ...(conversationId ? { conversationId } : {}) });
+    reply(res, format, status, code, message);
+  };
   if (req.method === "GET" && url === "/health") {
     res.writeHead(200, JSON_HDR);
     return void res.end('{"ok":true}');
   }
   const route = req.method === "POST" ? ROUTES[url] : undefined;
-  if (!route) return reply(res, "anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
+  if (!route) return refuse("anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
   const { format, endpoint } = route;
   const t0 = Date.now();
 
   // 1. parse
   const raw = await readBody(req);
-  if (raw === null) return reply(res, format, 413, "request_too_large", `body is over ${BODY_LIMIT} bytes`);
+  if (raw === null) return refuse(format, 413, "request_too_large", `body is over ${BODY_LIMIT} bytes`);
   let json: unknown;
   try {
     json = JSON.parse(raw);
   } catch {
-    return reply(res, format, 400, "invalid_json", "body is not valid JSON");
+    return refuse(format, 400, "invalid_json", "body is not valid JSON");
   }
   const checked = SCHEMAS[format].safeParse(json);
   if (!checked.success) {
     const issue = checked.error.issues[0]!;
-    return reply(res, format, 400, "invalid_request", `${issue.path.join(".") || "body"}: ${issue.message}`);
+    return refuse(format, 400, "invalid_request", `${issue.path.join(".") || "body"}: ${issue.message}`);
   }
   // the original object goes upstream, not zod's output: `.passthrough()` reorders keys, and the provider's cache may key on the bytes
   const body = json as Record<string, unknown> & { model: string };
@@ -108,12 +119,12 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
     }
     resolved ??= deps.catalog.resolve(body.model, format);
   } catch (e) {
-    return reply(res, format, 400, "model_unresolved", e instanceof Error ? e.message : String(e));
+    return refuse(format, 400, "model_unresolved", e instanceof Error ? e.message : String(e), identity.conversationId);
   }
   // what is not translated is refused before any call, with no row (D1 = A, D4 = A)
   const kind = resolved.provider.kind;
-  if (format === "openai" && kind === "anthropic") return reply(res, format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`);
-  if (endpoint === "count_tokens" && kind === "openai") return reply(res, format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`);
+  if (format === "openai" && kind === "anthropic") return refuse(format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`, identity.conversationId);
+  if (endpoint === "count_tokens" && kind === "openai") return refuse(format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`, identity.conversationId);
   const delta = deltaOf(body, format);
 
   // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
@@ -139,8 +150,6 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
   const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
-  if (captured.error) log(captured.error);
-  if (captured.parseFault) log(captured.parseFault);
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
   const rec: RequestRecord = {
@@ -151,12 +160,17 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
   };
   deps.onRequest?.(captured.status, rec);
+  // the forward's errors are logged after the write so their events carry the row's id
+  const ids: { conversationId: string; requestId?: string } = { conversationId: identity.conversationId };
   try {
     const { requestId, seq, conversationId } = deps.store.write(rec);
+    ids.requestId = requestId;
     if (endpoint !== "count_tokens" && !captured.error && delta.kind !== "side_call") deps.turns.apply(conversationId, requestId, seq, delta, captured.summary);
   } catch (e) {
-    log(typed(e, "record.turn_failed"));
+    log(typed(e, "record.turn_failed"), ids);
   }
+  if (captured.error) log(captured.error, ids);
+  if (captured.parseFault) log(captured.parseFault, ids);
 }
 
 /** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health. Not listening yet. */

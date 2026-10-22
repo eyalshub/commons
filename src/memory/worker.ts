@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { EventInput } from "../events.ts";
 import { COMMONS_CONVERSATION } from "../llm.ts";
 import type { TypedError } from "../record.ts";
 import { reflectConversation, type ReflectDeps, type ReflectionRun } from "./reflect.ts";
@@ -43,7 +44,7 @@ export function release(db: DatabaseSync, conversationId: string): void {
 export type Maintenance = { promoted: number; savedFromSchedule: number; expired: number; failed: number };
 
 /** Spec §10.6: linked due rows promote directly; parentless ones go through the save (§10.2) and are then dropped; old superseded rows expire. */
-export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, today: string, log: (e: TypedError) => void): Promise<Maintenance> {
+export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, today: string, log: (e: TypedError) => void, event?: (e: EventInput) => void): Promise<Maintenance> {
   const raw = new MemoryStore(db, (t) => t); // stored text is already masked; masking it again degrades it (memory-store.md §3)
   const promoted = raw.promoteDue(today).length;
   let savedFromSchedule = 0;
@@ -59,13 +60,17 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
     } catch (e) {
       // The row stays scheduled; next hour's retry is an exact repeat of what was saved, so it comes back unchanged.
       log({ code: "memory.promote_failed", owner: "commons", retry: "backoff", message: messageOf(e) });
+      event?.({ kind: "maintenance", code: "maintenance.failed", refId: row.id, message: messageOf(e) });
       failed++;
     }
   }
   return { promoted, savedFromSchedule, expired: raw.expireSuperseded(today), failed };
 }
 
-export type WorkerDeps = { reflect: ReflectDeps; save: Omit<SaveDeps, "store">; quietMinutes: number; log: (e: TypedError | ReflectionRun | Maintenance) => void };
+export type WorkerDeps = {
+  reflect: ReflectDeps; save: Omit<SaveDeps, "store">; quietMinutes: number; log: (e: TypedError | ReflectionRun | Maintenance) => void;
+  event?: (e: EventInput) => void; // maintenance results and failures (M6 Task 2)
+};
 
 /** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`. All work runs one piece at a time. */
 export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainMs?: number } = {}): { stop: () => Promise<void>; tick: () => Promise<void> } {
@@ -82,7 +87,11 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
         // a throwing log must not reject the chain: every later piece of work would be skipped
       }
     }));
-  const maintainOnce = async () => deps.log(await maintain(db, deps.save, deps.reflect.today(), deps.log));
+  const maintainOnce = async () => {
+    const m = await maintain(db, deps.save, deps.reflect.today(), deps.log, deps.event);
+    deps.log(m);
+    deps.event?.({ kind: "maintenance", code: "maintenance.done", json: m });
+  };
   const reflectOnce = async () => {
     const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
     if (id && claim(db, id, deps.reflect.now())) {

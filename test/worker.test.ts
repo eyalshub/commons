@@ -9,6 +9,7 @@ import { redactSecrets } from "../src/redact.ts";
 import { PARK_AFTER, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
 import type { SaveDeps } from "../src/memory/save.ts";
 import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
+import type { EventInput } from "../src/events.ts";
 import { claim, maintain, pickConversation, reflectNow, reflectQuiet, release, startWorker, STALE_CLAIM_MS, type WorkerDeps } from "../src/memory/worker.ts";
 
 const TODAY = "2026-10-21";
@@ -296,4 +297,15 @@ test("reflectNow is a fresh start for the park count: one more failure does not 
   expect(conv(db, "cv_a").last_failure).toBeNull();
   await reflectConversation(w.deps.reflect, "cv_a");
   expect(conv(db, "cv_a").last_failure).toBe("save");
+});
+
+test("worker maintenance pass writes a maintenance.done event with the counts", async () => {
+  const db = openDb(":memory:");
+  const w = worker(db);
+  const events: EventInput[] = [];
+  w.store.insert(input("Due", "now", { valid_from: YESTERDAY }), null, "scheduled");
+  const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1_000_000 });
+  await loop.stop();
+  expect(events).toEqual([{ kind: "maintenance", code: "maintenance.done", json: { promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 } }]);
+  expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 }); // the stderr line stays
 });

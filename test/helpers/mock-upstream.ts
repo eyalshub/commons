@@ -8,9 +8,11 @@ import { Catalog } from "../../src/catalog.ts";
 import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { errorBody } from "../../src/errors.ts";
+import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
 import { MemoryStore, type MemoryInput } from "../../src/memory/store.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
+import { startRun } from "../../src/runs.ts";
 import { createServer, type ServerDeps } from "../../src/server.ts";
 import { TurnTracker } from "../../src/turns.ts";
 import { simulateCache, type FixtureLine } from "./replay.ts";
@@ -165,12 +167,14 @@ export async function startCommons(
   const trajectoriesDir = join(dir, "trajectories");
   const store = new RecordStore(db, { trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
   const logs: TypedError[] = [];
+  const run = startRun(db, config, "serve", null);
+  const sink = eventSink(db, run.id, (t) => store.mask(t), { stderr: () => {} }); // the logs array is the stderr
   const memories = new MemoryStore(db, (t) => store.mask(t));
   const embedOf = opts.memory?.embedOf ?? null;
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
-  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e) => logs.push(e), onRequest: opts.onRequest });
+  const server = createServer({ config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   return {
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -179,6 +183,8 @@ ${m.content}`) : null);
     store,
     memories,
     logs,
+    run,
+    events: () => db.prepare("select * from events order by rowid").all() as Obj[],
     trajectoriesDir,
     async close() {
       server.closeAllConnections();
