@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { UNASSIGNED } from "../memory/store.ts";
+import { addDays } from "./spend.ts";
 import { costOf, isCacheBreak, percentile, PROFILE_SQL, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
 export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
@@ -10,7 +11,8 @@ export type MetricValue = { value: number | null; reason?: string /* when null: 
 type Row = Record<string, any>;
 /** What a metric computes from its rows; `check` is the number its warning compares with the threshold (warn when check > threshold). */
 type Out = { value: number | null; reason?: string; groups?: Record<string, number | null>; check?: number | null };
-type Def = { rows(db: DatabaseSync, w: Window): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window }): Out };
+/** `warnDays`: §8 fixes the warning's window (7 or 30 days ending with the range); the value still follows the range asked for. */
+type Def = { rows(db: DatabaseSync, w: Window): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window }): Out; warnDays?: number };
 
 const DAY = 86_400_000;
 const na = (reason: string): Out => ({ value: null, reason });
@@ -82,7 +84,7 @@ export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "re
  * B's first person text equals the masked prompt of a non-first turn of A (trimmed history), or B opens with A's first text but starts mid-history
  * (its first turn's prompt is not its first person text: the history rode on under a new key, as a date-variable system prompt makes it).
  */
-export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string }): { b: string; a: string; kind: "trimmed" | "date"; profile: string; project: string | null }[] {
+export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string }): { b: string; a: string; kind: "trimmed" | "key_change"; profile: string; project: string | null }[] {
   const bs = db.prepare(`select c.id, c.first_at, c.project, cm.profile, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
       where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[];
   const before = db.prepare(`select c.id, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
@@ -94,7 +96,7 @@ export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string
     const midHistory = !!first && sha(first.prompt_text) !== b.first_text_hash;
     for (const a of before.all(b.profile, b.id, b.first_at, new Date(Date.parse(b.first_at) - DAY).toISOString()) as Row[]) {
       const trimmed = (prompts.all(a.id) as Row[]).some((t) => t.idx > 1 && sha(t.prompt_text) === b.first_text_hash);
-      if (trimmed || (midHistory && a.first_text_hash === b.first_text_hash)) out.push({ b: b.id, a: a.id, kind: trimmed ? "trimmed" : "date", profile: b.profile, project: b.project });
+      if (trimmed || (midHistory && a.first_text_hash === b.first_text_hash)) out.push({ b: b.id, a: a.id, kind: trimmed ? "trimmed" : "key_change", profile: b.profile, project: b.project });
     }
   }
   return out;
@@ -127,6 +129,7 @@ const DEFS: Record<string, Def> = {
   agent_spend_usd: { rows: requestRows, reduce: (rows) => spend(agentRows(rows), "no agent requests in range") },
   side_spend_usd: { rows: requestRows, reduce: (rows) => spend(rows.filter((r) => r.origin === "client" && r.purpose === "side"), "no side calls in range") },
   overhead_spend_usd: {
+    warnDays: 7,
     rows: requestRows,
     reduce: (rows) => {
       const own = rows.filter((r) => r.origin === "commons");
@@ -149,6 +152,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   cache_read_share: {
+    warnDays: 7, // week over week
     rows: requestRows,
     reduce: (rows, { db, w }) => {
       const mine = cacheRows(rows);
@@ -203,7 +207,7 @@ const DEFS: Record<string, Def> = {
   embed_timeout_rate: {
     rows: requestRows,
     reduce: (rows) => {
-      // request-path embeddings: own calls in the client's conversation, outside reflection
+      // request-path embeddings: own calls in the client's conversation, outside reflection; every failed one counts, timed out or not
       const mine = rows.filter((r) => r.origin === "commons" && r.purpose === "embedding" && r.reflection_run_id === null && r.conversation_id !== "cv_commons");
       const value = ratio(count(mine, (r) => r.ok === 0), mine.length);
       return value === null ? na("no request-path embeddings in range") : { value, check: value };
@@ -212,7 +216,7 @@ const DEFS: Record<string, Def> = {
   error_rate: {
     rows: (db, w) => [
       ...requestRows(db, w).filter((r) => r.origin === "client").map((r) => ({ ...r, src: "row" })),
-      ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, null as model, coalesce(cm.profile, 'agent') as profile, c.project
+      ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, coalesce(cm.profile, 'agent') as profile, c.project
           from events ev left join engine_runs e on e.id = ev.run_id left join conversation_meta cm on cm.conversation_id = ev.conversation_id left join conversations c on c.id = ev.conversation_id
           where ev.at >= ? and ev.at < ? and (ev.kind in ('refusal', 'auth') or (ev.kind = 'error' and ev.owner = 'commons' and ev.code in (select value from json_each(?))) or (ev.kind = 'error' and ev.request_id is not null))`)
         .all(w.fromIso, w.toIso, JSON.stringify(REQUEST_PATH_CODES)) as Row[]),
@@ -297,6 +301,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   memory_correction_rate: {
+    warnDays: 30,
     rows: (db, w) => [
       ...(db.prepare(`select 'audit' as src, a.action, a.reason, a.at, json_extract(a.before_json, '$.project') as before_project,
             json_extract(a.after_json, '$.state') as after_state, coalesce(json_extract(a.after_json, '$.project'), json_extract(a.before_json, '$.project')) as project,
@@ -333,8 +338,9 @@ const DEFS: Record<string, Def> = {
   },
   abandoned_turn_share: { rows: turnRows, reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.status === "abandoned") / rows.length } : na("no turns started in range")) },
   stale_open_turns: {
-    // the state now, not the window: every turn
-    rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from requests r ${TURN_START_JOIN} ${ROW_JOINS}`).all() as Row[],
+    // the state now, not the window: every turn; with no window to seek, the start request is found through the covering index by conversation
+    rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+        from turns t join requests r indexed by requests_conversation on r.conversation_id = t.conversation_id and r.seq = t.started_seq ${ROW_JOINS}`).all() as Row[],
     reduce: (rows) => {
       if (!rows.length) return na("no turns");
       const cutoff = new Date(Date.now() - DAY).toISOString();
@@ -422,6 +428,7 @@ function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefi
     // grouped: the same reduction over each key's rows (a row without the key is "(none)")
     const keys = new Map<string, Row[]>();
     for (const row of rows) {
+      if (row[group] === undefined) continue; // a row with no such key at all (error_rate's events have no model) stays out of the groups
       const k = row[group] == null ? "(none)" : String(row[group]);
       const list = keys.get(k);
       if (list) list.push(row);
@@ -430,7 +437,9 @@ function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefi
     result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w }).value]));
   } else if (out.groups) result.groups = out.groups;
   const threshold = thresholds[name];
-  if (threshold !== undefined && out.check !== undefined) result.warn = out.check !== null && out.check > threshold;
+  const ww = def.warnDays ? windowOf(addDays(r.to, 1 - def.warnDays), r.to, r.tz) : w;
+  const check = ww.from === w.from ? out.check : def.reduce(def.rows(db, ww), { db, w: ww }).check;
+  if (threshold !== undefined) result.warn = check != null && check > threshold; // nothing to check (n/a) is no warning
   return result;
 }
 

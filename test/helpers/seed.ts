@@ -66,7 +66,7 @@ export function seed(db: DatabaseSync, scale: SeedScale, rng: () => number = mul
     );
     const meta = ins(
       `insert into request_meta(request_id, run_id, ok, profile, identity_source, route_source, provider_kind, translated, parse_fault, dropped_fields, lost_race,
-        commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, 0, ?, ?, ?, ?, ?, 0, ?, null)`,
+        commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id, context_status) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, 0, ?, ?, ?, ?, ?, 0, ?, null, ?)`,
     );
     const turn = ins("insert into turns(id, conversation_id, idx, started_seq, ended_seq, prompt_text, status) values (?, ?, ?, ?, ?, ?, ?)");
     const tool = ins("insert into tool_calls(request_id, tool_use_id, name, arguments_json, result_request_id, result_text) values (?, ?, ?, ?, ?, ?)");
@@ -108,7 +108,7 @@ export function seed(db: DatabaseSync, scale: SeedScale, rng: () => number = mul
         id, runs[at < now - 10 * DAY ? 0 : 1]!, failed ? 0 : 1, commons ? null : c.profile, commons ? null : c.profile ? "chat" : "session_header",
         commons ? null : i % 11 === 0 ? "alias" : "catalog", model.kind, 0, null,
         commons ? null : 5 + Math.floor(rng() * 40), commons ? null : 1, commons ? null : 1, starts ? 10 + Math.floor(rng() * 200) : null, starts && rng() < 0.8 ? 20 + Math.floor(rng() * 150) : null,
-        !commons && c.profile === "openwebui" && rng() < 0.05 ? 1 : 0,
+        !commons && c.profile === "openwebui" && rng() < 0.05 ? 1 : 0, starts ? (delta as { context: { status: string } }).context.status : null,
       );
       if (!commons && !side && i % 5 === 0) tool.run(id, `toolu_${i}`, pick(["Bash", "Read", "Edit"]), '{"cmd":"ls"}', rng() < 0.9 ? null : id, null);
       requestIds.push(id);

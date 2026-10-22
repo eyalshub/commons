@@ -11,7 +11,7 @@ Every request row gets a `request_meta` row in the same transaction: ok, run, pr
 ## 2. What it exports, and who uses it
 
 From `src/db.ts`:
-- `SCHEMA_VERSION = 1`; `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
+- `SCHEMA_VERSION = 2` (stage 3a review: version 2 below); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
 
 From `src/runs.ts` (used by `cli.ts` for `serve` and every command that opens the db, and by the test helper):
 - `LEGACY_RUN = "run_legacy"`; `type EngineRun = { id, kind, command, version, configHash }`.
@@ -44,6 +44,7 @@ Request meta (`src/record.ts`): `RequestMeta`, `RequestRecord.meta?`, `Opts.runI
 | `redactions` | `write`: values masked across the bodies this write stores (request and response under `full`, the delta unless `none`, the error) |
 | `reflection_run_id` | own calls: `OwnCallDeps.reflectionRunId` (Stage 1b passes it) |
 | `profile`, `lost_race`, `ui_memory` | not set yet (Stages 1b/2): NULL, 0, 0 |
+| `context_status` (schema v2) | `write`: the delta's `context.status` (`ok`, `cached`, `empty`, `timeout`, `error`, `skipped`), NULL when no context ran (memory off, side calls, own calls) |
 
 Timing (server, `performance.now()` from arrival, before the body is read): `identity_ms` around `identify`, `route_ms` around the route step, `context_ms` / `embed_ms` from `ContextResult`, `commons_ms` arrival → just before `forward`. Parts are floored and the total ceiled, so `commons_ms ≥ identity_ms + route_ms` holds in whole milliseconds.
 
@@ -66,6 +67,8 @@ Request-path embeddings are `origin = 'commons'`, `purpose = 'embedding'` rows *
 
 Pricing: `RecordStore.pricedRows(conversationId)` joins each row's `request_meta.provider_kind` and its run's `engine_runs.price_json`; `priceRequests` prices a row with the snapshot's entry for its served model (the catalog only for a row with no `request_meta`), and reads the usage format from the provider kind (the catalog lookup only for kind `unknown`). `commons cost` uses it; `compare` still passes plain rows (catalog prices of now).
 
+Schema version 2 (stage 3a review round 1): `request_meta.context_status text` (nullable), backfilled once from `json_extract(requests.delta_json, '$.context.status')`; indexes `requests_window` (by `at`, covering every column the dashboard's windows read), `requests_conversation` (by `conversation_id, seq`, covering timelines and per-conversation figures), `turns_start(conversation_id, started_seq)`, `request_meta_reflection(reflection_run_id)` (partial). Same `begin immediate` and re-read as migration 1. Stage 3b's `annotations` label rebuild becomes version 3.
+
 ## 3. Decisions not in the plan, and why
 
 - **`Identity.source` is optional** (`source?:`), not required as pinned: five M1–M5 test files build `Identity` literals without it and must type-check unchanged. `identify` always sets it; own calls leave it unset (their meta has no identity source).
@@ -73,6 +76,7 @@ Pricing: `RecordStore.pricedRows(conversationId)` joins each row's `request_meta
 - **`embed_ms` is null when the embedding did not finish inside the context budget** (the timeout path returns first), and null when no embedding was asked.
 - **The CLI calls `startRun` from Task 1's commit**, not Task 2's: under WAL a reader is no longer blocked by another connection's `begin exclusive`, so the two M1 "database locked" CLI tests only keep failing with `database is locked` because the command now writes its run first (it waits `busy_timeout`, then exits 1 with that one line, as they pin).
 - **`record.test.ts` "schema creates the M1 and M2 tables"** pins the exact table list; it now lists the §9.1 tables too (still exact). The only M1–M5 test edited.
+- **Schema version 2 edits two stage-1a tests on purpose** (manager decision, stage 3a review): `runs.test.ts` "fresh db: schema_version has 1 …" now expects `SCHEMA_VERSION` 2 and rows 1 and 2, "openDb twice on one file …" two rows.
 - **The forward's error and parse-fault log lines move after the record write** so their events carry the request id; their stderr text is unchanged, only their order relative to a `record.write_failed` line.
 - **Mock upstream gains `frames`** (rewrite a streamed answer's frames) so a server test can inject an unparseable frame; `startCommons` creates an engine run and a real sink (stderr off) and returns `run` and `events()`.
 - **`maintenance.failed`** is emitted beside the existing `memory.promote_failed` error event (the log line stays for stderr), so one failed promotion is two events of two kinds.

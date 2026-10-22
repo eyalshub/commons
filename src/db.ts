@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -118,6 +118,19 @@ insert or ignore into request_meta(request_id, run_id, ok, provider_kind)
 insert or ignore into conversation_meta(conversation_id, project_source) select id, 'unknown' from conversations;
 `;
 
+// Stage 3a review: the context status as a column (metrics never read delta_json), and covering indexes so dashboard lists and metrics
+// never walk a row's body overflow pages: one by time (windows), one by conversation (per-conversation figures, timelines)
+const MIGRATION_2 = `
+alter table request_meta add column context_status text;
+update request_meta set context_status = (select json_extract(r.delta_json, '$.context.status') from requests r where r.id = request_meta.request_id);
+create index if not exists requests_window on requests(at, origin, purpose, endpoint, conversation_id, seq, id, served_model, served_provider, stream,
+  usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, switched_from);
+create index if not exists requests_conversation on requests(conversation_id, seq, id, at, endpoint, origin, purpose, requested_model, served_model,
+  served_provider, stream, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, turn_id, switched_from, compare_group);
+create index if not exists turns_start on turns(conversation_id, started_seq);
+create index if not exists request_meta_reflection on request_meta(reflection_run_id) where reflection_run_id is not null;
+`;
+
 /** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */
 function migrate(db: DatabaseSync): void {
   db.exec("create table if not exists schema_version(version integer primary key, applied_at text not null)");
@@ -128,6 +141,10 @@ function migrate(db: DatabaseSync): void {
     if (current() < 1) {
       db.exec(MIGRATION_1);
       db.prepare("insert into schema_version(version, applied_at) values (1, ?)").run(new Date().toISOString());
+    }
+    if (current() < 2) {
+      db.exec(MIGRATION_2);
+      db.prepare("insert into schema_version(version, applied_at) values (2, ?)").run(new Date().toISOString());
     }
     db.exec("commit");
   } catch (e) {

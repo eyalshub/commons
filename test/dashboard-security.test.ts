@@ -140,6 +140,7 @@ test("every response carries the CSP, nosniff, no-referrer; API responses no-sto
     await call(c.port, "/_commons/", { headers: { host: "evil.example" } }),
     await call(c.port, "/_commons/api/v1/overview"),
     await call(c.port, "/_commons/api/v1/nothing", { headers: { cookie } }),
+    await call(c.port, "/_commons/api/v1/conversations/%E0%A4%A", { headers: { cookie } }), // a malformed escape: 400, not a bare 500
   ];
   for (const r of responses) {
     expect(r.headers["content-security-policy"]).toBe(
@@ -148,7 +149,9 @@ test("every response carries the CSP, nosniff, no-referrer; API responses no-sto
     expect(r.headers["x-content-type-options"]).toBe("nosniff");
     expect(r.headers["referrer-policy"]).toBe("no-referrer");
   }
-  for (const r of responses.slice(-2)) expect(r.headers["cache-control"]).toBe("no-store");
+  for (const r of responses.slice(-3)) expect(r.headers["cache-control"]).toBe("no-store");
+  expect(responses.at(-1)!.status).toBe(400);
+  expect(JSON.parse(responses.at(-1)!.text)).toEqual({ error: "the path is not valid percent-encoding" });
   expect(responses[1]!.headers["content-type"]).toBe("text/javascript; charset=utf-8");
 });
 

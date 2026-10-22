@@ -45,8 +45,8 @@ function m5(): string {
 
 test("fresh db: schema_version has 1; every §9.1 table and index exists; journal_mode is wal on a file db", () => {
   const db = openDb(file());
-  expect(SCHEMA_VERSION).toBe(1);
-  expect(db.prepare("select version from schema_version").all()).toEqual([{ version: 1 }]);
+  expect(SCHEMA_VERSION).toBe(2); // stage 3a review: version 2 adds request_meta.context_status and the dashboard's covering indexes
+  expect(db.prepare("select version from schema_version").all()).toEqual([{ version: 1 }, { version: 2 }]);
   const names = (type: string) => (db.prepare("select name from sqlite_master where type = ?").all(type) as Obj[]).map((r) => r.name);
   expect(names("table")).toEqual(expect.arrayContaining(TABLES));
   expect(names("index")).toEqual(expect.arrayContaining(INDEXES));
@@ -60,7 +60,7 @@ test("openDb twice on one file: the migration runs once (schema_version one row,
   const path = file();
   openDb(path).close();
   const db = openDb(path);
-  expect(db.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 1 });
+  expect(db.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 2 }); // one row per version
   expect(db.prepare("select count(*) as n from engine_runs").get()).toEqual({ n: 1 });
 });
 
@@ -160,4 +160,29 @@ test("backfill reads requests by primary key, never a scan (EXPLAIN QUERY PLAN),
   backfill(db, config());
   db.exec("create trigger no_update before update on request_meta begin select raise(abort, 'updated'); end");
   expect(() => backfill(db, config())).not.toThrow(); // nothing left unknown: no update is attempted
+});
+
+test("schema version 2: a version-1 database gains request_meta.context_status (backfilled from delta_json) and the dashboard's covering indexes, once; the M5 fixture reaches version 2", () => {
+  const path = file();
+  const v1 = openDb(path);
+  // back to version 1: no column, no version-2 indexes, a row whose delta carries a context status and one without
+  v1.exec(`drop index requests_window; drop index requests_conversation; drop index turns_start; drop index request_meta_reflection;
+    alter table request_meta drop column context_status; delete from schema_version where version = 2;
+    insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z');
+    insert into requests(id, conversation_id, seq, at, endpoint, requested_model, served_model, served_provider, stream, delta_json, duration_ms) values
+      ('rq1', 'cv1', 1, '2026-10-01T00:00:00Z', 'messages', 'm', 'm', 'p', 1, '{"kind":"user_text","text":"t","context":{"status":"timeout","items":[]}}', 1),
+      ('rq2', 'cv1', 2, '2026-10-01T00:00:01Z', 'messages', 'm', 'm', 'p', 1, '{"kind":"continue"}', 1);
+    insert into request_meta(request_id, run_id, ok, provider_kind) values ('rq1', 'run_legacy', 1, 'unknown'), ('rq2', 'run_legacy', 1, 'unknown');`);
+  v1.close();
+  const db = openDb(path);
+  expect(db.prepare("select version from schema_version order by version").all()).toEqual([{ version: 1 }, { version: 2 }]);
+  expect(db.prepare("select request_id, context_status from request_meta order by request_id").all()).toEqual([{ request_id: "rq1", context_status: "timeout" }, { request_id: "rq2", context_status: null }]);
+  const indexes = (db.prepare("select name from sqlite_master where type = 'index'").all() as Obj[]).map((r) => r.name);
+  expect(indexes).toEqual(expect.arrayContaining(["requests_window", "requests_conversation", "turns_start", "request_meta_reflection"]));
+  db.close();
+  const again = openDb(path); // a rerun is a no-op
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 2 });
+  const m5db = openDb(m5());
+  expect(m5db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 2 });
+  expect((m5db.prepare("select count(*) as n from request_meta where context_status is null").get() as Obj).n).toBe((m5db.prepare("select count(*) as n from request_meta").get() as Obj).n);
 });

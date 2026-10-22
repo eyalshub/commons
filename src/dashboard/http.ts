@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -85,6 +85,7 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
     token = digest(t);
     try {
       writeFileSync(tokenFile, t, { mode: 0o600 }); // the profile directory's ACL on Windows (§10.2)
+      chmodSync(tokenFile, 0o600); // the mode above applies only when the file is created
     } catch {
       // no data_dir yet: the token printed by serve still works
     }
@@ -118,7 +119,11 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
     for (const { route, re, names } of routes) {
       const m = route.method === method ? re.exec(sub) : null;
       if (m) {
-        found = { route, params: Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(m[i + 1]!)])) };
+        try {
+          found = { route, params: Object.fromEntries(names.map((n, i) => [n, decodeURIComponent(m[i + 1]!)])) };
+        } catch {
+          return fail(res, 400, "the path is not valid percent-encoding");
+        }
         break;
       }
     }

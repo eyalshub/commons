@@ -109,8 +109,8 @@ const INSERT_REQUEST = `insert into requests(id, conversation_id, seq, at, endpo
   switched_from, compare_group)
   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const INSERT_META = `insert into request_meta(request_id, run_id, ok, profile, identity_source, route_source, provider_kind, translated, parse_fault,
-  dropped_fields, lost_race, commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id)
-  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  dropped_fields, lost_race, commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id, context_status)
+  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 /** Response content blocks for the JSONL line: Anthropic `content`, else the first OpenAI choice's message, else none. */
 function contentOf(response: unknown): unknown[] {
@@ -201,7 +201,7 @@ export class RecordStore {
         requestId, opts.runId ?? LEGACY_RUN, rec.error ? 0 : 1, m?.profile ?? null, m?.identitySource ?? null, m?.routeSource ?? null,
         m?.providerKind ?? "unknown", m?.translated ? 1 : 0, m?.parseFault ?? null, m?.droppedFields?.length ? JSON.stringify(m.droppedFields) : null,
         m?.lostRace ? 1 : 0, m?.commonsMs ?? null, m?.identityMs ?? null, m?.routeMs ?? null, m?.contextMs ?? null, m?.embedMs ?? null,
-        redactions, m?.uiMemory ? 1 : 0, m?.reflectionRunId ?? null,
+        redactions, m?.uiMemory ? 1 : 0, m?.reflectionRunId ?? null, (rec.delta as { context?: { status?: string } } | null)?.context?.status ?? null,
       );
       // the client's first row wins; an own call (a request-path embedding written first) knows neither project source nor profile
       if (rec.origin === "client")

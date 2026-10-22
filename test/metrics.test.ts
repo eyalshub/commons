@@ -51,14 +51,14 @@ function build(): DatabaseSync {
       usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, switched_from) values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'p', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
   );
   const meta = db.prepare(
-    `insert into request_meta(request_id, run_id, ok, profile, route_source, provider_kind, translated, parse_fault, commons_ms, identity_ms, route_ms, context_ms)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `insert into request_meta(request_id, run_id, ok, profile, route_source, provider_kind, translated, parse_fault, commons_ms, identity_ms, route_ms, context_ms, context_status)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const add = (r: Req) => {
     const [i, o, cr, cw] = r.usage ?? [null, null, null, null];
     const delta = r.status ? JSON.stringify({ kind: "user_text", text: "t", context: { status: r.status, items: [] } }) : JSON.stringify({ kind: "continue" });
     req.run(r.id, r.conv, r.seq, r.at, r.endpoint ?? "messages", r.origin ?? "client", r.purpose ?? null, r.model, r.model, r.stream ?? 1, delta, i, o, cr, cw, r.cost ?? null, r.fb ?? null, r.switched ?? null);
-    meta.run(r.id, r.run, r.ok ?? 1, r.profile ?? null, r.routeSource ?? null, r.kind ?? "anthropic", r.translated ?? 0, r.fault ?? null, r.commons ?? null, r.identity ?? null, r.route ?? null, r.context ?? null);
+    meta.run(r.id, r.run, r.ok ?? 1, r.profile ?? null, r.routeSource ?? null, r.kind ?? "anthropic", r.translated ?? 0, r.fault ?? null, r.commons ?? null, r.identity ?? null, r.route ?? null, r.context ?? null, r.status ?? null);
   };
   const T = (h: string) => `2026-10-01T${h}:00Z`;
   // agent (cv_a): sonnet, anthropic usage
@@ -356,4 +356,23 @@ test("memory_baseline_win_rate over the latest version's verdicts only: better/a
   expect(m(db, "memory_baseline_win_rate")).toEqual({ value: 1 / 3, groups: { better: 1 / 3, worse: 2 / 3, extra_input_tokens: 275 }, warn: true });
   db.prepare("update eval_results set passed = 1 where annotation_id in ('y2', 'y3')").run();
   expect(METRICS.memory_baseline_win_rate!(db, R)).toEqual({ value: 1, groups: { better: 1, worse: 0, extra_input_tokens: 275 }, warn: false });
+});
+
+test("§8 warning windows hold whatever the range: overhead over 7 d, memory_correction_rate over 30 d, cache_read_share week over week", () => {
+  const db = build();
+  const at = (from: string, to: string): Range => ({ from, to, tz: "UTC" });
+  // overhead: the 30 days to Oct 20 hold the Oct 1 rows (0.012), but the 7 days to Oct 20 hold none → no warning; to Oct 7 → 0.387 > 0.15
+  const late = METRICS.overhead_spend_usd!(db, at("2026-09-21", "2026-10-20"));
+  expect(late.value).toBeCloseTo(0.012, 12);
+  expect(late.warn).toBe(false);
+  expect(METRICS.overhead_spend_usd!(db, at("2026-09-08", "2026-10-07")).warn).toBe(true);
+  // correction: Oct 3 alone has the five actions but no reflection save (n/a); its 30 days (Sep 4 – Oct 3) hold r1 + r3 = 3 saved → 5 / 3 > 0.2
+  const day = METRICS.memory_correction_rate!(db, at("2026-10-03", "2026-10-03"));
+  expect(day.value).toBeNull();
+  expect(day.warn).toBe(true);
+  // cache: over 30 days to Oct 7 the value mixes kinds (null), but the warning compares Oct 1–7 with Sep 24–30: sonnet 0.9 → 0.25, 65 points
+  // (month over month, Aug 9 – Sep 7 holds no row and would never warn)
+  const month = METRICS.cache_read_share!(db, at("2026-09-08", "2026-10-07"));
+  expect(month.groups!.sonnet).toBeCloseTo(3000 / 9400, 12); // p1 is inside this range: (2100 + 900) / (8400 + 1000)
+  expect(month.warn).toBe(true);
 });

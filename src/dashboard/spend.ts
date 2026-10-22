@@ -37,10 +37,11 @@ export function dayStart(date: string, timeZone: string): string {
 /** Σ known cost of the own-call rows dashboard actions made today in `timeZone` (unknown-cost rows add nothing). */
 export function spentToday(db: DatabaseSync, timeZone: string, now: Date = new Date()): number {
   const today = todayIn(timeZone, now);
+  // "+r.origin" keeps SQLite off requests_metrics (origin first, not covering) and on requests_window, which covers every column read
   const rows = db
     .prepare(
       `select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS}
-       where r.origin = 'commons' and r.at >= ? and r.at < ? and (r.purpose like '${DASHBOARD_PURPOSE}%' or r.conversation_id = ?)`,
+       where +r.origin = 'commons' and r.at >= ? and r.at < ? and (r.purpose like '${DASHBOARD_PURPOSE}%' or r.conversation_id = ?)`,
     )
     .all(dayStart(today, timeZone), dayStart(addDays(today, 1), timeZone), DASHBOARD_CONVERSATION) as PricedRow[];
   return priceRequests(rows, SNAPSHOT_ONLY).overhead;

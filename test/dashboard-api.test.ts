@@ -4,7 +4,9 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { METRICS } from "../src/dashboard/metrics.ts";
 import * as q from "../src/dashboard/queries.ts";
+import { spentToday } from "../src/dashboard/spend.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
@@ -28,9 +30,9 @@ async function start(opts: { seeded?: boolean; memory?: MemoryInput[] } = {}) {
   const raw = (path: string, headers: Record<string, string> = {}) =>
     new Promise<{ status: number; headers: Obj; text: string }>((ok, fail) => {
       const req = request({ host: "127.0.0.1", port: c.port, path, headers: { host: `127.0.0.1:${c.port}`, ...headers } }, (res) => {
-        let text = "";
-        res.on("data", (d) => (text += d));
-        res.on("end", () => ok({ status: res.statusCode!, headers: res.headers, text }));
+        const chunks: Buffer[] = []; // decoded once: a chunk may end inside a multi-byte character
+        res.on("data", (d: Buffer) => chunks.push(d));
+        res.on("end", () => ok({ status: res.statusCode!, headers: res.headers, text: Buffer.concat(chunks).toString() }));
       });
       req.on("error", fail);
       req.end();
@@ -159,8 +161,13 @@ test("requests/:id: bodies over 1 MB truncated with truncated true; ?full=1 retu
   c.db.prepare("update requests set request_json = ? where id = 'rq_seed_5'").run(big);
   const r = (await c.api("/requests/rq_seed_5")).body;
   expect(r.request_body).toEqual({ text: big.slice(0, 1024 * 1024), truncated: true, length: big.length });
+  // the cut is 1 MiB of UTF-8 ending on a character: "€" is 3 bytes, so 349,525 whole ones (1,048,575 bytes), never a broken one
+  c.db.prepare("update requests set response_json = ? where id = 'rq_seed_6'").run("€".repeat(400_000)); // another request: rq_seed_5's bodies are read whole below
+  const euro = (await c.api("/requests/rq_seed_6")).body.response_body;
+  expect(euro).toEqual({ text: "€".repeat(349_525), truncated: true, length: 1_200_000 });
   expect(r.response_body.truncated).toBe(false);
   expect(JSON.parse(r.response_body.text)).toEqual({ content: [{ type: "text", text: "answer 5" }] });
+  expect(r.response_body).toMatchObject({ truncated: false, length: r.response_body.text.length });
   expect(r.request).toMatchObject({ id: "rq_seed_5", provider_kind: expect.any(String), context_items: expect.any(Array) });
   const full = await c.api("/requests/rq_seed_5?full=1");
   expect(full.headers["content-disposition"]).toBe('attachment; filename="rq_seed_5.json"');
@@ -176,12 +183,42 @@ test("list queries never read request_json/response_json (spy on the SQL: no bod
   for (const path of ROUTES.filter((p) => !p.startsWith("/requests/") && !p.startsWith("/annotations/export"))) expect((await c.api(path)).status, path).toBe(200);
   expect(seen.length).toBeGreaterThan(30);
   for (const sql of seen) {
-    expect(sql).not.toMatch(/request_json|response_json/);
+    expect(sql).not.toMatch(/request_json|response_json|delta_json/); // the context status is request_meta.context_status (schema v2)
     expect(sql).not.toMatch(/\br\.\*|select \* from requests/);
   }
   seen.length = 0;
   await c.api("/annotations/export.jsonl"); // export reads the masked delta, never the bodies
   for (const sql of seen) expect(sql).not.toMatch(/request_json|response_json/);
+});
+
+test("EXPLAIN QUERY PLAN: every list and metric query reads requests through a covering index (or one row by its id), never scanning the table", async () => {
+  const c = await start();
+  const seen = new Set<string>();
+  const prepare = c.db.prepare.bind(c.db);
+  c.db.prepare = ((sql: string) => (seen.add(sql), prepare(sql))) as typeof c.db.prepare;
+  for (const path of ROUTES.filter((p) => !p.startsWith("/requests/") && !p.startsWith("/annotations/export"))) expect((await c.api(path)).status, path).toBe(200);
+  for (const f of Object.values(METRICS)) f(c.db, { from: "2026-01-01", to: "2026-12-31", tz: "UTC" });
+  spentToday(c.db, "UTC");
+  c.db.prepare = prepare;
+  const plan = (sql: string) => (prepare(`explain query plan ${sql}`).all() as { detail: string }[]).map((p) => p.detail);
+  let reads = 0;
+  for (const sql of seen)
+    for (const d of plan(sql).filter((x) => /^(SCAN|SEARCH) (r|l|requests)\b/.test(x))) {
+      reads++;
+      // a covering index never touches the row; the only row reads are single rows by id, for columns stored before the bodies
+      expect(d, sql).toMatch(/USING COVERING INDEX|USING INDEX sqlite_autoindex_requests_1 \(id=\?\)/);
+    }
+  expect(reads).toBeGreaterThan(20);
+  const window = { fromIso: "2026-01-01T00:00:00Z", toIso: "2027-01-01T00:00:00Z" };
+  const sqlOf = (f: () => unknown) => {
+    const mine: string[] = [];
+    c.db.prepare = ((sql: string) => (mine.push(sql), prepare(sql))) as typeof c.db.prepare;
+    f();
+    c.db.prepare = prepare;
+    return mine[0]!;
+  };
+  for (const f of [() => q.windowRows(c.db, window), () => q.turnStarts(c.db, window), () => spentToday(c.db, "UTC")])
+    expect(plan(sqlOf(f)).join(" | ")).toMatch(/SEARCH r USING COVERING INDEX requests_window \(at>\? AND at<\?\)/);
 });
 
 test("conversation detail: turns → requests with route source, provider kind, context items linked to memories, cache-break markers, events", async () => {
@@ -277,4 +314,23 @@ test("inbox baseline sample: 5 distinct turn-starting requests with an injected 
   expect(inbox.baseline_sample[0].memory_ids.length).toBeGreaterThan(0);
   expect(inbox.unassigned.length).toBeGreaterThan(0);
   expect(inbox.parked.length).toBeGreaterThan(0);
+});
+
+test("overview: every configured profile and agent side by side, empty ones too; a flag counts for its request's profile", async () => {
+  const c = await start({ seeded: false });
+  const config = { ...c.config, clients: { librechat: {}, openwebui: {} } } as unknown as typeof c.config;
+  const empty = q.overview(c.db, config, q.rangeWindow("7d", "UTC"));
+  expect(Object.keys(empty.profiles).sort()).toEqual(["agent", "librechat", "openwebui"]);
+  expect(empty.profiles.openwebui).toEqual({ requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 });
+  // a librechat request recorded in cv_side (whose first writer was openwebui): the flag is librechat's
+  const now = new Date().toISOString();
+  c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_side', 'cv_side', 'other', ?, ?)").run(now, now);
+  c.db.prepare("insert into conversation_meta(conversation_id, profile, project_source) values ('cv_side', 'openwebui', 'profile')").run();
+  c.db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms)
+    values ('rq_side', 'cv_side', 1, ?, 'chat_completions', 'client', 'side', 'm', 'm', 'openai', 0, 1)`).run(now);
+  c.db.prepare("insert into request_meta(request_id, run_id, ok, profile, provider_kind) values ('rq_side', ?, 1, 'librechat', 'openai')").run(c.run.id);
+  c.db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an_x', 'request', 'rq_side', 'bad_answer', ?)").run(now);
+  const o = q.overview(c.db, config, q.rangeWindow("7d", "UTC"));
+  expect(o.profiles.librechat).toMatchObject({ requests: 1, open_flags: 1 });
+  expect(o.profiles.openwebui!.open_flags).toBe(0);
 });
