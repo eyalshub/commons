@@ -485,3 +485,56 @@ test("Anthropic stream without cost fields: costUsd null and servedProvider the 
   expect(cap.costUsd).toBeNull();
   expect(cap.servedProvider).toBe("openrouter");
 });
+
+// --- review round 1 (stage 2) -----------------------------------------------------
+
+test("a translator throw (tool_calls not an array) is a parseFault; the assembler still gets the event and its usage", async () => {
+  script = { contentType: "text/event-stream", frames: [
+    sequentialScript[0]!,
+    chunk({ id: "c7", choices: [{ index: 0, delta: { tool_calls: {} }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2 } }),
+    chunk("[DONE]"),
+  ] };
+  const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), sink());
+  expect(cap.parseFault).toEqual({ code: "commons.parse_failed", owner: "commons", retry: "never" });
+  expect(cap.error).toBeNull();
+  expect(cap.usage).toEqual({ input: 5, output: 2, cache_read: null, cache_write: null });
+});
+
+test("translated 2xx JSON array passes raw under the upstream content-type", async () => {
+  script = { body: "[1,2]" };
+  const s = sink();
+  await forward(translatedReq(), s);
+  expect(s.text()).toBe("[1,2]");
+  expect(s.headers["content-type"]).toBe("application/json");
+});
+
+test("translated JSON the translator built is sent as application/json; a raw 2xx keeps the upstream content-type", async () => {
+  script = { status: 500, contentType: "text/html", body: "<html>oops</html>", headers: { "retry-after": "3" } };
+  const s = sink();
+  await forward(translatedReq(), s);
+  expect(s.status).toBe(500);
+  expect(s.headers).toMatchObject({ "content-type": "application/json", "retry-after": "3" });
+  expect(s.text()).toBe(toAnthropicError(500, "<html>oops</html>"));
+
+  script = { contentType: "text/plain", body: JSON.stringify({ id: "c1", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }) };
+  const ok = sink();
+  await forward(translatedReq(), ok);
+  expect(ok.headers["content-type"]).toBe("application/json");
+  expect(JSON.parse(ok.text())).toMatchObject({ type: "message", content: [{ type: "text", text: "ok" }] });
+
+  script = { contentType: "text/plain", body: "plain" };
+  const raw = sink();
+  await forward(translatedReq(), raw);
+  expect(raw.headers["content-type"]).toBe("text/plain");
+});
+
+test("translated non-stream body cut mid-way: the client still gets one head, a 502 envelope", async () => {
+  script = { body: '{"id":"c1","choi', dieAfterFrames: true };
+  const s = sink();
+  const cap = await forward(translatedReq(), s);
+  expect(cap.error).toMatchObject({ code: "upstream.unreachable" });
+  expect(s.status).toBe(502);
+  expect(s.headers["content-type"]).toBe("application/json");
+  expect(JSON.parse(s.text())).toMatchObject({ type: "error", error: { type: "upstream.unreachable" } });
+  expect(s.ended).toBe(true);
+});

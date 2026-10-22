@@ -59,7 +59,7 @@ Passing output ends with `Test Files  11 passed (11)` and `Tests  127 passed (12
 node -e "import('./src/errors.ts').then(()=>import('./src/server.ts'))"
 ```
 
-M5 added 3 server tests (translated row, the D4 refusal, the D1 refusal) and 2 replay tests (the Claude Code fixture on OpenAI-kind models, and the cache share with memory on and off): 24 in `server.test.ts` and 6 in `replay.test.ts`; the full `npm test` prints `Tests  406 passed (406)`.
+M5 added 3 server tests (translated row, the D4 refusal, the D1 refusal) and 2 replay tests (the Claude Code fixture on OpenAI-kind models, and the cache share with memory on and off): 24 in `server.test.ts` and 6 in `replay.test.ts`; the full `npm test` prints `Tests  410 passed (410)`.
 
 The server tests take about 1.5 s: the disconnect test waits for the row with `vi.waitFor`, and every test starts its own server pair. No network, no real keys.
 

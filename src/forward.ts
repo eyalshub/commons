@@ -157,31 +157,33 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null, parseFault: null,
   };
   const t0 = Date.now();
+  let headed = false;
+  const head = (status: number, headers: Record<string, string>) => { headed = true; sink.writeHead(status, headers); };
+  const fault = () => { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; };
   const aborted = (): TypedError | null => (req.signal.aborted ? { code: "client.aborted", owner: "client", retry: "never" } : null);
   try {
     const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req)), signal: req.signal });
     cap.status = res.status;
     const outHeaders: Record<string, string> = {};
     for (const name of ["content-type", "retry-after", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
-    sink.writeHead(res.status, outHeaders);
+    const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
+    cap.stream = isSse; // "received as a stream"
+    if (!translated || isSse) head(res.status, outHeaders); // a translated JSON answer is headed once its body is known
     // passthrough: every byte goes to the sink first, the same bytes are then parsed; translated: the client gets translated bytes below
     const tapped = (res.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() })).pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, ctrl) { cap.firstByteMs ??= Date.now() - t0; if (!translated) sink.write(chunk); ctrl.enqueue(chunk); } }),
     );
-    const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
-    cap.stream = isSse; // "received as a stream"
     if (isSse) {
       const a = assembler(kind);
       const out = translated ? anthropicStream(clientModel) : null;
       try {
         for await (const ev of sseEvents(tapped)) {
           // a frame the assembler cannot take is a Commons fault, never a reason to stop draining the client's bytes
-          try {
-            const data = ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data);
-            for (const f of out?.feed(data) ?? []) sink.write(Buffer.from(f)); // written before the next upstream event is read
-            a.feed(data);
-          }
-          catch { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; }
+          let data: Obj | "[DONE]";
+          try { data = ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data); } catch { fault(); continue; }
+          // separate guards: a translator throw must not cost the assembler the event (and the row its usage)
+          if (out) try { for (const f of out.feed(data)) sink.write(Buffer.from(f)); } catch { fault(); } // written before the next upstream event is read
+          try { a.feed(data); } catch { fault(); }
         }
       } catch (e) {
         if (!aborted()) cap.error = { code: "upstream.stream_closed", owner: "provider", retry: "unknown" };
@@ -198,8 +200,10 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
       const text = Buffer.concat(parts).toString();
       try { cap.responseBody = JSON.parse(text); } catch { cap.responseBody = text; }
       if (translated) {
-        const json = cap.responseBody !== null && typeof cap.responseBody === "object";
-        sink.write(Buffer.from(!res.ok ? toAnthropicError(res.status, text) : json ? JSON.stringify(toAnthropicMessage(cap.responseBody as Obj, clientModel)) : text));
+        const json = cap.responseBody !== null && typeof cap.responseBody === "object" && !Array.isArray(cap.responseBody);
+        const built = !res.ok ? toAnthropicError(res.status, text) : json ? JSON.stringify(toAnthropicMessage(cap.responseBody as Obj, clientModel)) : null;
+        head(res.status, built === null ? outHeaders : { ...outHeaders, "content-type": "application/json" });
+        sink.write(Buffer.from(built ?? text));
       }
       if (!res.ok) {
         cap.error = { code: `upstream.http_${res.status}`, owner: "provider", retry: res.status === 429 || res.status >= 500 ? "backoff" : "never", status: res.status };
@@ -213,9 +217,9 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     }
   } catch (e) {
     cap.error = aborted() ?? { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: e instanceof Error ? e.message : String(e) };
-    if (cap.status === 0 && !aborted()) {
-      cap.status = 502;
-      sink.writeHead(502, { "content-type": "application/json" });
+    if (!headed && !aborted()) {
+      if (cap.status === 0) cap.status = 502;
+      head(502, { "content-type": "application/json" });
       sink.write(Buffer.from(JSON.stringify({ type: "error", error: { type: cap.error.code, message: cap.error.message } })));
     }
   }
