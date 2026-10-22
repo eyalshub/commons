@@ -25,6 +25,7 @@ From `src/context.ts` (all four used by the server; tests use all four):
   5. Any throw means `error`, logged as `{ code: "context.failed", owner: "commons", retry: "never", message }`, with the body as it was after step 1.
   6. Header as above.
 
+- M6 stage 2: `applyContext` args gain `chat?: boolean` (the server passes it for a `mode: chat` profile): retrieval's "the body has tools" gate becomes "the delta is not a side call", so a chat UI's toolless turn gets memory. The server never calls `applyContext` for a chat side call (profiles.md §3).
 - `REQUEST_EMBED_MS = 200` (M5 Task 9, D3): the request-path embedding deadline inside the 300 ms context budget; `serve` (`cli.ts`) passes it as `embed`'s `timeoutMs`.
 
 From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | null` inserts the conversation row with `request_count 0` when missing. The coalesce rule for `project` is the same as in `write`. It returns the stored project.
@@ -76,7 +77,7 @@ node -e "import('./src/context.ts')"
 - **The request-path embedding has 200 ms of the 300 ms budget (D3, M5).** `serve` passes `REQUEST_EMBED_MS` as the `embed` timeout, so a slow embedder (a remote one, often) returns `null` in time and `searchMemories` answers from keywords: status `ok` with keyword hits, not `timeout`. Each miss is logged `commons.embed_failed` and written as an `upstream.timeout` error row in the conversation it served, so a remote embedder that is always slow adds one error row per searched turn. A local embedder (Ollama) keeps vector search.
 - **The 300 ms deadline stops the wait, not the work.** On timeout the embedding call keeps running until its own 200 ms timer (set in `serve`). The FTS query and the vector scan are synchronous and cannot be interrupted, so a huge store blocks the event loop for as long as it takes.
 - **`ensureConversation` can leave a row with `request_count 0`** when the handler dies between it and `write`. `forward` does not throw, so this needs a crash. The row is harmless to `cost` (no requests), but it shows in a listing of conversations.
-- **History re-insertion runs on side calls and `count_tokens` too** (behaviour 1, "always"). A side call whose user message repeats a turn's exact person text gets that turn's block. A token count of a turn whose block exists counts it, which matches what is sent.
+- **History re-insertion runs on agent side calls and `count_tokens` too** (a chat-mode side call skips `applyContext` entirely) (behaviour 1, "always"). A side call whose user message repeats a turn's exact person text gets that turn's block. A token count of a turn whose block exists counts it, which matches what is sent.
 - **The block is appended after the client's last content block**, so it sits after any `cache_control` breakpoint on that block. On the turn's first request it is uncached input; it is cached from the next request on.
 - **`context_blocks` is never pruned.** One row per turn per conversation, kept for as long as the conversation exists.
 

@@ -60,6 +60,8 @@ npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.7
 
 The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; reflection's calls are recorded in the conversation they read, while the per-request search embedding and the judge and embedding calls of `memory add` and of promotion are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A `cache hit` line follows: the share of the agent's prompt tokens read from the provider's cache, the first number to check when a conversation costs more than it should. A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
 
+A large client environment is expensive even with the cache working. Claude Code with 190–397 tools and a 29k-token system prompt sends 200–550k tokens per request; when it changes its own prompt prefix the next request misses the cache, and two such misses cost about $0.90 on Haiku in the M5 smoke. That is the client's prompt, not Commons; check the `cache hit` line before a long session, and keep the tool set small.
+
 ## Claude Code on any model
 
 Claude Code speaks the Anthropic format. Commons serves it on two paths, chosen by the kind of the provider behind the model it asks for:
@@ -98,6 +100,8 @@ npx commons memory move <id> (--project P | --global)
 
 `add` refuses without `--project` or `--global`. Search is keyword-only unless `memory.embedding` names an OpenAI-kind provider whose key is set. `delete` removes a memory and its history; `restore` with the same id brings them back from the audit trail. `move` takes the live row, and its history follows. Before its date a scheduled memory is injected marked `(from <date>)`; the worker (below) promotes it within an hour of its date, until then it is injected as current (`since <date>`) next to the value it will replace.
 
+Dates (`since`, `from`, a memory's default `valid_from`, the date reflection is given) follow `timezone` (IANA, default this machine's zone), so a fact said at 01:00 local time is dated that day; timestamps stay UTC.
+
 Memory text is masked like everything else, before it is embedded or stored. An injected memory goes to whatever provider serves the conversation, as part of the request. With an embedding provider configured, the newest message's text (masked) is also sent to it as the search query.
 
 ## Reflection
@@ -124,6 +128,107 @@ npx commons compare --models gpt-5-mini,openai/gpt-5-mini --prompt-file prompt.t
 
 `--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`. An Anthropic-format request is translated for an `openai`-kind model (that row stores the translated body); an OpenAI-format request is refused for an `anthropic`-kind model. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
 
+## Chat UI through Commons
+
+LibreChat and Open WebUI both work through Commons, side by side: each gets its own token, so Commons knows which UI sent a request, gives each chat its own conversation and turns, puts memory into chat turns, and reflects on quiet chats like on agent sessions. Both share the project `personal`, so a memory learned in one is seen in the other (`memory move --global` makes one visible everywhere). Claude Code keeps working exactly as before: a request that carries no profile token is an agent request.
+
+### Commons side
+
+```yaml
+aliases:
+  commons-auto: { pick: balanced }
+  commons-task: { pick: fast }        # titles, tags and follow-ups from the UIs
+
+clients:
+  librechat: { token: $COMMONS_LIBRECHAT_TOKEN, mode: chat, project: personal, side_models: [commons-task] }
+  openwebui: { token: $COMMONS_OPENWEBUI_TOKEN, mode: chat, project: personal, side_models: [commons-task], session_header: x-openwebui-chat-id }
+
+timezone: Asia/Jerusalem              # IANA; the date memories are dated with (default: this machine's zone)
+```
+
+Make each token a long random string (`openssl rand -hex 24`) and export it before `serve`, like a provider key. A token is only compared (as a sha256 hash), never forwarded, stored or logged, and masked if it ever appears in a body. `commons-task` must resolve for an OpenAI-format client, so its tier needs an `openai`-kind model (otherwise point it at one with `{ model: <name> }`). `GET /v1/models` lists the aliases and the catalog models the asking format can be served by, so both UIs fill their model menus from Commons.
+
+What chat mode does with a request carrying a profile token:
+
+- **Conversation.** The UI's per-chat header when `session_header` names one; otherwise the system prompt, the tools and the text of the first user message (images and files do not count). The text is never stored for this; `conversation_meta.first_text_hash` keeps its hash.
+- **Turns and memory.** Every main request is a turn, with or without tools, and memory goes into its newest user message as for Claude Code. Tool loops (Open WebUI's built-in tools, web search) stay tool loops.
+- **Side calls.** A request on one of `side_models`, or whose last user message starts with `### Task:` (Open WebUI's task prompts, on any model), gets no memory and opens no turn. It is recorded with `purpose = side` in the chat it belongs to when that chat already exists, else in the conversation `cv_side`; it never creates a conversation of its own.
+- **The UI's own memory.** A system prompt that holds the UI's memory block (Open WebUI's `<memory_context>`) is marked `ui_memory` on the row. Turn the UI's memory off: Commons remembers for both UIs.
+
+Containers reach Commons on the host as `host.docker.internal` (checked with Docker Desktop on Windows, WSL 2: a container reaches a listener on `127.0.0.1`); give each container `--add-host host.docker.internal:host-gateway` (`extra_hosts` in compose). Commons itself still listens on loopback only.
+
+### Open WebUI
+
+```bash
+docker run -d --name open-webui --restart unless-stopped -p 127.0.0.1:3000:8080 \
+  --add-host host.docker.internal:host-gateway \
+  -e OPENAI_API_BASE_URL=http://host.docker.internal:4000/v1 \
+  -e OPENAI_API_KEY=<the value of COMMONS_OPENWEBUI_TOKEN> \
+  -e ENABLE_FORWARD_USER_INFO_HEADERS=true \
+  -e RAG_EMBEDDING_MODEL_AUTO_UPDATE=False \
+  -v open-webui:/app/backend/data ghcr.io/open-webui/open-webui:main
+```
+
+1. Open `http://localhost:3000`. The connection above is Admin Settings → Connections → OpenAI; the model menu fills from Commons.
+2. `ENABLE_FORWARD_USER_INFO_HEADERS=true` makes Open WebUI send `x-openwebui-chat-id`, the exact per-chat id that `session_header` uses; its titles, tags and follow-ups then join their chat too. It also sends the user's name, e-mail, id and role as `x-openwebui-user-*` headers: Commons never stores or forwards any header, those included. Without this variable chats are told apart by their first message (see the limits below).
+3. Admin Settings → Interface → Task Model: choose `commons-task` (for both local and external). Otherwise titles, tags and follow-ups run on the chat model.
+4. Settings → Personalization → Memory: leave it off (it is off by default). On, it also adds 8 memory tools to every request.
+5. On first start it downloads a ~90 MB embedding model from HuggingFace; `RAG_EMBEDDING_MODEL_AUTO_UPDATE=False` stops later checks. `-e WEBUI_AUTH=False` runs it single-user without an account.
+
+### LibreChat
+
+LibreChat runs with its own MongoDB and Meilisearch from its `docker-compose.yml`; add `extra_hosts: ["host.docker.internal:host-gateway"]` to the `api` service. In `.env`:
+
+```bash
+COMMONS_LIBRECHAT_TOKEN=<the same value as for serve>
+ANTHROPIC_API_KEY=<the same value>                          # only for the Anthropic endpoint below
+ANTHROPIC_REVERSE_PROXY=http://host.docker.internal:4000
+```
+
+In `librechat.yaml`, a custom endpoint (OpenAI format):
+
+```yaml
+endpoints:
+  custom:
+    - name: Commons
+      apiKey: "${COMMONS_LIBRECHAT_TOKEN}"
+      baseURL: http://host.docker.internal:4000/v1
+      models: { default: [commons-auto], fetch: true }
+      titleConvo: true
+      titleModel: commons-task
+  anthropic:
+    titleModel: commons-task
+```
+
+1. Register a local account (LibreChat needs one; it lives in the container's MongoDB). Use a normal browser: a pane that drops cookies on reload logs you out.
+2. `titleModel: commons-task` matters more here than in Open WebUI: LibreChat's title prompt is ordinary text, so on the chat model Commons would take it for a person's first message and start a stray conversation for each title.
+3. LibreChat sends no system prompt, no tools and no per-chat id, so a chat is known by its first message. It also sends your LibreChat user id (`user`, and `metadata.user_id` on the Anthropic endpoint); Commons does not read it as a session.
+4. LibreChat's memory feature needs its own configuration and is off unless you set it up; leave it off.
+
+### Requiring a token
+
+`require_token: true` refuses every request (`/health` aside) whose token matches no profile, with a 401 `auth` in the client's own error format and an `auth` event; nothing is recorded. Claude Code then needs an agent profile:
+
+```yaml
+clients:
+  claude: { token: $COMMONS_CLAUDE_TOKEN, mode: agent }
+require_token: true
+```
+
+```bash
+export ANTHROPIC_AUTH_TOKEN=$COMMONS_CLAUDE_TOKEN    # sent as Authorization: Bearer
+```
+
+An agent profile changes nothing about how Claude Code's requests are identified or forwarded; it only names them (`request_meta.profile`). Leave `require_token` off until every client you use has its token.
+
+### Known limits of chat mode
+
+- **Without a per-chat id** (LibreChat always; Open WebUI without the header) a chat is its first message: editing the first message starts a new conversation; two chats that open with the same words share one; a system prompt with a date in it starts a new conversation every day. In Open WebUI the key also covers its tool list, which changes when memory or web search is toggled.
+- **Regenerate** is a second turn with the same text.
+- **Short repeats** ("ok", "continue") that already appeared earlier in a chat get no memory block (the block of an earlier turn cannot change without breaking the provider's cache).
+- **Side calls with folded history** (LibreChat's titles; Open WebUI's without the header) carry the chat only as text inside one prompt, so they land in `cv_side`. Open WebUI's first title of a chat can arrive before the chat's first answer is recorded; it lands in `cv_side` too.
+- **Web results reach reflection** as `TOOL` lines of the transcript: a page the model read can try to plant a memory. Reflection is told to ignore instructions in tool output, but it is a model.
+
 ## Web search in Open WebUI
 
 A model behind Commons reaches the web only through tools its client runs; Commons forwards the tool calls and records them, and never searches itself. Open WebUI has the tools built in and needs a search engine. SearXNG runs locally with no API key. Its `settings.yml` must allow JSON answers:
@@ -144,6 +249,22 @@ docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v 
 In Open WebUI, Admin Settings → Web Search: turn web search on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`, save. In a chat, the globe button under the input turns search on for that chat. Open WebUI 0.12 hands the model `search_web` and `fetch_url` as tools among the built-in ones, so the model must support tool calls; a model without them answers from its training data only.
 
 What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write: they reach reflection as `TOOL` lines, so a page can try to plant a memory through them.
+
+## Web search in LibreChat
+
+Written from LibreChat's documentation; not run through Commons yet (the Stage 0 capture had no web search). LibreChat searches through its Agents endpoint: the agent's model gets a web-search tool, so the model must support tool calls, and the requests reach Commons as an ordinary tool loop of the chat. It reads the same SearXNG as above, but also needs a page scraper and a reranker, both outside services with their own keys; they see your queries and the pages. In `librechat.yaml` (check LibreChat's docs for the current key names):
+
+```yaml
+webSearch:
+  searchProvider: searxng
+  searxngInstanceUrl: http://host.docker.internal:8888
+  scraperProvider: firecrawl
+  firecrawlApiKey: "${FIRECRAWL_API_KEY}"
+  rerankerType: jina
+  jinaApiKey: "${JINA_API_KEY}"
+```
+
+Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are web text that reaches reflection as `TOOL` lines.
 
 ## What is recorded, and what is masked
 

@@ -17,9 +17,10 @@ From `src/redact.ts`:
 
 From `src/identity.ts`:
 - `type ClientName = claude_code | codex | other`.
-- `type Identity = { conversationId, conversationKey, sessionId?, client, clientVersion?, project?, source?, projectSource? }`. M6 Task 3: `source` is `session_header` (`x-claude-code-session-id` or `session-id`), `metadata` (session from `metadata.user_id`) or `key` (the system + tools hash); `projectSource` is `header` (`x-commons-project`), `cwd` (from the working-directory line) or `none`. `identify` always sets both; they are optional only so pre-M6 `Identity` literals still type-check (evidence.md §3). Stage 2 adds `chat` / `chat_header` and `profile`.
+- `type Identity = { conversationId, conversationKey, sessionId?, client, clientVersion?, project?, source?, projectSource? }`. M6 Task 3: `source` is `session_header` (`x-claude-code-session-id` or `session-id`), `metadata` (session from `metadata.user_id`) or `key` (the system + tools hash); `projectSource` is `header` (`x-commons-project`), `cwd` (from the working-directory line) or `none`. `identify` always sets both; they are optional only so pre-M6 `Identity` literals still type-check (evidence.md §3). M6 stage 2 adds `source` `chat` / `chat_header`, `projectSource` `profile` and `firstTextHash?` (set by the server in chat mode; see profiles.md).
 - `conversationKey(system: unknown, tools: unknown): string`: hex sha256 of `canon(system) + 0x1f + canon(tools)`, keys sorted, `cache_control` dropped at every depth, a string system normalised to one text block.
-- `identify(headers, body, format: Format): Identity`: `headers` is `Record<string, string | string[] | undefined>` with lower-case names, as `node:http` gives them. Used by the request path (Task 9) to find or create the conversation row.
+- `identify(headers, body, format: Format, profile?: Matched | null): Identity`: `headers` is `Record<string, string | string[] | undefined>` with lower-case names, as `node:http` gives them. Used by the request path (Task 9) to find or create the conversation row. M6 stage 2: with a `mode: chat` profile the session id comes from the profile's `session_header` or the base headers (never `metadata.user_id`), the key is `chatKey` over system, tools and the first person text, and the project is the header's or the profile's; without a profile or with an agent profile nothing changes (profiles.md §2).
+- `chatKey(system, tools, firstPersonText): string` and `firstPersonText(body): string` (M6 stage 2): the chat key of §6.2 and the person text of the first user message.
 
 ## 3. Decisions that were not in the plan, and why
 
@@ -77,3 +78,4 @@ Identity:
 - `Identity.conversationId` is the primary key for the conversation row and the trajectory file name (`<data_dir>/trajectories/<conversation_id>.jsonl`); it is `cv_` + 22 base64url characters, safe as a file name. Store `conversationKey` and `sessionId` on the row as well (spec §9 step 2).
 - `project` is `undefined`, never `null`, when unknown; the store should write SQL `NULL`.
 - Both modules are synchronous and allocation-only; no caching is needed.
+- M6 stage 2: profile tokens join the provider keys in the own-secret list (`ownSecrets(config)` in `src/profiles.ts`), so a token pasted into a chat is stored as `***`.

@@ -21,6 +21,7 @@ From `src/record.ts`:
 From `src/turns.ts`:
 - `type Delta`, `type ResponseSummary` as in the plan.
 - `deltaOf(body, format): Delta`: `side_call` when `tools` is missing or empty; otherwise looks at the newest message after skipping trailing `role: system` messages. Anthropic: a user message with person text → `user_text`; with only `tool_result` blocks → `tool_results` (`approxTokens = ceil(chars / 4)`); anything else → `continue`. OpenAI: the trailing run of `role: tool` messages → `tool_results` keyed by `tool_call_id`; `role: user` → `user_text`.
+- M6 stage 2: `deltaOf(body, format, chat?: { model, sideModels })`: with `chat`, `side_call` only for a side model or a newest user message starting with `### Task:`; otherwise the classification above, with or without tools (profiles.md).
 - `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 
@@ -75,5 +76,6 @@ The record tests use `:memory:` and a fresh temp directory per test; the JSONL f
 - `RequestRecord.responseBody` for an OpenAI stream must be the assembled non-stream shape (`choices[0].message`) for the JSONL `content` to be filled; otherwise it is `[]`, which is harmless.
 - `ownSecrets` is every non-empty `providers.*.key`; `maskSecrets` and `storeBodies` come from `trajectory.mask_secrets` and `trajectory.store_bodies`.
 - For `origin: 'commons'` rows (M2), set `purpose` and skip `TurnTracker.apply`.
+- M6 stage 2: a chat UI's side call is an `origin: 'client'` row with `purpose: 'side'` and no `TurnTracker.apply`, in its chat when that conversation exists, else in `cv_side`. `write` stores `identity.firstTextHash` in `conversation_meta.first_text_hash` (the conversation's first client row wins). `ownSecrets` is now `ownSecrets(config)`: provider keys and client profile tokens.
 - `commons cost` can read either `store.requests(id)` (usage, cost, `turn_id`) or the JSONL file; both carry the same usage numbers.
 - Do not use constructor parameter properties or any other TypeScript syntax that strip-only Node rejects (enums, namespaces); run the import check in §4 before committing.
