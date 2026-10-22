@@ -71,6 +71,7 @@ Claude Code speaks the Anthropic format. Commons serves it on two paths, chosen 
 export ANTHROPIC_BASE_URL=http://localhost:4000
 export ANTHROPIC_MODEL=commons-auto                   # or any catalog name
 export ANTHROPIC_SMALL_FAST_MODEL=<a fast catalog model>
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=<the same fast model>   # newer Claude Code versions read this one instead
 ```
 
 `commons-auto` prefers a model of its tier that serves the client's format natively and takes a translated one only when the tier has none (see "Routing"). Only this direction is translated: an OpenAI-format client asking for an Anthropic-kind model gets 400 `format_unsupported`; reach Claude models from such a client through OpenRouter's OpenAI endpoint instead.

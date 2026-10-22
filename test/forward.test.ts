@@ -501,11 +501,11 @@ test("a translator throw (tool_calls not an array) is a parseFault; the assemble
 });
 
 test("translated 2xx JSON array passes raw under the upstream content-type", async () => {
-  script = { body: "[1,2]" };
+  script = { contentType: "text/plain", body: "[1,2]" };
   const s = sink();
   await forward(translatedReq(), s);
   expect(s.text()).toBe("[1,2]");
-  expect(s.headers["content-type"]).toBe("application/json");
+  expect(s.headers["content-type"]).toBe("text/plain");
 });
 
 test("translated JSON the translator built is sent as application/json; a raw 2xx keeps the upstream content-type", async () => {
