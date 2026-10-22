@@ -1,0 +1,454 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { UNASSIGNED } from "../memory/store.ts";
+import { costOf, isCacheBreak, percentile, PROFILE_SQL, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
+
+export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
+export type Group = "version" | "profile" | "model" | "project";
+export type MetricValue = { value: number | null; reason?: string /* when null: "n/a" with why */; groups?: Record<string, number | null>; warn?: boolean };
+
+type Row = Record<string, any>;
+/** What a metric computes from its rows; `check` is the number its warning compares with the threshold (warn when check > threshold). */
+type Out = { value: number | null; reason?: string; groups?: Record<string, number | null>; check?: number | null };
+type Def = { rows(db: DatabaseSync, w: Window): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window }): Out };
+
+const DAY = 86_400_000;
+const na = (reason: string): Out => ({ value: null, reason });
+const ratio = (n: number, d: number) => (d ? n / d : null);
+const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
+const mean = (xs: number[]) => (xs.length ? sum(xs) / xs.length : null);
+const round = (n: number) => Math.round(n * 1e9) / 1e9;
+const count = <T>(xs: T[], f: (x: T) => boolean) => xs.filter(f).length;
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const shares = (rows: Row[], key: (r: Row) => string, keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k, ratio(count(rows, (r) => key(r) === k), rows.length)]));
+
+/** The §8 Warn column: warn when the metric's check value is over it. `config.dashboard.thresholds` overrides by name. */
+export const DEFAULT_THRESHOLDS: Record<string, number> = {
+  overhead_spend_usd: 0.15, // overhead / agent spend
+  unknown_cost_rows: 0,
+  cache_read_share: 10, // points lost by any model against the previous window of the same length
+  cache_breaks: 0, // per day on agent rows
+  upstream_ttfb_ms_p95: 1.5, // × the 30-day median
+  commons_added_ms_p95: 300,
+  embed_timeout_rate: 0.1,
+  error_rate: 0.005, // owner commons
+  context_status_split: 0.1, // timeout + error
+  judge_silent_rate: 0.1,
+  reflection_failure_rate: 0.05, // parse
+  memory_baseline_win_rate: 0, // (worse − better) / judged
+  memory_correction_rate: 0.2,
+  unassigned_queue: 20,
+  stale_open_turns: 0,
+  unjoined_tool_call_share: 0.01,
+  translation_fault_rate: 0.005,
+  conversation_splits: 0,
+  dashboard_api_ms_p95: 150,
+};
+
+// ---- row sources -----------------------------------------------------------------------------------------
+
+const requestRows = (db: DatabaseSync, w: Window) => windowRows(db, w).map((r) => ({ ...r, model: r.served_model }));
+const agentRows = (rows: Row[]) => rows.filter((r) => r.origin === "client" && r.purpose == null && r.endpoint !== "count_tokens");
+
+/** Σ known cost of the rows; null with no row to price. */
+function spend(rows: Row[], reason: string): Out {
+  if (!rows.length) return na(reason);
+  return { value: round(sum([...costOf(rows as CostedRow[]).values()].map((c) => c.cost ?? 0))) };
+}
+
+const decisionRows = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select d.outcome, d.judge, d.judge_ms, e.version, mm.project, coalesce(cm.profile, case when rr.id is null then null else 'agent' end) as profile, null as model
+      from save_decisions d left join engine_runs e on e.id = d.run_id left join memories mm on mm.id = d.memory_id
+      left join reflection_runs rr on rr.id = d.reflection_run_id left join conversation_meta cm on cm.conversation_id = rr.conversation_id
+      where d.at >= ? and d.at < ?`).all(w.fromIso, w.toIso) as Row[];
+const judged = (rows: Row[]) => rows.filter((r) => r.judge !== null && r.judge !== "not_asked");
+
+const runRows = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select rr.failure, rr.failed, rr.saved, rr.model, c.project, coalesce(cm.profile, 'agent') as profile,
+        (select e.version from request_meta m join engine_runs e on e.id = m.run_id where m.reflection_run_id = rr.id limit 1) as version
+      from reflection_runs rr left join conversations c on c.id = rr.conversation_id left join conversation_meta cm on cm.conversation_id = rr.conversation_id
+      where rr.at >= ? and rr.at < ?`).all(w.fromIso, w.toIso) as Row[];
+
+/** Turns that started in the window, with their status, start time and grouping keys. */
+const turnRows = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+      from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
+
+/** §8 error_rate: request-path codes logged by the server and context with owner commons (worker and CLI errors are not the request path). */
+export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "record.write_failed", "record.turn_failed", "record.context_items_failed", "server.internal"];
+
+/**
+ * §6.2 conversation_splits, from meta and turns only (no body): pairs (A, B) of one profile, B started within 24 h after A's last request, where
+ * B's first person text equals the masked prompt of a non-first turn of A (trimmed history), or B opens with A's first text but starts mid-history
+ * (its first turn's prompt is not its first person text: the history rode on under a new key, as a date-variable system prompt makes it).
+ */
+export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string }): { b: string; a: string; kind: "trimmed" | "date"; profile: string; project: string | null }[] {
+  const bs = db.prepare(`select c.id, c.first_at, c.project, cm.profile, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
+      where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[];
+  const before = db.prepare(`select c.id, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
+      where cm.profile = ? and c.id != ? and c.last_at <= ? and c.last_at >= ?`);
+  const prompts = db.prepare("select idx, prompt_text from turns where conversation_id = ? and prompt_text is not null order by idx");
+  const out: ReturnType<typeof splitPairs> = [];
+  for (const b of bs) {
+    const first = (prompts.all(b.id) as Row[])[0];
+    const midHistory = !!first && sha(first.prompt_text) !== b.first_text_hash;
+    for (const a of before.all(b.profile, b.id, b.first_at, new Date(Date.parse(b.first_at) - DAY).toISOString()) as Row[]) {
+      const trimmed = (prompts.all(a.id) as Row[]).some((t) => t.idx > 1 && sha(t.prompt_text) === b.first_text_hash);
+      if (trimmed || (midHistory && a.first_text_hash === b.first_text_hash)) out.push({ b: b.id, a: a.id, kind: trimmed ? "trimmed" : "date", profile: b.profile, project: b.project });
+    }
+  }
+  return out;
+}
+
+// ---- the §8 definitions ----------------------------------------------------------------------------------
+
+const ttfbRows = (rows: Row[]) => rows.filter((r) => r.origin === "client" && r.ok === 1 && r.stream === 1 && r.first_byte_ms !== null);
+const p = (rows: Row[], f: (r: Row) => number | null, q: number, reason: string): Out => {
+  const values = rows.map(f).filter((v): v is number => v !== null);
+  return values.length ? { value: percentile(values, q) } : na(reason);
+};
+
+/** §8 cache_read_share for rows of one provider kind; null when they mix kinds (never averaged). */
+function cacheShare(rows: Row[]): number | null {
+  const kinds = new Set(rows.map((r) => r.provider_kind));
+  if (kinds.size !== 1) return null;
+  const read = sum(rows.map((r) => r.cache_read ?? 0));
+  const prompt = kinds.has("openai") ? sum(rows.map((r) => r.usage_input)) : sum(rows.map((r) => r.usage_input + (r.cache_read ?? 0) + (r.cache_write ?? 0)));
+  return ratio(read, prompt);
+}
+const cacheRows = (rows: Row[]) => agentRows(rows).filter((r) => r.ok === 1 && r.usage_input !== null && (r.provider_kind === "anthropic" || r.provider_kind === "openai"));
+const perModel = (rows: Row[]) => {
+  const out: Record<string, number | null> = {};
+  for (const m of new Set(rows.map((r) => r.model as string))) out[m] = cacheShare(rows.filter((r) => r.model === m));
+  return out;
+};
+
+const DEFS: Record<string, Def> = {
+  agent_spend_usd: { rows: requestRows, reduce: (rows) => spend(agentRows(rows), "no agent requests in range") },
+  side_spend_usd: { rows: requestRows, reduce: (rows) => spend(rows.filter((r) => r.origin === "client" && r.purpose === "side"), "no side calls in range") },
+  overhead_spend_usd: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const own = rows.filter((r) => r.origin === "commons");
+      const out = spend(own, "no own calls in range");
+      if (out.value === null) return out;
+      const groups: Record<string, number | null> = {};
+      for (const purpose of new Set(own.map((r) => String(r.purpose)))) groups[purpose] = spend(own.filter((r) => String(r.purpose) === purpose), "").value;
+      const agent = spend(agentRows(rows), "").value;
+      return { ...out, groups, check: agent ? out.value / agent : null };
+    },
+  },
+  unknown_cost_rows: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const priced = [...costOf(rows as CostedRow[]).values()];
+      if (!priced.length) return na("no requests in range");
+      const by = (reason: string) => count(priced, (c) => c.reason === reason);
+      const value = by("no_price") + by("null_usage"); // error rows: usage dropped by design, listed apart
+      return { value, groups: { no_price: by("no_price"), null_usage: by("null_usage"), error: by("error") }, check: value };
+    },
+  },
+  cache_read_share: {
+    rows: requestRows,
+    reduce: (rows, { db, w }) => {
+      const mine = cacheRows(rows);
+      if (!mine.length) return na("no agent rows with usage in range");
+      const groups = perModel(mine);
+      const value = cacheShare(mine);
+      // week over week: the same length of time just before the window
+      const prev = perModel(cacheRows(requestRows(db, { ...w, fromIso: new Date(Date.parse(w.fromIso) - w.days * DAY).toISOString(), toIso: w.fromIso })));
+      const drops = Object.keys(groups).filter((m) => groups[m] !== null && prev[m] != null).map((m) => (prev[m]! - groups[m]!) * 100);
+      return { value, groups, check: drops.length ? Math.max(...drops) : null, ...(value === null ? { reason: "mixed provider kinds are never averaged: see the per-model groups" } : {}) };
+    },
+  },
+  cache_breaks: {
+    rows: requestRows,
+    reduce: (rows, { w }) => {
+      const mine = agentRows(rows).filter((r) => r.usage_input !== null).sort((a, b) => a.conversation_id.localeCompare(b.conversation_id) || a.seq - b.seq);
+      if (!mine.length) return na("no agent rows with usage in range");
+      const last = new Map<string, Row>();
+      let breaks = 0;
+      for (const r of mine) {
+        const k = `${r.conversation_id}\u0000${r.served_model}`;
+        const prev = last.get(k);
+        if (prev && isCacheBreak(prev as never, r as never)) breaks++;
+        last.set(k, r);
+      }
+      return { value: breaks, check: breaks / w.days };
+    },
+  },
+  upstream_ttfb_ms_p50: { rows: requestRows, reduce: (rows) => p(ttfbRows(rows), (r) => r.first_byte_ms, 0.5, "no successful streamed client rows in range") },
+  upstream_ttfb_ms_p95: {
+    rows: requestRows,
+    reduce: (rows, { db, w }) => {
+      const out = p(ttfbRows(rows), (r) => r.first_byte_ms, 0.95, "no successful streamed client rows in range");
+      if (out.value === null) return out;
+      const month = ttfbRows(requestRows(db, { ...w, fromIso: new Date(Date.parse(w.toIso) - 30 * DAY).toISOString() }));
+      const median = percentile(month.map((r) => r.first_byte_ms), 0.5);
+      return { ...out, check: median ? out.value / median : null };
+    },
+  },
+  client_ttfb_ms_p95: { rows: requestRows, reduce: (rows) => p(ttfbRows(rows), (r) => (r.commons_ms === null ? null : r.commons_ms + r.first_byte_ms), 0.95, "no streamed client rows with commons_ms in range") },
+  commons_added_ms_p95: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const mine = rows.filter((r) => r.origin === "client" && r.commons_ms !== null);
+      const out = p(mine, (r) => r.commons_ms, 0.95, "no client rows with commons_ms in range");
+      if (out.value === null) return out;
+      const part = (k: string) => percentile(mine.map((r) => r[k]).filter((v) => v !== null), 0.95);
+      return { ...out, groups: { identity: part("identity_ms"), route: part("route_ms"), context: part("context_ms") }, check: out.value };
+    },
+  },
+  context_ms_p95: { rows: requestRows, reduce: (rows) => p(rows, (r) => r.context_ms, 0.95, "no request ran context retrieval in range") },
+  embed_timeout_rate: {
+    rows: requestRows,
+    reduce: (rows) => {
+      // request-path embeddings: own calls in the client's conversation, outside reflection
+      const mine = rows.filter((r) => r.origin === "commons" && r.purpose === "embedding" && r.reflection_run_id === null && r.conversation_id !== "cv_commons");
+      const value = ratio(count(mine, (r) => r.ok === 0), mine.length);
+      return value === null ? na("no request-path embeddings in range") : { value, check: value };
+    },
+  },
+  error_rate: {
+    rows: (db, w) => [
+      ...requestRows(db, w).filter((r) => r.origin === "client").map((r) => ({ ...r, src: "row" })),
+      ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, null as model, coalesce(cm.profile, 'agent') as profile, c.project
+          from events ev left join engine_runs e on e.id = ev.run_id left join conversation_meta cm on cm.conversation_id = ev.conversation_id left join conversations c on c.id = ev.conversation_id
+          where ev.at >= ? and ev.at < ? and (ev.kind in ('refusal', 'auth') or (ev.kind = 'error' and ev.owner = 'commons' and ev.code in (select value from json_each(?))) or (ev.kind = 'error' and ev.request_id is not null))`)
+        .all(w.fromIso, w.toIso, JSON.stringify(REQUEST_PATH_CODES)) as Row[]),
+    ],
+    reduce: (rows) => {
+      const events = rows.filter((r) => r.src === "event");
+      const requests = rows.filter((r) => r.src === "row");
+      const failed = new Map(requests.filter((r) => r.ok === 0).map((r) => [r.id, "unknown"]));
+      // a failed row's owner is its error event's; that event is not counted again
+      for (const e of events) if (e.kind === "error" && failed.has(e.request_id)) failed.set(e.request_id, e.owner);
+      const refusals = events.filter((e) => e.kind !== "error");
+      const own = events.filter((e) => e.kind === "error" && !failed.has(e.request_id) && e.owner === "commons" && REQUEST_PATH_CODES.includes(e.code));
+      const denominator = requests.length + refusals.length;
+      if (!denominator) return na("no client requests or refusals in range");
+      const owners = [...failed.values(), ...refusals.map((e) => e.owner ?? "client"), ...own.map(() => "commons")];
+      const groups = Object.fromEntries(["client", "provider", "commons", "unknown"].map((o) => [o, count(owners, (x) => x === o) / denominator]));
+      return { value: owners.length / denominator, groups, check: groups.commons };
+    },
+  },
+  context_status_split: {
+    rows: (db, w) => turnStarts(db, w).filter((r) => r.status !== null),
+    reduce: (rows) => {
+      if (!rows.length) return na("no turn-starting request with a context status in range (memory off, or no turns)");
+      const value = count(rows, (r) => r.status === "timeout" || r.status === "error") / rows.length;
+      return { value, groups: shares(rows, (r) => r.status, ["ok", "cached", "empty", "timeout", "error", "skipped"]), check: value };
+    },
+  },
+  injected_per_turn: {
+    rows: (db, w) => turnStarts(db, w).filter((r) => r.status === "ok" || r.status === "empty"),
+    reduce: (rows) => (rows.length ? { value: mean(rows.map((r) => r.injected)) } : na("no fresh retrieval in range")),
+  },
+  below_floor_share: {
+    rows: (db, w) => db.prepare(`select ci.injected, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
+        where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[],
+    reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.injected === 0) / rows.length } : na("no context items in range")),
+  },
+  judge_silent_rate: {
+    rows: decisionRows,
+    reduce: (rows) => {
+      const asked = judged(rows);
+      const value = ratio(count(asked, (r) => r.judge === "silent"), asked.length);
+      return value === null ? na("the judge was not asked in range") : { value, check: value };
+    },
+  },
+  judge_ms_p95: { rows: decisionRows, reduce: (rows) => p(judged(rows), (r) => r.judge_ms, 0.95, "the judge was not asked in range") },
+  save_outcome_mix: {
+    rows: decisionRows,
+    reduce: (rows) => (rows.length ? { value: rows.length, groups: shares(rows, (r) => r.outcome, ["created", "updated", "unchanged", "superseded", "scheduled", "invalid", "failed"]) } : na("no save decisions in range")),
+  },
+  reflection_failure_rate: {
+    rows: runRows,
+    reduce: (rows) => {
+      if (!rows.length) return na("no reflection runs in range");
+      const kind = (r: Row) => r.failure ?? (r.failed > 0 ? "partial" : "ok");
+      const groups = shares(rows, kind, ["parse", "save", "call", "partial"]);
+      return { value: count(rows, (r) => kind(r) !== "ok") / rows.length, groups, check: groups.parse };
+    },
+  },
+  memory_yield: {
+    rows: runRows,
+    reduce: (rows) => {
+      const ok = rows.filter((r) => r.failure === null);
+      return ok.length ? { value: mean(ok.map((r) => r.saved)) } : na("no successful reflection runs in range");
+    },
+  },
+  memory_baseline_win_rate: {
+    // the label lives on the annotation; Task 15's eval also writes it into detail_json, which is what this reads
+    rows: (db) => db.prepare(`select res.passed, er.at, e.version, json_extract(res.detail_json, '$.with_memory.usage_input') as with_input,
+          json_extract(res.detail_json, '$.without_memory.usage_input') as without_input, null as model, null as profile, null as project
+        from eval_results res join eval_runs er on er.id = res.eval_run_id left join engine_runs e on e.id = er.run_id
+        where json_extract(res.detail_json, '$.label') = 'memory_baseline'`).all() as Row[],
+    reduce: (rows) => {
+      if (!rows.length) return na("no memory_baseline eval results");
+      const latest = rows.reduce((a, b) => (b.at > a.at ? b : a)).version;
+      const mine = rows.filter((r) => r.version === latest);
+      const judgedRows = mine.filter((r) => r.passed !== null); // same and pending carry no verdict
+      if (!judgedRows.length) return na(`no judged memory_baseline case on version ${latest}`);
+      const better = count(judgedRows, (r) => r.passed === 1) / judgedRows.length;
+      const worse = count(judgedRows, (r) => r.passed === 0) / judgedRows.length;
+      const extra = mean(mine.filter((r) => r.with_input !== null && r.without_input !== null).map((r) => r.with_input - r.without_input));
+      return { value: better, groups: { better, worse, extra_input_tokens: extra }, check: worse - better };
+    },
+  },
+  memory_correction_rate: {
+    rows: (db, w) => [
+      ...(db.prepare(`select 'audit' as src, a.action, a.reason, a.at, json_extract(a.before_json, '$.project') as before_project,
+            json_extract(a.after_json, '$.state') as after_state, coalesce(json_extract(a.after_json, '$.project'), json_extract(a.before_json, '$.project')) as project,
+            coalesce(json_extract(a.before_json, '$.source_conversation_id'), json_extract(a.after_json, '$.source_conversation_id')) as reflected,
+            null as version, null as model, null as profile
+          from memory_audit a join memory_audit_meta am on am.audit_id = a.id where am.source in ('cli', 'dashboard', 'correction') and a.at >= ? and a.at < ?`)
+        .all(w.fromIso, w.toIso) as Row[]),
+      ...runRows(db, w).map((r) => ({ ...r, src: "run" })),
+    ],
+    reduce: (rows) => {
+      const saved = sum(rows.filter((r) => r.src === "run").map((r) => r.saved));
+      if (!saved) return na("no memory saved by reflection in range");
+      // one per user action: a restore audits both rows (the live one stays active), a move the chain (the live row is the active one),
+      // a delete or an undelete every row of its chain at one instant
+      let actions = 0;
+      const chains = new Set<string>();
+      for (const r of rows.filter((x) => x.src === "audit" && x.reflected !== null)) {
+        if (r.action === "remove" || (r.action === "restore" && r.reason === "undelete")) chains.add(`${r.action}|${r.at}`);
+        else if (r.action === "restore" && r.reason === null && r.after_state === "active") actions++;
+        else if (r.reason === "correction" && (r.action === "supersede" || r.action === "schedule")) actions++;
+        else if (r.action === "move" && r.after_state === "active" && r.before_project !== UNASSIGNED) actions++; // out of _unassigned is triage
+      }
+      const value = (actions + chains.size) / saved;
+      return { value, check: value };
+    },
+  },
+  unassigned_queue: {
+    rows: (db) => db.prepare("select project, state, null as version, null as model, null as profile from memories").all() as Row[],
+    reduce: (rows) => {
+      if (!rows.length) return na("no memories");
+      const value = count(rows, (r) => r.project === UNASSIGNED && r.state === "active");
+      return { value, check: value };
+    },
+  },
+  abandoned_turn_share: { rows: turnRows, reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.status === "abandoned") / rows.length } : na("no turns started in range")) },
+  stale_open_turns: {
+    // the state now, not the window: every turn
+    rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from requests r ${TURN_START_JOIN} ${ROW_JOINS}`).all() as Row[],
+    reduce: (rows) => {
+      if (!rows.length) return na("no turns");
+      const cutoff = new Date(Date.now() - DAY).toISOString();
+      const value = count(rows, (r) => r.status === "open" && r.at < cutoff);
+      return { value, check: value };
+    },
+  },
+  unjoined_tool_call_share: {
+    rows: (db, w) => db.prepare(`select tc.result_request_id, exists (select 1 from requests l where l.conversation_id = r.conversation_id and l.seq > r.seq) as later,
+          r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+        from tool_calls tc join requests r on r.id = tc.request_id ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[],
+    reduce: (rows) => {
+      const value = ratio(count(rows, (r) => r.result_request_id === null && r.later === 1), rows.length);
+      return value === null ? na("no tool calls in range") : { value, check: value };
+    },
+  },
+  switch_rate: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const alias = rows.filter((r) => r.origin === "client" && r.route_source === "alias");
+      const value = ratio(count(alias, (r) => r.switched_from !== null), alias.length);
+      return value === null ? na("no alias requests in range") : { value };
+    },
+  },
+  translation_fault_rate: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const translated = rows.filter((r) => r.translated === 1);
+      const value = ratio(count(translated, (r) => r.parse_fault !== null), translated.length);
+      return value === null ? na("no translated requests in range") : { value, check: value };
+    },
+  },
+  conversation_splits: {
+    rows: (db, w) => {
+      const pairs = splitPairs(db, w);
+      return (db.prepare(`select c.id, c.project, cm.profile, null as version, null as model from conversations c join conversation_meta cm on cm.conversation_id = c.id
+          where cm.profile is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[]).map((r) => ({ ...r, splits: count(pairs, (x) => x.b === r.id) }));
+    },
+    reduce: (rows) => (rows.length ? { value: sum(rows.map((r) => r.splits)), check: sum(rows.map((r) => r.splits)) } : na("no chat conversation started in range")),
+  },
+  first_message_collisions: {
+    rows: (db, w) => db.prepare(`select c.id, c.project, cm.profile, null as version, null as model,
+          exists (select 1 from conversation_meta o where o.profile = cm.profile and o.first_text_hash = cm.first_text_hash and o.conversation_id != c.id) as collides
+        from conversations c join conversation_meta cm on cm.conversation_id = c.id
+        where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[],
+    reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.collides === 1) } : na("no chat conversation started in range")),
+  },
+  flag_rate: {
+    rows: (db, w) => [
+      ...turnRows(db, w).map((r) => ({ ...r, src: "turn" })),
+      ...(db.prepare(`select 'flag' as src, a.label, null as version, null as model, coalesce(cm.profile, 'agent') as profile, c.project from annotations a
+          left join conversations c on c.id = case a.target_kind when 'conversation' then a.target_id when 'request' then (select conversation_id from requests where id = a.target_id)
+            when 'turn' then (select conversation_id from turns where id = a.target_id) end
+          left join conversation_meta cm on cm.conversation_id = c.id
+          where a.status = 'open' and a.created_at >= ? and a.created_at < ?`).all(w.fromIso, w.toIso) as Row[]),
+    ],
+    reduce: (rows) => {
+      const turns = count(rows, (r) => r.src === "turn");
+      if (!turns) return na("no turns started in range");
+      const flags = rows.filter((r) => r.src === "flag");
+      const groups: Record<string, number> = {};
+      for (const label of new Set(flags.map((f) => f.label as string))) groups[label] = (100 * count(flags, (f) => f.label === label)) / turns;
+      return { value: (100 * flags.length) / turns, groups };
+    },
+  },
+  dashboard_api_ms_p95: {
+    rows: (db, w) => db.prepare(`select json_extract(ev.json, '$.ms') as ms, e.version, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
+        where ev.kind = 'dashboard.timing' and ev.at >= ? and ev.at < ?`).all(w.fromIso, w.toIso) as Row[],
+    reduce: (rows) => {
+      const out = p(rows, (r) => r.ms, 0.95, "no dashboard API calls timed in range");
+      return { ...out, check: out.value };
+    },
+  },
+};
+
+function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefined, thresholds: Record<string, number>): MetricValue {
+  const def = DEFS[name];
+  if (!def) throw new Error(`unknown metric ${name}`);
+  const w = windowOf(r.from, r.to, r.tz);
+  const rows = def.rows(db, w);
+  const out = def.reduce(rows, { db, w });
+  const result: MetricValue = { value: out.value };
+  if (out.reason) result.reason = out.reason;
+  if (group) {
+    // grouped: the same reduction over each key's rows (a row without the key is "(none)")
+    const keys = new Map<string, Row[]>();
+    for (const row of rows) {
+      const k = row[group] == null ? "(none)" : String(row[group]);
+      const list = keys.get(k);
+      if (list) list.push(row);
+      else keys.set(k, [row]);
+    }
+    result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w }).value]));
+  } else if (out.groups) result.groups = out.groups;
+  const threshold = thresholds[name];
+  if (threshold !== undefined && out.check !== undefined) result.warn = out.check !== null && out.check > threshold;
+  return result;
+}
+
+/** Every §8 metric, by name: one function of (db, range, group) each, warnings at DEFAULT_THRESHOLDS. */
+export const METRICS: Record<string, (db: DatabaseSync, r: Range, group?: Group) => MetricValue> = Object.fromEntries(
+  Object.keys(DEFS).map((name) => [name, (db: DatabaseSync, r: Range, group?: Group) => compute(name, db, r, group, DEFAULT_THRESHOLDS)]),
+);
+
+const CACHE_MS = 60_000;
+const cache = new WeakMap<DatabaseSync, Map<string, { at: number; value: MetricValue }>>();
+
+/** A metric with `thresholds` over the defaults, cached 60 s per (name, range, tz, group, thresholds) and database (§11.2). */
+export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, thresholds?: Record<string, number>): MetricValue {
+  const key = JSON.stringify([name, r.from, r.to, r.tz, group ?? null, thresholds ?? null]);
+  const byDb = cache.get(db) ?? cache.set(db, new Map()).get(db)!;
+  const hit = byDb.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const value = compute(name, db, r, group, { ...DEFAULT_THRESHOLDS, ...thresholds });
+  byDb.set(key, { at: Date.now(), value });
+  return value;
+}

@@ -48,6 +48,7 @@ const ROUTES = [
   "/overview", "/overview?range=1d&tz=Asia/Jerusalem", "/overview?range=30d", "/inbox", "/conversations", "/conversations/cv_seed_1", "/requests/rq_seed_5",
   "/requests/rq_seed_5?full=1", "/memories", "/memories/mem_seed_1", "/reflection/runs", "/reflection/runs/ref_seed_0", "/cost", "/cost?group=model&range=30d",
   "/models", "/compare/groups/cg_seed_0", "/errors", "/annotations", "/annotations/export.jsonl", "/eval/runs", "/eval/runs/ev_run_seed", "/settings",
+  "/metrics", "/metrics?names=error_rate,cache_breaks&group=profile&range=30d&tz=Asia/Jerusalem",
 ];
 
 test("every §9.2 route answers on a seeded db; unknown route 404", async () => {
@@ -69,6 +70,14 @@ test("every §9.2 route answers on a seeded db; unknown route 404", async () => 
   const settings = (await c.api("/settings")).body;
   expect(settings.config.providers.anthropic).toEqual({ kind: "anthropic", url: expect.any(String), key: true }); // presence only
   expect(JSON.stringify(settings)).not.toContain("sk-ant-fake1");
+  const metrics = (await c.api("/metrics?range=30d")).body;
+  expect(Object.keys(metrics.metrics)).toHaveLength(33);
+  expect(metrics.metrics.agent_spend_usd.value).toBeGreaterThan(0);
+  expect(Object.keys((await c.api("/metrics?names=error_rate&group=profile&range=30d")).body.metrics.error_rate.groups)).toEqual(expect.arrayContaining(["agent", "librechat", "openwebui"]));
+  const inbox = (await c.api("/inbox")).body;
+  expect(inbox.threshold_breaches.every((b: Obj) => b.warn === true && typeof b.name === "string")).toBe(true);
+  expect(inbox.conversation_splits).toEqual(expect.any(Array));
+  expect((await c.api("/settings")).body.dashboard_api_ms_p95).toEqual(expect.objectContaining({ value: expect.any(Number) }));
   const exported = (await c.api("/annotations/export.jsonl")).text.trim().split("\n").map((l: string) => JSON.parse(l));
   expect(exported.length).toBe((c.db.prepare("select count(*) as n from annotations").get() as Obj).n);
   expect(exported.find((l: Obj) => l.annotation.target_kind === "request").request).toMatchObject({ delta: expect.any(Object), meta: expect.any(Object), context_items: expect.any(Array) });
@@ -136,6 +145,7 @@ test("each list: filters (client, profile, project, model, dates, has_error, has
     ["/conversations?limit=201", "limit"], ["/memories?limit=0", "limit"], ["/annotations?limit=201", "limit"], ["/reflection/runs?limit=x", "limit"],
     ["/conversations?cursor=nope", "cursor"], ["/conversations?has_error=maybe", "has_error"], ["/conversations?from=yesterday", "from"], ["/overview?tz=Mars/Base", "tz"],
     ["/overview?range=2d", "range"], ["/memories?state=gone", "state"], ["/cost?group=week", "group"], ["/memories?project=a&global=1", "project"],
+    ["/metrics?names=error_rate,nope", "names"], ["/metrics?group=day", "group"],
   ]) {
     const r = await c.api(path!);
     expect(r.status, path).toBe(400);

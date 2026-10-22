@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DashboardDeps } from "./http.ts";
+import { metric, METRICS, splitPairs } from "./metrics.ts";
 import * as q from "./queries.ts";
 import { addDays, dayStart } from "./spend.ts";
 
@@ -73,7 +74,18 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const p = parse(z.object({ range, tz }), query);
       return q.overview(db(), deps.config, q.rangeWindow(p.range, p.tz));
     }),
-    get("/inbox", () => q.inbox(db())),
+    get("/inbox", () => {
+      const w = q.rangeWindow("7d", deps.config.timezone);
+      const r = { from: w.from, to: w.to, tz: w.tz };
+      return {
+        ...q.inbox(db()),
+        threshold_breaches: Object.keys(METRICS).flatMap((name) => {
+          const v = metric(db(), name, r, undefined, deps.config.dashboard.thresholds);
+          return v.warn ? [{ name, ...v }] : [];
+        }),
+        conversation_splits: splitPairs(db(), w),
+      };
+    }),
     get("/conversations", (_, query) => {
       const p = parse(
         z.object({ client: text, profile: text, project: text, model: text, from: when(false), to: when(true), has_error: flag, has_flag: flag, min_cost: z.coerce.number().nonnegative().optional(), q: text, cursor, limit }),
@@ -123,6 +135,25 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     }),
     get("/eval/runs", () => q.evalRuns(db())),
     get("/eval/runs/:id", ({ id }) => found(q.evalRun(db(), id!), `eval run ${id}`)),
-    get("/settings", () => q.settings(db(), deps.config)),
+    get("/settings", () => {
+      const w = q.rangeWindow("30d", deps.config.timezone);
+      return { ...q.settings(db(), deps.config), dashboard_api_ms_p95: metric(db(), "dashboard_api_ms_p95", { from: w.from, to: w.to, tz: w.tz }) };
+    }),
+    get("/metrics", (_, query) => {
+      const p = parse(
+        z.object({
+          names: z.string().optional().transform((s, ctx) => {
+            const names = s ? s.split(",").filter(Boolean) : Object.keys(METRICS);
+            for (const n of names) if (!METRICS[n]) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `unknown metric ${n}` });
+            return names;
+          }),
+          range, tz, group: z.enum(["version", "profile", "model", "project"]).optional(),
+        }),
+        query,
+      );
+      const w = q.rangeWindow(p.range, p.tz);
+      const r = { from: w.from, to: w.to, tz: w.tz };
+      return { range: r, group: p.group ?? null, metrics: Object.fromEntries(p.names.map((n) => [n, metric(db(), n, r, p.group, deps.config.dashboard.thresholds)])) };
+    }),
   ];
 }
