@@ -205,3 +205,31 @@ test("an error embeddings row of a priced model is unknown but leaves unknownMod
   expect(r.lines[0]!.unknown).toBe(true);
   expect(r.unknownModels).toEqual([]);
 });
+
+// --- M5 Task 8: pricing reads the usage's format (F1) -----------------------------------------------
+
+test("chat_completions row with input 1000 and cache_read 800: priced 200 × in + 800 × cache_read (F1)", () => {
+  const r = priceRequests([row(1, { ...gpt, cache_read: 800 })], catalog);
+  // 200*0.25 + 200*2 + 800*0.025 = 470 µ$
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00047, 9);
+  expect(r.lines[0]!.usage).toEqual({ input: 1000, output: 200, cache_read: 800, cache_write: null }); // stored values stay as reported
+});
+
+test("translated messages row (served model openai-kind) with NULL cache_write: priced like chat_completions", () => {
+  const r = priceRequests([row(1, { served_model: "gpt-5-mini", served_provider: "openai", cache_read: 800, cache_write: null })], catalog);
+  expect(r.lines[0]!.computed).toBeCloseTo(0.00047, 9);
+  expect(r.lines[0]!.unknown).toBe(false);
+  expect(r.unknownModels).toEqual([]);
+});
+
+test("messages row on an anthropic-kind model with NULL cache_write stays unknown; input is not reduced", () => {
+  expect(priceRequests([row(1, { cache_write: null })], catalog).lines[0]!.unknown).toBe(true);
+  // 1000*2 + 200*10 + 9000*0.2 + 500*2.5 = 7050 µ$
+  expect(priceRequests([row(1)], catalog).lines[0]!.computed).toBeCloseTo(0.00705, 9);
+});
+
+test("a reported cost still wins on OpenAI usage with cached tokens (the M1 fixture total is pinned above, unchanged)", () => {
+  const r = priceRequests([row(1, { served_model: "gpt-5-mini", cache_read: 800, cache_write: null, cost_usd: 0.01 })], catalog);
+  expect(r.lines[0]).toMatchObject({ reported: 0.01, unknown: false });
+  expect(r.agent).toBe(0.01);
+});

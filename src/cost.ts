@@ -9,9 +9,14 @@ const usageOf = (r: RequestRow): Usage => ({ input: r.usage_input, output: r.usa
 
 /** Usage fields an OpenAI-format row never carries (D1): priced as 0 once its usage frame arrived (or always, for the price-gap check), still NULL in storage and on the table. */
 const NO_FIELD: Record<string, (keyof Usage)[]> = { chat_completions: ["cache_read", "cache_write"], embeddings: ["output", "cache_read", "cache_write"] };
-function pricedUsage(r: RequestRow, always = false): Usage {
+/** The endpoint whose usage format the row carries: a messages row served by an openai-kind catalog model was translated, so its usage is OpenAI's. */
+const usageFormat = (r: RequestRow, catalog: Catalog) =>
+  r.endpoint === "messages" && catalog.has(r.served_model) && catalog.resolve(r.served_model, "anthropic").provider.kind === "openai" ? "chat_completions" : r.endpoint;
+function pricedUsage(r: RequestRow, format: string, always = false): Usage {
   const u = usageOf(r);
-  if (always || u.input !== null) for (const k of NO_FIELD[r.endpoint] ?? []) u[k] ??= 0;
+  const none = NO_FIELD[format];
+  if (always || u.input !== null) for (const k of none ?? []) u[k] ??= 0;
+  if (none && u.input !== null) u.input -= u.cache_read ?? 0; // F1: OpenAI's prompt_tokens includes the cached tokens, priced once at cache_read
   return u;
 }
 
@@ -33,12 +38,13 @@ export function priceRequests(rows: RequestRow[], catalog: Catalog, override?: P
     if (r.endpoint === "count_tokens") continue; // a token count has no usage and is never spend
     const price = catalog.price(r.served_model);
     const usage = usageOf(r);
-    const priced = pricedUsage(r);
+    const format = usageFormat(r, catalog);
+    const priced = pricedUsage(r, format);
     const merged = override ? { ...price, ...override } : price;
     const computed = compute(priced, merged);
     const reported = r.cost_usd;
     const cost = reported ?? computed;
-    if (reported === null && priceGap(pricedUsage(r, true), merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
+    if (reported === null && priceGap(pricedUsage(r, format, true), merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
     if (cost !== null) result[r.origin === "commons" ? "overhead" : "agent"] += cost;
   }
