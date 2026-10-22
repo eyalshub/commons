@@ -160,7 +160,9 @@ test("compare with an OpenAI body to an anthropic-kind model → commons.format_
   const { id } = c.db.prepare("select id from requests where endpoint = 'chat_completions'").get() as Obj;
   const rows = () => (c.db.prepare("select count(*) as n from requests").get() as Obj).n;
   const before = rows();
+  c.config.dashboard.daily_spend_cap_usd = 0; // the format rule is reported first, even when the cap would refuse too
   const r = await c.post("/compare", { request_id: id, models: ["claude-sonnet-4-5"], body: "client" });
+  c.config.dashboard.daily_spend_cap_usd = 1;
   expect(r.status).toBe(409);
   expect(r.body.error).toMatch(/^commons\.format_mismatch: /);
   expect(rows()).toBe(before);
@@ -240,6 +242,28 @@ test("memory_baseline: two calls with identical parameters, one body with the me
   expect(Object.keys(hidden.detail).sort()).toEqual(["a", "b", "label", "model"]);
   expect(JSON.stringify(hidden)).not.toMatch(/with_memory|without_memory|order|memory_ids/);
 
+  // no other GET tells the arms apart before the verdict: no block, no per-arm usage, cost or duration (review round 1)
+  const armIds = (c.db.prepare("select id from requests where purpose = 'dashboard.eval' order by seq").all() as Obj[]).map((r) => r.id as string);
+  expect([...armIds].sort()).toEqual([stored.with_memory.request_id, stored.without_memory.request_id].sort());
+  const leaks = async () => {
+    const out: string[] = [];
+    const conv = (await c.get(`/conversations/${turnA.conversation_id}`)).body;
+    const armRows = [...conv.unturned, ...conv.turns.flatMap((t: Obj) => t.requests)].filter((r: Obj) => armIds.includes(r.id));
+    if (armRows.length !== 2 || armRows.some((r: Obj) => r.usage_input !== null || r.cost !== null || r.duration_ms !== null || !r.hidden)) out.push("conversation usage");
+    for (const id of armIds) {
+      const detail = await c.get(`/requests/${id}`);
+      const full = await c.get(`/requests/${id}?full=1`);
+      const forwarded = await c.get(`/requests/${id}/forwarded`);
+      if ([detail.body, full.body, forwarded.body].some((b) => JSON.stringify(b).includes("commons_memory"))) out.push(`${id}: block`);
+      if (detail.body.request.usage_input !== null || detail.body.request.duration_ms !== null || detail.body.request.cost !== null) out.push(`${id}: usage`);
+      if (forwarded.status === 200) out.push(`${id}: forwarded`);
+    }
+    if (JSON.stringify((await c.get("/cost?group=purpose&range=1d")).body.unknown).includes("usage")) out.push("cost");
+    return out;
+  };
+  expect(await leaks()).toEqual([]);
+  expect((await c.get(`/requests/${armIds[0]}`)).body.request.hidden).toMatch(/memory_baseline arm/);
+
   // "A better": passed 1 when A was the with-memory arm, else 0; then everything shows
   expect((await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { passed: 1 })).status).toBe(400); // a baseline verdict is a, b or same
   const judged = await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { verdict: "a", note: "A is more specific" });
@@ -247,6 +271,10 @@ test("memory_baseline: two calls with identical parameters, one body with the me
   const expected = stored.order[0] === "with" ? 1 : 0;
   expect(judged.body).toMatchObject({ passed: expected, detail: { verdict: "a", note: "A is more specific", order: stored.order } });
   expect((await c.get(`/eval/runs/${run.body.evalRunId}`)).body.results[0].detail).toHaveProperty("with_memory");
+  const withArm = await c.get(`/requests/${stored.with_memory.request_id}`);
+  expect(withArm.body.request.usage_input).toBe(stored.with_memory.usage_input);
+  expect(withArm.body.request_body.text).toContain("commons_memory");
+  expect(JSON.stringify((await c.get(`/requests/${stored.with_memory.request_id}?full=1`)).body)).toContain("commons_memory");
   expect(c.db.prepare("select passed from eval_runs").get()).toEqual({ passed: expected });
   const same = await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { verdict: "same" });
   expect(same.body.passed).toBeNull();

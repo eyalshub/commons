@@ -297,8 +297,19 @@ function errorsOf(db: DatabaseSync, ids: string[]): Map<string, Record<string, u
   return new Map(rows.map((r) => [r.request_id, r]));
 }
 
+/** Why a row is hidden: it is a memory_baseline arm whose case awaits a verdict (§13 step 5). */
+export const BLIND_ARM = "a memory_baseline arm awaiting its verdict: body, usage, cost and duration are hidden until POST eval/results";
+/** The request ids of memory_baseline arms whose case has no verdict yet: their body, usage, cost or duration would tell which answer had the memory. */
+export function blindArms(db: DatabaseSync): Set<string> {
+  const rows = db.prepare(`select json_extract(res.detail_json, '$.with_memory.request_id') as w, json_extract(res.detail_json, '$.without_memory.request_id') as wo
+      from eval_results res join annotations a on a.id = res.annotation_id where a.label = 'memory_baseline' and json_extract(res.detail_json, '$.verdict') is null`).all() as { w: string | null; wo: string | null }[];
+  return new Set(rows.flatMap((r) => [r.w, r.wo]).filter((x): x is string => x !== null));
+}
+const BLINDED = { usage_input: null, usage_output: null, cache_read: null, cache_write: null, cost_usd: null, cost: null, cost_reported: false, cost_unknown_reason: null, first_byte_ms: null, duration_ms: null, cache_break: false, hidden: BLIND_ARM };
+
 function timeline(db: DatabaseSync, rows: Record<string, any>[]): Record<string, any>[] {
   const ids = rows.map((r) => r.id);
+  const blind = blindArms(db);
   const costs = costOf(rows as CostedRow[]);
   const items = contextItemsOf(db, ids);
   const errors = errorsOf(db, ids);
@@ -314,6 +325,7 @@ function timeline(db: DatabaseSync, rows: Record<string, any>[]): Record<string,
       cost: c?.cost ?? null, cost_reported: c?.reported ?? false, cost_unknown_reason: c?.reason ?? null,
       cache_break: !!before && isCacheBreak(before as never, r as never),
       context_items: items.get(r.id) ?? [], error: errors.get(r.id) ?? null,
+      ...(blind.has(r.id) ? BLINDED : {}),
     };
   });
 }
@@ -362,9 +374,10 @@ export function requestDetail(db: DatabaseSync, id: string) {
   if (!row) return null;
   const { request_json, response_json, delta_json: _delta, ...rest } = row;
   const [request] = timeline(db, [rest]);
+  const hidden = !!request!.hidden;
   return {
     request: { ...request, delta: parseJson(row.delta_json ?? null) },
-    request_body: cut(request_json), response_body: cut(response_json),
+    request_body: hidden ? null : cut(request_json), response_body: hidden ? null : cut(response_json),
     events: db.prepare("select id, at, kind, code, owner, retry, message, json from events where request_id = ? order by at").all(id),
     tool_calls: db.prepare("select tool_use_id, name, arguments_json, result_request_id, result_text from tool_calls where request_id = ? order by tool_use_id").all(id),
   };
@@ -373,6 +386,7 @@ export function requestDetail(db: DatabaseSync, id: string) {
 /** The whole masked bodies as one JSON document (?full=1). */
 export function requestBodies(db: DatabaseSync, id: string): string | null {
   const row = db.prepare("select request_json, response_json from requests where id = ?").get(id) as { request_json: string | null; response_json: string | null } | undefined;
+  if (row && blindArms(db).has(id)) return JSON.stringify({ hidden: BLIND_ARM });
   return row ? `{"request":${row.request_json ?? "null"},"response":${row.response_json ?? "null"}}` : null;
 }
 

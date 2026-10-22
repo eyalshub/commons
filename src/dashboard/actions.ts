@@ -208,6 +208,15 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       }
       const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
       const models = [...new Set(p.models)];
+      // M5's format rule first, so a mismatch is reported as such even when the cap would refuse too (runCompare checks it again)
+      const mismatched = models.filter((m) => {
+        try {
+          return format === "openai" && catalog.resolve(m, format).provider.kind === "anthropic";
+        } catch {
+          return false; // an unresolvable name is runCompare's refusal
+        }
+      });
+      if (mismatched.length) throw new ApiError(409, `commons.format_mismatch: ${mismatched.join(", ")}: served by an anthropic provider; OpenAI bodies are not translated`);
       // the body that will be sent, for its size and max_tokens (none stored: runCompare refuses before any call)
       const sent = forwarded ?? (JSON.parse((db.prepare("select request_json from requests where id = ?").get(p.request_id) as { request_json: string | null }).request_json ?? "null") as Obj | null);
       charge(bodyParts(models, format, sent, r.chars ?? 0));

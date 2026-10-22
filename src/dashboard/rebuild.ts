@@ -6,13 +6,13 @@ import { personText } from "../turns.ts";
 
 type Row = { at: string; endpoint: string; conversation_id: string; served_model: string; request_json: string | null; delta_json: string | null; translated: number | null };
 type Failed = { ok: false; reason: string };
-/** The client's body with its memory blocks, in the client's format: what compare and the memory_baseline eval send on. */
+/** The client's body with its memory blocks, in the client's format: what compare and the memory_baseline eval send on. `memoryIds`: every memory of the blocks re-inserted. */
 export type ClientBody = { ok: true; body: Record<string, unknown>; format: Format; servedModel: string; translated: boolean | null; memoryIds: string[] };
 
 /**
  * The client's body (masked as stored) with every context block of its conversation re-inserted as applyContext does. A block counts when
  * it was stored by the request's `at`, or when it is this request's own retrieval (status ok or cached): a request stores its block after it
- * arrived. `memoryIds` are the request's own injected memories.
+ * arrived. `memoryIds` are the memories of every block re-inserted (earlier turns' and the request's own).
  */
 export function rebuildClientBody(db: DatabaseSync, requestId: string): ClientBody | Failed {
   const row = db
@@ -25,6 +25,7 @@ export function rebuildClientBody(db: DatabaseSync, requestId: string): ClientBo
   let body = JSON.parse(row.request_json) as Record<string, unknown>;
   const context = (JSON.parse(row.delta_json ?? "null") as { context?: { status?: string; items?: string[] } } | null)?.context;
   const own = context?.status === "ok" || context?.status === "cached";
+  const memoryIds = new Set<string>();
   if (context) {
     // applyContext ran (memory on, not a side call): the newest user message's key, after trailing system messages, as deltaOf finds it
     const messages = (Array.isArray(body.messages) ? body.messages : []) as { role?: string; content?: unknown }[];
@@ -32,13 +33,17 @@ export function rebuildClientBody(db: DatabaseSync, requestId: string): ClientBo
     while (end > 0 && messages[end - 1]!.role === "system") end--;
     const ownKey = own ? turnKey(personText(messages[end - 1]?.content)) : null;
     const blocks = new Map(
-      (db.prepare("select turn_key, block, created_at from context_blocks where conversation_id = ?").all(row.conversation_id) as { turn_key: string; block: string; created_at: string }[])
+      (db.prepare("select turn_key, block, item_ids, created_at from context_blocks where conversation_id = ?").all(row.conversation_id) as { turn_key: string; block: string; item_ids: string; created_at: string }[])
         .filter((b) => b.created_at <= row.at || b.turn_key === ownKey)
-        .map((b) => [b.turn_key, b.block]),
+        .map((b) => [b.turn_key, b]),
     );
-    body = withStoredBlocks(body, format, (key) => blocks.get(key));
+    body = withStoredBlocks(body, format, (key) => {
+      const b = blocks.get(key);
+      if (b?.block) for (const id of JSON.parse(b.item_ids) as string[]) memoryIds.add(id);
+      return b?.block;
+    });
   }
-  return { ok: true, body, format, servedModel: row.served_model, translated: row.translated === null ? null : row.translated === 1, memoryIds: own ? (context!.items ?? []) : [] };
+  return { ok: true, body, format, servedModel: row.served_model, translated: row.translated === null ? null : row.translated === 1, memoryIds: [...memoryIds] };
 }
 
 /** §9.5: what the provider received, from stored data only: the client body with its blocks, then prepareBody's model, provider edits and translation. */

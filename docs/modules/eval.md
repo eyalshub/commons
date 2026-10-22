@@ -17,7 +17,7 @@ From `src/context.ts` (used by the dashboard and eval; `applyContext` itself, by
 
 From `src/dashboard/rebuild.ts`:
 - `rebuildForwarded(db, catalog, requestId)` (as pinned): `{ ok: true, body }` equal to the bytes `forward` sent (`JSON.stringify(body)`), or `{ ok: false, reason }`: request not found; no stored body (`store_bodies` not full); an embedding row; the catalog no longer resolves the served model, or resolves it to another provider kind than `request_meta.translated` records.
-- `rebuildClientBody(db, requestId)`: the same body before `prepareBody` (client format, with its memory blocks), plus `format`, `servedModel`, `translated`, `memoryIds` (the request's own injected memories). Compare and `memory_baseline` send this, since `send` translates per target model.
+- `rebuildClientBody(db, requestId)`: the same body before `prepareBody` (client format, with its memory blocks), plus `format`, `servedModel`, `translated`, `memoryIds` (the memories of every block re-inserted: earlier turns' and the request's own; review round 1). Compare and `memory_baseline` send this, since `send` translates per target model.
 
 From `src/eval.ts`:
 - `type EvalDeps = { db, context: ContextDeps, reflect: ReflectDeps, compare: CompareDeps, runId }` (as pinned).
@@ -28,7 +28,7 @@ From `src/eval.ts`:
 | `missed_memory` | `previewSearch(alreadyMasked)` on the request's stored (masked) turn text, the conversation's project | 1 when `ref_id` is injected, else 0 | `ref_id`, `embedder`, `injected` |
 | `wrong_memory_injected` | same | 1 when `ref_id` is not injected | same |
 | `memory_wrong`, `memory_should_not_exist` | the memory's first save decision with a `reflection_run_id`; `dryRun` over that run's `from_turn..to_turn`; the run's conversation's judge on each returned item vs the flagged memory (the deleted row's last audit value if it was deleted) | 0 when any verdict is `same`; null when the judge was silent on any (never a pass) or the reply did not parse; else 1 | `memory_id`, `reflection_run_id`, `from_turn`, `to_turn`, `items`, `verdicts` |
-| `memory_baseline` | `rebuildClientBody` (with memory) and the stored `request_json` (without), each sent once on the served model with `send` (purpose `eval`), in a random order | null until a verdict | `model`, `memory_ids`, `order` (`["with","without"]` or reversed), `a` / `b` (`answer`, `error`), `with_memory` / `without_memory` (`usage_input`, `usage_output`, `cache_read`, `cache_write`, `cost`, `ms`, `error`) |
+| `memory_baseline` | `rebuildClientBody` (with memory) and the stored `request_json` (without), each sent once on the served model with `send` (purpose `eval`), in a random order | null until a verdict | `model`, `memory_ids`, `order` (`["with","without"]` or reversed), `a` / `b` (`answer`, `error`), `with_memory` / `without_memory` (`request_id` of the arm's row, `usage_input`, `usage_output`, `cache_read`, `cache_write`, `cost`, `ms`, `error`) |
 | `bad_answer`, `wrong_model`, `too_expensive`, `slow` | `runCompare` on `rebuildClientBody`'s body across the models of the flag's `compare_group` (else the served model) | null until a verdict | `models`, `compare_group`, `lines` |
 | `good_example`, `other`, a request label on another target | none | null | `na`, `reason` |
 
@@ -73,4 +73,5 @@ Prints `Tests  34 passed (34)`. The rebuild tests replay the claude-code fixture
 
 - **Stage 6 (Annotations & eval page):** `GET eval/runs/:id` returns each result's `detail`; a `memory_baseline` case without a verdict shows only `{ label, model, a, b }` (the arm, order, usage and memory ids are hidden); after `POST eval/results/:eval_run_id/:annotation_id` with `{ verdict: "a" | "b" | "same", note? }` the whole detail shows. Other pending cases take `{ passed: 1 | 0 | null, note? }`. n/a cases carry `na: true` and `reason`.
 - The Inbox's baseline sample (`inbox.baseline_sample`) gives request ids to flag with `memory_baseline`; `POST eval { annotation_ids }` runs them.
+- **The arms' own rows are blind too** (review round 1): until the verdict, `GET conversations/:id`, `requests/:id` (and `?full=1`) show those two rows with no body, usage, cost or duration and `hidden` set (`queries.ts` `blindArms`, `BLIND_ARM`); `requests/:id/forwarded` is 409 with that reason.
 - Export lines keep `request` as stage 3a shaped it and add `target`, `label`, `ref_id`, `note`, `rebuild`.

@@ -207,8 +207,9 @@ const DEFS: Record<string, Def> = {
   embed_timeout_rate: {
     rows: requestRows,
     reduce: (rows) => {
-      // request-path embeddings: own calls in the client's conversation, outside reflection; every failed one counts, timed out or not
-      const mine = rows.filter((r) => r.origin === "commons" && r.purpose === "embedding" && r.reflection_run_id === null && r.conversation_id !== "cv_commons");
+      // request-path embeddings: own calls in the client's conversation, outside reflection; every failed one counts, timed out or not.
+      // cv_commons (the CLI's) and cv_dashboard (preview, eval) embeddings are not the request path; they stay overhead
+      const mine = rows.filter((r) => r.origin === "commons" && r.purpose === "embedding" && r.reflection_run_id === null && r.conversation_id !== "cv_commons" && r.conversation_id !== "cv_dashboard");
       const value = ratio(count(mine, (r) => r.ok === 0), mine.length);
       return value === null ? na("no request-path embeddings in range") : { value, check: value };
     },

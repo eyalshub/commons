@@ -104,6 +104,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       return found(q.requestDetail(db(), id!), `request ${id}`);
     }),
     get("/requests/:id/forwarded", ({ id }) => {
+      if (q.blindArms(db()).has(id!)) throw new ApiError(409, q.BLIND_ARM);
       const out = rebuildForwarded(db(), deps.catalog, id!);
       if (out.ok) return out.body;
       throw new ApiError(out.reason.endsWith("not found") ? 404 : 409, out.reason);

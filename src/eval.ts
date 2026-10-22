@@ -100,15 +100,19 @@ async function reflection(deps: EvalDeps, a: Annotation, base: Detail): Promise<
 /** One arm's figures, priced as `commons cost` prices (reported cost first, else the catalog). */
 async function arm(deps: EvalDeps, conversationId: string, model: string, format: "anthropic" | "openai", body: Record<string, unknown>) {
   const own = { catalog: deps.compare.catalog, store: deps.compare.store, conversationId, log: deps.compare.log, ...(deps.compare.purposePrefix ? { purposePrefix: deps.compare.purposePrefix } : {}) };
+  const seqOf = () => (deps.db.prepare("select coalesce(max(seq), 0) as n from requests where conversation_id = ?").get(conversationId) as { n: number }).n;
+  const before = seqOf();
+  // the arm's own row (send writes one unless it refuses first), so GETs can hide it until the verdict
+  const rowId = () => (deps.db.prepare("select id from requests where conversation_id = ? and seq > ? and origin = 'commons' order by seq limit 1").get(conversationId, before) as { id: string } | undefined)?.id ?? null;
   try {
     const c = await send(own, { model, format, body, purpose: "eval", timeoutMs: deps.compare.timeoutMs ?? CALL_MS });
     const row = { endpoint: "messages", origin: "commons", purpose: "eval", served_model: c.model, cost_usd: c.costUsd, usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, price_json: null } as unknown as PricedRow;
     const line = priceRequests([row], deps.compare.catalog).lines[0]!;
-    const usage = { usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, cost: line.unknown ? null : (line.reported ?? line.computed), ms: c.ms, error: null };
+    const usage = { request_id: rowId(), usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, cost: line.unknown ? null : (line.reported ?? line.computed), ms: c.ms, error: null };
     return { answer: c.text, usage };
   } catch (e) {
     const code = (e as { code?: string }).code ?? messageOf(e);
-    return { answer: "", usage: { usage_input: null, usage_output: null, cache_read: null, cache_write: null, cost: null, ms: null, error: code } };
+    return { answer: "", usage: { request_id: rowId(), usage_input: null, usage_output: null, cache_read: null, cache_write: null, cost: null, ms: null, error: code } };
   }
 }
 
@@ -116,7 +120,7 @@ async function arm(deps: EvalDeps, conversationId: string, model: string, format
 async function baseline(deps: EvalDeps, a: Annotation, requestId: string, base: Detail): Promise<Outcome> {
   const client = rebuildClientBody(deps.db, requestId);
   if (!client.ok) return na(a.label, client.reason);
-  if (!client.memoryIds.length) return na(a.label, "no memory was injected into this request: both arms would be the same body");
+  if (!client.memoryIds.length) return na(a.label, "no memory block is in this request: both arms would be the same body");
   const row = deps.db.prepare("select conversation_id, request_json from requests where id = ?").get(requestId) as { conversation_id: string; request_json: string };
   const order = Math.random() < 0.5 ? ["with", "without"] : ["without", "with"];
   const arms: Record<string, Awaited<ReturnType<typeof arm>>> = {};

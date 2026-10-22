@@ -57,7 +57,7 @@ What the main answers hold:
 - `settings`: config with `key` / `token` booleans only, engine runs, every table's rows, `storage`, `dashboard_api_ms_p95`; with `?sizes=1` also each table's bytes (`dbstat`, when compiled in), else `bytes: null`.
 - `requests/:id/forwarded` (3b): the rebuilt body as JSON (`eval.md`); 404 for an unknown request, 409 with the reason when it cannot be rebuilt (`store_bodies` not full, an embedding row, a catalog change).
 - `memories/preview?q&project` (3b): `{ items }`, the request path's hits then up to 8 below-floor rows, each with `injected` (false below the floor) and `has_embedding` instead of the vector; 504 when the search misses the 300 ms budget.
-- `eval/runs/:id` (3b): a `memory_baseline` result without a verdict shows `detail: { label, model, a, b }` only.
+- `eval/runs/:id` (3b): a `memory_baseline` result without a verdict shows `detail: { label, model, a, b }` only; the two arm rows themselves are blind until then in every timeline and in `requests/:id` (no body, usage, cost, duration; `hidden` names why), and their `forwarded` is 409 (review round 1).
 
 ## 3. Decisions not in the plan, and why
 
@@ -83,6 +83,7 @@ Stage 3b:
 - **How dashboard calls are counted:** `OwnCallDeps.purposePrefix` (new, optional) prefixes a call's purpose. Calls in `cv_dashboard` (add, correct, preview, the eval's preview embeddings) keep their purpose (`embedding` as §9.4 writes it, `judge`); calls in a client conversation (compare, the eval's arms and compare, reflection run and dry run) are `dashboard.<purpose>` (`dashboard.compare`, `dashboard.eval`, `dashboard.reflection`, `dashboard.judge`, `dashboard.embedding`). For reflection, `serve` builds a second `WorkerDeps` with the prefix (`workerDeps(…, DASHBOARD_PURPOSE)` in `cli.ts`) and passes that one as `DashboardDeps.worker`; the background worker keeps the plain one. `CompareDeps.purposePrefix` does the same for `runCompare`, and `send` takes purpose `eval`.
 - **`GET memories/preview` writes an own-call row** when an embedder is configured (§9.4 records the preview's embedding): the one GET that writes, besides timing events. The "GET never writes" security test runs it without an embedder (keyword search, no row).
 - **Status codes:** store refusals keep the store's message (`… not found` 404, others 409); a spend refusal is 409 (the UI shows the reason); a model call failing inside reflection 502 with its code; the preview missing the 300 ms budget 504.
+- **`compare` checks M5's format rule before the spend cap** (review round 1), so a mismatch is reported as such even when the cap would refuse too.
 - **`POST eval` needs memory enabled** (it takes the reflection deps from `DashboardDeps.worker`), also for a selection of compare labels only; 409 otherwise.
 - **`settings` table sizes only with `?sizes=1`** (carried point): `dbstat` walks every page (1.8 s at 600 MB), so a Settings load reads row counts only and the page asks for sizes on demand.
 - **The two read routes stage 3a left** (`requests/:id/forwarded`, `memories/preview`) are in `readRoutes`; `test/dashboard-security.test.ts` and `test/dashboard-api.test.ts` were edited for them (the forwarded route's seeded id, the preview's `q`), and the security test's empty POST now gets 400 from the route's validation where it got 404.

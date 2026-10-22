@@ -239,6 +239,11 @@ test("latency, context, embedding, switch, translation and tool-call metrics fro
   // commons_ms 10, 20, 30, 40, 350 → 350 > 300; parts p95: identity [1,2,3,1,4] → 4, route [2,1,1,1,3] → 3, context [5,7,3,300] → 300
   expect(m(db, "commons_added_ms_p95")).toEqual({ value: 350, groups: { identity: 4, route: 3, context: 300 }, warn: true });
   expect(m(db, "context_ms_p95")).toEqual({ value: 300 });
+  // a failed dashboard preview embedding (cv_dashboard) is overhead, not the request path: left out
+  db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_dashboard', 'commons', 'commons', '2026-10-01T11:04:00Z', '2026-10-01T11:04:00Z')").run();
+  db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms)
+    values ('d1', 'cv_dashboard', 1, '2026-10-01T11:04:00Z', 'embeddings', 'commons', 'embedding', 'gpt', 'gpt', 'openai', 0, 1)`).run();
+  db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values ('d1', 'run_a', 0, 'openai')").run();
   // request-path embeddings c2 (ok), c3 (failed) → 1 / 2
   expect(m(db, "embed_timeout_rate")).toEqual({ value: 0.5, warn: true });
   // alias requests a2, a3; a3 switched → 1 / 2
