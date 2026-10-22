@@ -743,3 +743,16 @@ test("cli: reflect still names memory.reflection_model when its key is unset (ke
   const r = await runAsync(dir, "reflect", "--now", "cv_one");
   expect([r.status, r.stderr.trim()]).toEqual([1, "memory.reflection_model claude-haiku-5: $COMMONS_TEST_REFLECT_KEY is not set"]);
 });
+
+test("commons memory add/delete/restore/move write meta source cli and add writes a save decision source cli", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const id = idOf(add(dir, "--title", "deploy window", "--content", "Tuesdays", "--global").stdout);
+  expect(run(dir, "memory", "move", id, "--project", "shop").status).toBe(0);
+  expect(run(dir, "memory", "delete", id).status).toBe(0);
+  expect(run(dir, "memory", "restore", id).status).toBe(0);
+  const audit = dbRows<{ action: string; source: string | null }>(dir, "select a.action, m.source from memory_audit a left join memory_audit_meta m on m.audit_id = a.id order by a.rowid");
+  expect(audit).toEqual([{ action: "insert", source: "cli" }, { action: "move", source: "cli" }, { action: "remove", source: "cli" }, { action: "restore", source: "cli" }]);
+  const decisions = dbRows<Record<string, unknown>>(dir, "select d.source, d.outcome, d.memory_id, r.command from save_decisions d join engine_runs r on r.id = d.run_id");
+  expect(decisions).toEqual([{ source: "cli", outcome: "created", memory_id: id, command: "memory add" }]);
+});

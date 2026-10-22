@@ -15,7 +15,7 @@ import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
 import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "./llm.ts";
 import type { ReflectionRun } from "./memory/reflect.ts";
-import { makeJudge, saveMemory, type Judge } from "./memory/save.ts";
+import { makeJudge, saveMemory, writeDecision, type DecisionRecord, type Judge } from "./memory/save.ts";
 import { searchMemories } from "./memory/search.ts";
 import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
 import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from "./memory/worker.ts";
@@ -90,7 +90,7 @@ function openRun(config: Config, dbPath: string, opts: ReturnType<typeof storage
   const db = openDb(dbPath);
   const run = command === "serve" ? startRun(db, config, "serve", null) : startRun(db, config, "cli", command === "memory" ? `memory ${arg}` : command!);
   const store = new RecordStore(db, { ...opts, runId: run.id });
-  return { db, store, sink: eventSink(db, run.id, (t) => store.mask(t)) };
+  return { db, store, runId: run.id, sink: eventSink(db, run.id, (t) => store.mask(t)) };
 }
 
 /** A stderr JSON line for any log line; a TypedError is also an event. */
@@ -116,7 +116,7 @@ function serve(): void {
   if (keyless) fail(keyless);
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
-  const { db, store, sink } = openRun(config, dbPath, opts);
+  const { db, store, runId, sink } = openRun(config, dbPath, opts);
   const catalog = new Catalog(config);
   const log = sink.log;
   // shortcut: request-path embeddings are recorded under cv_commons, not the conversation they served; EmbedOf carries no conversation id
@@ -134,7 +134,7 @@ function serve(): void {
   });
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
-    if (config.memory.enabled) startWorker(workerDeps(config, store, sink));
+    if (config.memory.enabled) startWorker(workerDeps(config, store, sink, runId));
     const port = (server.address() as AddressInfo).port;
     console.log(
       `commons listening on http://localhost:${port}\n` +
@@ -198,21 +198,22 @@ function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversat
 }
 
 /** The reflection worker's deps for `serve` and `reflect`: every own call bound to the conversation it serves (maintenance's to cv_commons); log lines to stderr as JSON, errors and maintenance also as events. */
-function workerDeps(config: Config, records: RecordStore, sink: EventSink): WorkerDeps {
+function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId: string): WorkerDeps {
   const { db } = records;
   const log = lineLog(sink);
   const today = () => new Date().toISOString().slice(0, 10);
   const store = new MemoryStore(db, (t) => records.mask(t));
+  const onDecision = (d: DecisionRecord) => writeDecision(db, runId, d);
   const save = (conversationId: string) => {
     const { embedOf, judge } = ownCalls(config, records, sink, conversationId);
-    return { embedOf, judge, today, log };
+    return { embedOf, judge, today, log, onDecision };
   };
   return {
     reflect: {
       db,
       ask: (conversationId, system, user) =>
         complete(ownCalls(config, records, sink, conversationId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
-      saveDeps: (conversationId) => ({ store, ...save(conversationId) }),
+      saveDeps: (conversationId) => ({ store, ...save(conversationId), source: "reflection" }),
       model: config.memory.reflection_model,
       maxMemories: config.memory.max_memories_per_pass,
       today,
@@ -257,8 +258,8 @@ async function reflect(): Promise<void> {
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
   try {
-    const { db, store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
-    const deps = workerDeps(config, records, sink);
+    const { db, store: records, runId, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const deps = workerDeps(config, records, sink, runId);
     const maintenance = async () => {
       const m = await maintain(db, deps.save, deps.reflect.today(), deps.log, deps.event);
       sink.event({ kind: "maintenance", code: "maintenance.done", json: m });
@@ -294,7 +295,7 @@ async function memory(): Promise<void> {
   const must = (store: MemoryStore, memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
   const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
   try {
-    const { store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const { store: records, runId, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
     const store = new MemoryStore(records.db, (t) => records.mask(t));
     switch (sub) {
       case "list": {
@@ -319,20 +320,20 @@ async function memory(): Promise<void> {
         if (!KINDS.includes(kind)) return fail(`--kind: ${kind} is not one of ${KINDS.join(", ")}`);
         if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)) || new Date(from).toISOString().slice(0, 10) !== from)) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
         const d = await saveMemory(
-          { store, ...ownCalls(config, records, sink), today: () => new Date().toISOString().slice(0, 10), log: () => {} },
+          { store, ...ownCalls(config, records, sink), today: () => new Date().toISOString().slice(0, 10), log: () => {}, source: "cli", onDecision: (d) => writeDecision(records.db, runId, d) },
           { kind: kind as MemoryKind, title, content, project, ...(from ? { valid_from: from } : {}) },
         );
         return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);
       }
       case "delete":
         must(store, id!);
-        return console.log(`deleted ${store.remove(id!, "cli").join(" ")}`);
+        return console.log(`deleted ${store.remove(id!, "cli", "cli").join(" ")}`);
       case "restore":
         // a row still here is a superseded value to swap back; a missing one is a delete to undo
-        if (store.get(id!)) return console.log(`restored ${store.restore(id!).id}`);
-        return console.log(`undeleted ${store.undelete(id!).map((r) => r.id).join(" ")}`);
+        if (store.get(id!)) return console.log(`restored ${store.restore(id!, "cli").id}`);
+        return console.log(`undeleted ${store.undelete(id!, "cli").map((r) => r.id).join(" ")}`);
       case "move":
-        return console.log(line(store.move(id!, target())));
+        return console.log(line(store.move(id!, target(), "cli")));
     }
   } catch (e) {
     fail((e as Error).message); // a store refusal: not found, wrong state

@@ -440,3 +440,14 @@ test("an injected instruction in a tool result never reaches system (prompt capt
   expect(r.asked[0]!.user).toContain(`<transcript>\nUSER: I always use pnpm`);
   expect(r.asked[0]!.user).toContain(evil);
 });
+
+test("parseReflection returns invalidItems with a reason for each invalid item; invalid equals their count", () => {
+  const items = [{ ...mem, kind: "opinion" }, mem, "just a string", { ...mem, valid_from: "2026-02-30" }];
+  const p = parseReflection(JSON.stringify({ memories: items }), 10);
+  if (!p.ok) throw new Error("expected ok");
+  expect(p.invalidItems.map((i) => i.item)).toEqual([items[0], items[2], items[3]]);
+  expect(p.invalid).toBe(p.invalidItems.length);
+  for (const i of p.invalidItems) expect(i.reason).toMatch(/\S/);
+  expect(p.invalidItems[0]!.reason).toMatch(/^kind: /);
+  expect(p.invalidItems[2]!.reason).toMatch(/^valid_from: /);
+});

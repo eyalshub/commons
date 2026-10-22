@@ -33,6 +33,18 @@ export type MemoryInput = {
 };
 export type AuditEntry = { action: string; reason: string | null; before: unknown; after: unknown; at: string };
 
+/** Who took an action; written to memory_audit_meta beside each audit row (M6 §9.1). The audit reason keeps its own values. */
+export type AuditSource = "cli" | "dashboard" | "correction" | "reflection" | "maintenance";
+/** A correction of a row that is not the live value; `liveId` names the row to correct instead. */
+export class MemoryConflictError extends Error {
+  readonly liveId: string | null;
+  constructor(message: string, liveId: string | null) {
+    super(message);
+    this.name = "MemoryConflictError";
+    this.liveId = liveId;
+  }
+}
+
 export const UNASSIGNED = "_unassigned";
 const DEFAULT_CONFIDENCE = 55;
 const DAY_MS = 86_400_000;
@@ -68,6 +80,7 @@ export class MemoryStore {
   readonly db: DatabaseSync;
   readonly mask: (text: string) => string;
   private now: () => string;
+  private source: AuditSource | undefined; // the running public call's source, read by writeAudit
 
   constructor(db: DatabaseSync, mask: (text: string) => string, now: () => string = () => new Date().toISOString()) {
     this.db = db;
@@ -89,10 +102,23 @@ export class MemoryStore {
     }
   }
 
+  /** Runs `fn` with `source` as the audit source of every row it writes. */
+  private as<T>(source: AuditSource | undefined, fn: () => T): T {
+    const outer = this.source;
+    this.source = source;
+    try {
+      return fn();
+    } finally {
+      this.source = outer;
+    }
+  }
+
   private writeAudit(memoryId: string, action: string, reason: string | null, before: MemoryRow | undefined, after: MemoryRow | undefined, at = this.now()): void {
+    const id = `aud_${randomBytes(8).toString("hex")}`;
     this.db
       .prepare("insert into memory_audit(id, memory_id, action, reason, before_json, after_json, at) values (?, ?, ?, ?, ?, ?, ?)")
-      .run(`aud_${randomBytes(8).toString("hex")}`, memoryId, action, reason, auditJson(before), auditJson(after), at);
+      .run(id, memoryId, action, reason, auditJson(before), auditJson(after), at);
+    if (this.source) this.db.prepare("insert into memory_audit_meta(audit_id, source) values (?, ?)").run(id, this.source);
   }
 
   private must(id: string, state?: MemoryState): MemoryRow {
@@ -107,14 +133,14 @@ export class MemoryStore {
     return (this.db.prepare(sql).all(...args) as DbRow[]).map(fromDb);
   }
 
-  private insertRow(input: MemoryInput, embedding: Float32Array | null, state: MemoryState, supersededBy: string | null, action: string, reason: string | null): MemoryRow {
+  private insertRow(input: MemoryInput, embedding: Float32Array | null, state: MemoryState, supersededBy: string | null, action: string, reason: string | null, mask = this.mask): MemoryRow {
     return this.tx(() => {
       const id = `mem_${randomBytes(8).toString("hex")}`;
       const at = this.now();
       this.db
         .prepare(`insert into memories(${COLS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)`)
         .run(
-          id, input.kind, input.project, this.mask(input.title), this.mask(input.content), state, input.valid_from ?? at.slice(0, 10), supersededBy,
+          id, input.kind, input.project, mask(input.title), mask(input.content), state, input.valid_from ?? at.slice(0, 10), supersededBy,
           input.confidence ?? DEFAULT_CONFIDENCE, input.source_conversation_id ?? null, input.recorded_by ?? null, toBlob(embedding), at, at,
         );
       const row = this.must(id);
@@ -146,8 +172,8 @@ export class MemoryStore {
     this.writeAudit(row.id, action, reason, row, undefined, at);
   }
 
-  insert(input: MemoryInput, embedding: Float32Array | null, state: MemoryState = "active", supersededBy: string | null = null): MemoryRow {
-    return this.insertRow(input, embedding, state, supersededBy, "insert", null);
+  insert(input: MemoryInput, embedding: Float32Array | null, state: MemoryState = "active", supersededBy: string | null = null, source?: AuditSource): MemoryRow {
+    return this.as(source, () => this.insertRow(input, embedding, state, supersededBy, "insert", null));
   }
 
   get(id: string): MemoryRow | undefined {
@@ -198,15 +224,15 @@ export class MemoryStore {
   }
 
   /** The active row takes the incoming value under its own id; its old value becomes a new superseded row linked back to it. Confidence resets to 55 (spec §10.3). */
-  supersede(activeId: string, incoming: MemoryInput, embedding: Float32Array | null, reason: string): { live: MemoryRow; superseded: MemoryRow } {
-    return this.replace(
+  supersede(activeId: string, incoming: MemoryInput, embedding: Float32Array | null, reason: string, source?: AuditSource): { live: MemoryRow; superseded: MemoryRow } {
+    return this.as(source, () => this.replace(
       activeId,
       {
         kind: incoming.kind, title: this.mask(incoming.title), content: this.mask(incoming.content), valid_from: incoming.valid_from ?? this.now().slice(0, 10),
         confidence: DEFAULT_CONFIDENCE, source_conversation_id: incoming.source_conversation_id ?? null, recorded_by: incoming.recorded_by ?? null, embedding,
       },
       reason,
-    );
+    ));
   }
 
   /** `supersede` with already-masked values (incoming text, or a scheduled row's stored text). */
@@ -225,16 +251,44 @@ export class MemoryStore {
   }
 
   /** A future value: a scheduled row pointing at the active one, which is untouched until `promoteDue`. */
-  schedule(activeId: string, incoming: MemoryInput, embedding: Float32Array | null, reason: string): MemoryRow {
-    return this.tx(() => {
-      this.must(activeId, "active");
-      return this.insertRow(incoming, embedding, "scheduled", activeId, "schedule", reason);
-    });
+  schedule(activeId: string, incoming: MemoryInput, embedding: Float32Array | null, reason: string, source?: AuditSource): MemoryRow {
+    return this.as(source, () =>
+      this.tx(() => {
+        this.must(activeId, "active");
+        return this.insertRow(incoming, embedding, "scheduled", activeId, "schedule", reason);
+      }),
+    );
+  }
+
+  /**
+   * A user's corrected value, without the judge: superseded now as a `conflict` save does, or scheduled when `valid_from` is after `today`.
+   * Kind, project, confidence and source conversation stay the row's; the title defaults to its own. Only an active row: else MemoryConflictError naming the live row.
+   */
+  correct(
+    id: string, input: { title?: string; content: string; valid_from?: string }, embedding: Float32Array | null, today: string, source: AuditSource = "correction",
+  ): { live: MemoryRow; superseded: MemoryRow } | { scheduled: MemoryRow } {
+    return this.as(source, () =>
+      this.tx(() => {
+        const row = this.must(id);
+        if (row.state !== "active") throw new MemoryConflictError(`memory ${id} is ${row.state}; correct its live memory ${row.superseded_by}`, row.superseded_by);
+        // the stored title is masked already: masking it again degrades it
+        const title = input.title === undefined ? row.title : this.mask(input.title);
+        const content = this.mask(input.content);
+        const validFrom = input.valid_from ?? today;
+        if (validFrom > today) {
+          const incoming: MemoryInput = { kind: row.kind, project: row.project, title, content, valid_from: validFrom, confidence: row.confidence };
+          if (row.source_conversation_id !== null) incoming.source_conversation_id = row.source_conversation_id;
+          if (row.recorded_by !== null) incoming.recorded_by = row.recorded_by;
+          return { scheduled: this.insertRow(incoming, embedding, "scheduled", id, "schedule", "correction", (t) => t) };
+        }
+        return this.replace(id, { title, content, valid_from: validFrom, embedding }, "correction");
+      }),
+    );
   }
 
   /** A `same` outcome: optional new text and vector, confidence moved and clamped to 0..100; `material` decides whether `updated_at` moves. */
-  merge(id: string, patch: { title?: string; content?: string; embedding?: Float32Array | null; confidenceDelta: number; material: boolean }, reason: string): MemoryRow {
-    return this.tx(() => {
+  merge(id: string, patch: { title?: string; content?: string; embedding?: Float32Array | null; confidenceDelta: number; material: boolean }, reason: string, source?: AuditSource): MemoryRow {
+    return this.as(source, () => this.tx(() => {
       const before = this.must(id);
       const at = this.now();
       return this.setValues(
@@ -246,12 +300,12 @@ export class MemoryStore {
         },
         patch.material ? at : before.updated_at, "merge", reason,
       );
-    });
+    }));
   }
 
   /** Swaps the value columns between a superseded row and its live row; the live id stays live. */
-  restore(supersededId: string): MemoryRow {
-    return this.tx(() => {
+  restore(supersededId: string, source?: AuditSource): MemoryRow {
+    return this.as(source, () => this.tx(() => {
       const sup = this.must(supersededId, "superseded");
       if (!sup.superseded_by) throw new Error(`memory ${supersededId} has no live row`);
       const live = this.must(sup.superseded_by);
@@ -259,12 +313,12 @@ export class MemoryStore {
       const pick = (r: MemoryRow) => Object.fromEntries(VALUE_COLS.map((c) => [c, r[c]])) as Partial<MemoryRow>;
       this.setValues(supersededId, pick(live), at, "restore", null);
       return this.setValues(live.id, pick(sup), at, "restore", null);
-    });
+    }));
   }
 
   /** Deletes the row and every row that points at it (superseded copies, scheduled values), children first. */
-  remove(id: string, reason: string): string[] {
-    return this.tx(() => {
+  remove(id: string, reason: string, source?: AuditSource): string[] {
+    return this.as(source, () => this.tx(() => {
       const rows = (
         this.db
           .prepare(
@@ -276,12 +330,12 @@ export class MemoryStore {
       const at = this.now(); // one time for the whole chain: `undelete` finds the call by it
       for (const row of rows) this.deleteRow(row, "remove", reason, at);
       return rows.map((r) => r.id);
-    });
+    }));
   }
 
   /** Undoes the last `remove` that took `id`: re-inserts that call's chain (the rows linked to `id` by `superseded_by`) from before_json, parents first, values as they were. Expired rows are not restorable. */
-  undelete(id: string): MemoryRow[] {
-    return this.tx(() => {
+  undelete(id: string, source?: AuditSource): MemoryRow[] {
+    return this.as(source, () => this.tx(() => {
       if (this.get(id)) throw new Error(`memory ${id} is not deleted`);
       const latest = this.db.prepare("select action, at from memory_audit where memory_id = ? order by at desc, rowid desc limit 1");
       const last = latest.get(id) as { action: string; at: string } | undefined;
@@ -312,19 +366,19 @@ export class MemoryStore {
         this.writeAudit(r.id, "restore", "undelete", undefined, row);
         return row;
       });
-    });
+    }));
   }
 
   /** Moves an active row and its chain to another project (or global, `null`); each moved row is audited. */
-  move(id: string, project: string | null): MemoryRow {
-    return this.tx(() => {
+  move(id: string, project: string | null, source?: AuditSource): MemoryRow {
+    return this.as(source, () => this.tx(() => {
       const row = this.must(id);
       // A moved history row would leave its chain split across scopes, and a scheduled one would lose the move at promotion.
       if (row.state !== "active") throw new Error(`memory ${id} is ${row.state}; move the live row, its history follows`);
       // A history row keeps its updated_at: for a superseded row it is the supersede time expireSuperseded counts from.
       for (const child of this.select(["superseded_by = ?"], [id])) this.setValues(child.id, { project }, child.updated_at, "move", null);
       return this.setValues(id, { project }, this.now(), "move", null);
-    });
+    }));
   }
 
   private due(today: string, linked: boolean): MemoryRow[] {
@@ -332,8 +386,8 @@ export class MemoryStore {
   }
 
   /** Scheduled rows dated `today` or earlier that point at an active row supersede it; each promoted row is deleted. Parentless ones are left for the worker (`dueUnlinked`). Returns the live rows. */
-  promoteDue(today: string): MemoryRow[] {
-    return this.tx(() =>
+  promoteDue(today: string, source?: AuditSource): MemoryRow[] {
+    return this.as(source, () => this.tx(() =>
       this.due(today, true).map((row) => {
         const { live } = this.replace(
           row.superseded_by!,
@@ -343,7 +397,7 @@ export class MemoryStore {
         this.deleteRow(row, "promote", null);
         return live;
       }),
-    );
+    ));
   }
 
   /** Parentless scheduled rows dated `today` or earlier, `valid_from` then id order: the worker promotes each through `saveMemory`, then `dropPromoted`. */
@@ -352,18 +406,18 @@ export class MemoryStore {
   }
 
   /** Deletes one scheduled row whose value a save has taken (audit `promote`, reason `saved`). Throws when the row is not scheduled. */
-  dropPromoted(id: string): void {
-    this.tx(() => this.deleteRow(this.must(id, "scheduled"), "promote", "saved"));
+  dropPromoted(id: string, source?: AuditSource): void {
+    this.as(source, () => this.tx(() => this.deleteRow(this.must(id, "scheduled"), "promote", "saved")));
   }
 
   /** Deletes superseded rows whose supersede (`updated_at`) is more than `days` before `today`. */
-  expireSuperseded(today: string, days = 90): number {
-    return this.tx(() => {
+  expireSuperseded(today: string, days = 90, source?: AuditSource): number {
+    return this.as(source, () => this.tx(() => {
       const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
       const rows = this.select(["state = 'superseded'", "substr(updated_at, 1, 10) < ?"], [cutoff]);
       for (const row of rows) this.deleteRow(row, "expire", null);
       return rows.length;
-    });
+    }));
   }
 
   audit(memoryId: string): AuditEntry[] {

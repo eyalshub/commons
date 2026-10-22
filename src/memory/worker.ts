@@ -46,7 +46,7 @@ export type Maintenance = { promoted: number; savedFromSchedule: number; expired
 /** Spec §10.6: linked due rows promote directly; parentless ones go through the save (§10.2) and are then dropped; old superseded rows expire. */
 export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, today: string, log: (e: TypedError) => void, event?: (e: EventInput) => void): Promise<Maintenance> {
   const raw = new MemoryStore(db, (t) => t); // stored text is already masked; masking it again degrades it (memory-store.md §3)
-  const promoted = raw.promoteDue(today).length;
+  const promoted = raw.promoteDue(today, "maintenance").length;
   let savedFromSchedule = 0;
   let failed = 0;
   for (const row of raw.dueUnlinked(today)) {
@@ -54,8 +54,8 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
     if (row.recorded_by !== null) input.recorded_by = row.recorded_by;
     if (row.source_conversation_id !== null) input.source_conversation_id = row.source_conversation_id;
     try {
-      await saveMemory({ ...save, store: raw }, input);
-      raw.dropPromoted(row.id);
+      await saveMemory({ ...save, store: raw, source: "maintenance" }, input);
+      raw.dropPromoted(row.id, "maintenance");
       savedFromSchedule++;
     } catch (e) {
       // The row stays scheduled; next hour's retry is an exact repeat of what was saved, so it comes back unchanged.
@@ -64,7 +64,7 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
       failed++;
     }
   }
-  return { promoted, savedFromSchedule, expired: raw.expireSuperseded(today), failed };
+  return { promoted, savedFromSchedule, expired: raw.expireSuperseded(today, undefined, "maintenance"), failed };
 }
 
 export type WorkerDeps = {

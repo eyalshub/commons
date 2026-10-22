@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { complete, type OwnCallDeps } from "../llm.ts";
 import type { TypedError } from "../record.ts";
+import { redactSecrets } from "../redact.ts";
 import { judgePrompt, readRelationship, type Relationship } from "./prompts.ts";
 import { cosine, type EmbedOf } from "./search.ts";
-import { normalizeText, overlap, wordSet, type MemoryInput, type MemoryRow, type MemoryStore } from "./store.ts";
+import { normalizeText, overlap, wordSet, type AuditSource, type MemoryInput, type MemoryRow, type MemoryStore } from "./store.ts";
 
 export type { Relationship } from "./prompts.ts";
 /** null = silent (timeout, parse failure, any error). */
@@ -17,7 +19,32 @@ export type SaveDecision = {
   candidates: number;
   best?: { id: string; distance: number | null; overlap: number; sameTitle: boolean };
 };
-export type SaveDeps = { store: MemoryStore; embedOf: EmbedOf; judge: Judge; today: () => string; log: (line: SaveDecision | TypedError) => void; judgeTimeoutMs?: number };
+/** One save_decisions row (M6 §9.1): a save's outcome, an invalid reflected item, or a failed save. */
+export type DecisionRecord = {
+  source: AuditSource; reflectionRunId?: string | null; memoryId?: string | null;
+  outcome: SaveDecision["outcome"] | "invalid" | "failed"; relationship?: string | null; judge?: string | null; judgeMs?: number | null;
+  candidates?: number | null; best?: SaveDecision["best"] | null; errorCode?: string | null;
+};
+export type SaveDeps = {
+  store: MemoryStore; embedOf: EmbedOf; judge: Judge; today: () => string; log: (line: SaveDecision | TypedError) => void; judgeTimeoutMs?: number;
+  /** Passed to every store call and to each decision. */
+  source?: AuditSource; reflectionRunId?: string; onDecision?: (d: DecisionRecord) => void;
+};
+
+/** Never throws: a lost decision must not turn a committed save into a failed one (one stderr line instead). */
+export function writeDecision(db: DatabaseSync, runId: string, d: DecisionRecord): void {
+  try {
+    db.prepare(
+      `insert into save_decisions(id, at, run_id, source, reflection_run_id, memory_id, outcome, relationship, judge, judge_ms, candidates, best_json, error_code)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `sd_${randomBytes(8).toString("hex")}`, new Date().toISOString(), runId, d.source, d.reflectionRunId ?? null, d.memoryId ?? null, d.outcome, d.relationship ?? null,
+      d.judge ?? null, d.judgeMs ?? null, d.candidates ?? null, d.best ? redactSecrets(JSON.stringify(d.best)) : null, d.errorCode ?? null,
+    );
+  } catch (e) {
+    console.error(JSON.stringify({ code: "decision.write_failed", owner: "commons", retry: "unknown", message: e instanceof Error ? e.message : String(e) }));
+  }
+}
 
 const JUDGE_TIMEOUT_MS = 5000;
 const SAME_TITLE_LIMIT = 20;
@@ -59,8 +86,25 @@ export function idempotencyKey(m: { kind: string; title: string; content: string
   return createHash("sha256").update(`${m.kind}\x1f${m.title}\x1f${m.content}`).digest("hex");
 }
 
+/** `save` with one decision per call: the outcome, or `failed` (then the error is rethrown). */
 export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<SaveDecision> {
-  const { store } = deps;
+  // shortcut: a caller with onDecision and no source is recorded as cli; every M6 caller passes its source
+  const decide = (d: Omit<DecisionRecord, "source" | "reflectionRunId">) => deps.onDecision?.({ source: deps.source ?? "cli", reflectionRunId: deps.reflectionRunId ?? null, ...d });
+  let decision: SaveDecision;
+  try {
+    decision = await save(deps, input);
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    decide({ outcome: "failed", memoryId: null, errorCode: typeof code === "string" ? code : "save.failed" });
+    throw e;
+  }
+  const { outcome, memoryId, relationship, judge, judgeMs, candidates, best } = decision;
+  decide({ outcome, memoryId, relationship, judge, judgeMs, candidates, best: best ?? null, errorCode: null });
+  return decision;
+}
+
+async function save(deps: SaveDeps, input: MemoryInput): Promise<SaveDecision> {
+  const { store, source } = deps;
   // Rule 0: a key already saved from this conversation (a retried reflection pass) writes nothing.
   const scoped = input.idempotency_key !== undefined && input.source_conversation_id !== undefined;
   if (scoped) {
@@ -133,19 +177,33 @@ export async function saveMemory(deps: SaveDeps, input: MemoryInput): Promise<Sa
       const added = [...want].filter((w) => !have.has(w)).length;
       const dropped = [...have].filter((w) => !want.has(w)).length;
       const changed = added > dropped;
-      store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same");
+      store.merge(hit.row.id, { ...(changed ? { title: incoming.title, content: incoming.content, embedding: vector } : {}), confidenceDelta: 5, material: changed }, "same", source);
       return done(changed ? "updated" : "unchanged", hit.row.id);
     }
     if (hit && verdict === "conflict" && !foreign) {
-      if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict").live.id);
-      return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict").id);
+      if (incoming.valid_from! <= today) return done("superseded", store.supersede(hit.row.id, incoming, vector, "conflict", source).live.id);
+      return done("scheduled", store.schedule(hit.row.id, incoming, vector, "conflict", source).id);
     }
     // A new value dated later waits as scheduled (spec §10.2); with no active row to point at, the worker promotes it through a save (dueUnlinked).
     const future = incoming.valid_from! > today;
-    return done(future ? "scheduled" : "created", store.insert(incoming, vector, future ? "scheduled" : "active").id);
+    return done(future ? "scheduled" : "created", store.insert(incoming, vector, future ? "scheduled" : "active", null, source).id);
   });
   deps.log(decision);
   return decision;
+}
+
+/** A user's correction (M6 §9.1): the new text embedded, then `store.correct` with source `correction`; the judge is never asked. */
+export async function correctMemory(deps: SaveDeps, id: string, input: { title?: string; content: string; valid_from?: string }): Promise<ReturnType<MemoryStore["correct"]>> {
+  const { store } = deps;
+  const row = store.get(id);
+  // not found or not active: the store's refusal, before any embedding is paid for
+  if (row?.state !== "active") return store.correct(id, input, null, deps.today(), "correction");
+  const title = input.title === undefined ? row.title : store.mask(input.title);
+  const vector = deps.embedOf ? await deps.embedOf(`${title}\n${store.mask(input.content)}`).catch(() => null) : null;
+  const out = store.correct(id, input, vector, deps.today(), "correction");
+  const memoryId = "live" in out ? out.live.id : out.scheduled.id;
+  deps.onDecision?.({ source: "correction", outcome: "live" in out ? "superseded" : "scheduled", relationship: "conflict", judge: "not_asked", memoryId });
+  return out;
 }
 
 /** The configured judge model through `complete`; null on any throw (timeout, abort, bad response) or unreadable answer. */

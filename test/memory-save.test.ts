@@ -3,9 +3,9 @@ import { expect, test, vi } from "vitest";
 import { openDb } from "../src/db.ts";
 import { complete, type OwnCallDeps } from "../src/llm.ts";
 import { judgePrompt, readRelationship } from "../src/memory/prompts.ts";
-import { idempotencyKey, makeJudge, saveMemory, type Judge, type Relationship, type SaveDecision, type SaveDeps } from "../src/memory/save.ts";
+import { correctMemory, idempotencyKey, makeJudge, saveMemory, writeDecision, type DecisionRecord, type Judge, type Relationship, type SaveDecision, type SaveDeps } from "../src/memory/save.ts";
 import { searchMemories } from "../src/memory/search.ts";
-import { MemoryStore, type MemoryInput, type MemoryRow } from "../src/memory/store.ts";
+import { MemoryConflictError, MemoryStore, type MemoryInput, type MemoryRow } from "../src/memory/store.ts";
 import { redactSecrets } from "../src/redact.ts";
 
 vi.mock("../src/llm.ts", () => ({ complete: vi.fn() }));
@@ -286,4 +286,74 @@ test("a failed idempotency pair insert rolls back the store write; the retry sav
   await saveMemory(deps, input);
   expect(store.get(row.id)!.confidence).toBe(60);
   expect(store.audit(row.id).map((a) => a.action)).toEqual(["insert", "merge"]);
+});
+
+const withDecisions = (deps: SaveDeps, source: SaveDeps["source"] = "cli") => {
+  const decisions: DecisionRecord[] = [];
+  return { decisions, deps: { ...deps, source, onDecision: (d: DecisionRecord) => decisions.push(d) } };
+};
+
+test("saveMemory with onDecision: created, updated, unchanged, superseded, scheduled each produce one DecisionRecord with source, judge, judge_ms, candidates, best", async () => {
+  const verdicts: Record<string, Relationship> = { "deploy at noon sharp": "same", "deploys run at nine": "conflict", "deploys run at ten": "conflict" };
+  const base = setup({ judge: async (incoming) => verdicts[incoming.content] ?? null, embed: false });
+  const { deps, decisions } = withDecisions({ ...base.deps, reflectionRunId: "rr_1" }, "reflection");
+  const created = await saveMemory(deps, mem("Deploy", "deploy at noon"));
+  await saveMemory(deps, mem("Deploy", "deploy at noon sharp"));
+  await saveMemory(deps, mem("Deploy", "deploy at noon sharp"));
+  await saveMemory(deps, mem("Deploy", "deploys run at nine"));
+  await saveMemory(deps, mem("Deploy", "deploys run at ten", { valid_from: "2027-01-01" }));
+  expect(decisions.map((d) => d.outcome)).toEqual(["created", "updated", "unchanged", "superseded", "scheduled"]);
+  for (const d of decisions) expect(d).toMatchObject({ source: "reflection", reflectionRunId: "rr_1" });
+  expect(decisions[0]).toEqual({ source: "reflection", reflectionRunId: "rr_1", outcome: "created", memoryId: created.memoryId, relationship: "none", judge: "not_asked", judgeMs: 0, candidates: 0, best: null, errorCode: null });
+  expect(decisions[1]).toMatchObject({ memoryId: created.memoryId, relationship: "same", judge: "same", candidates: 1, best: { id: created.memoryId, sameTitle: true } });
+  expect(typeof decisions[1]!.judgeMs).toBe("number");
+  expect(decisions[2]).toMatchObject({ relationship: "same", judge: "not_asked" });
+  expect(decisions[3]).toMatchObject({ relationship: "conflict", judge: "conflict", memoryId: created.memoryId });
+  expect(decisions[4]).toMatchObject({ relationship: "conflict", judge: "conflict" });
+  // every store call carried the source
+  const sources = base.store.db.prepare("select distinct m.source from memory_audit a left join memory_audit_meta m on m.audit_id = a.id").all();
+  expect(sources).toEqual([{ source: "reflection" }]);
+});
+
+test("saveMemory that throws produces outcome failed with the error code, then rethrows", async () => {
+  const base = setup({ judge: async () => "same" });
+  const { deps, decisions } = withDecisions(base.deps);
+  base.store.insert(mem("Deploy", "deploys happen at noon"), null);
+  base.store.db.exec("create trigger fail_merge before update on memories begin select raise(abort, 'database is locked'); end");
+  await expect(saveMemory(deps, mem("Deploy", "deploy at noon"))).rejects.toThrow(/database is locked/);
+  expect(decisions).toEqual([{ source: "cli", outcome: "failed", errorCode: "ERR_SQLITE_ERROR", memoryId: null, reflectionRunId: null }]);
+  base.store.db.exec("drop trigger fail_merge");
+  const plain = withDecisions({ ...base.deps, store: { ...base.store, candidates: () => { throw new Error("boom"); } } as unknown as MemoryStore });
+  await expect(saveMemory(plain.deps, mem("Deploy", "x"))).rejects.toThrow("boom");
+  expect(plain.decisions[0]).toMatchObject({ outcome: "failed", errorCode: "save.failed" });
+});
+
+test("correctMemory never calls the judge and records a correction decision", async () => {
+  const judge = vi.fn(async () => "same" as const);
+  const base = setup({ judge, vectors: { "Deploy\ndeploy at nine": [0, 1, 0] } });
+  const { deps, decisions } = withDecisions(base.deps, "dashboard");
+  const row = base.store.insert(mem("Deploy", "deploy at noon"), null);
+  const out = await correctMemory(deps, row.id, { content: "deploy at nine" });
+  expect("live" in out && out.live.embedding).toEqual(new Float32Array([0, 1, 0]));
+  const later = await correctMemory(deps, row.id, { content: "deploy at ten", valid_from: "2027-01-01" });
+  if (!("scheduled" in later)) throw new Error("expected a schedule");
+  expect(judge).not.toHaveBeenCalled();
+  expect(decisions).toEqual([
+    { source: "correction", outcome: "superseded", relationship: "conflict", judge: "not_asked", memoryId: row.id },
+    { source: "correction", outcome: "scheduled", relationship: "conflict", judge: "not_asked", memoryId: later.scheduled.id },
+  ]);
+  await expect(correctMemory(deps, later.scheduled.id, { content: "x" })).rejects.toBeInstanceOf(MemoryConflictError);
+  expect(decisions).toHaveLength(2);
+});
+
+test("writeDecision writes one save_decisions row with the run id; best_json masked", () => {
+  const db = openDb(":memory:");
+  writeDecision(db, "run_x", { source: "cli", outcome: "created", memoryId: "mem_1", relationship: "none", judge: "not_asked", judgeMs: 0, candidates: 1, best: { id: `sk-${SECRET}`, distance: null, overlap: 0, sameTitle: false } });
+  writeDecision(db, "run_x", { source: "reflection", reflectionRunId: "rr_1", outcome: "invalid", errorCode: "reflection.invalid_item" });
+  const rows = db.prepare("select * from save_decisions order by rowid").all() as Record<string, unknown>[];
+  expect(rows[0]).toMatchObject({ run_id: "run_x", source: "cli", outcome: "created", memory_id: "mem_1", judge: "not_asked", judge_ms: 0, candidates: 1, reflection_run_id: null, error_code: null });
+  expect(rows[0]!.id).toMatch(/^sd_[0-9a-f]{16}$/);
+  expect(rows[0]!.best_json).not.toContain(SECRET);
+  expect(rows[0]!.best_json).toBe(JSON.stringify({ id: redactSecrets(`sk-${SECRET}`), distance: null, overlap: 0, sameTitle: false }));
+  expect(rows[1]).toMatchObject({ source: "reflection", reflection_run_id: "rr_1", outcome: "invalid", error_code: "reflection.invalid_item", memory_id: null, best_json: null, judge: null });
 });

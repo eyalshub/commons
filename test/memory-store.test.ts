@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { openDb } from "../src/db.ts";
-import { MemoryStore, normalizeText, overlap, UNASSIGNED, wordSet, type MemoryInput } from "../src/memory/store.ts";
+import { MemoryConflictError, MemoryStore, normalizeText, overlap, UNASSIGNED, wordSet, type MemoryInput } from "../src/memory/store.ts";
 import { redactSecrets } from "../src/redact.ts";
 
 let clock = "2026-10-20T10:00:00.000Z";
@@ -329,4 +329,92 @@ test("dropPromoted deletes the scheduled row with a promote audit holding the ro
   const active = s.insert(fact("live"), null);
   expect(() => s.dropPromoted(active.id)).toThrow(/active, not scheduled/);
   expect(s.get(active.id)).toBeDefined();
+});
+
+const metaSources = (s: MemoryStore) =>
+  s.db.prepare("select a.action, a.reason, m.source from memory_audit a left join memory_audit_meta m on m.audit_id = a.id order by a.rowid").all() as { action: string; reason: string | null; source: string | null }[];
+
+test("each audit-writing call with a source writes one memory_audit_meta row per audit row; without a source none; reason column unchanged", () => {
+  const s = fresh();
+  const a = s.insert(fact("a"), null, "active", null, "cli");
+  s.supersede(a.id, fact("a", "p1", { content: "a v2" }), null, "conflict", "reflection");
+  const sup = s.list({ state: "superseded" })[0]!;
+  s.restore(sup.id, "dashboard");
+  s.schedule(a.id, fact("a", "p1", { content: "a later", valid_from: "2027-01-01" }), null, "conflict", "reflection");
+  s.merge(a.id, { confidenceDelta: 5, material: false }, "same", "reflection");
+  s.move(a.id, "p2", "cli");
+  s.promoteDue("2027-01-02", "maintenance");
+  const b = s.insert(fact("b"), null, "scheduled", null, "reflection");
+  s.dropPromoted(b.id, "maintenance");
+  const c = s.insert(fact("c"), null);
+  s.remove(c.id, "cli", "cli");
+  s.undelete(c.id, "dashboard");
+  clock = "2027-06-01T10:00:00.000Z";
+  expect(s.expireSuperseded("2027-06-01", 90, "maintenance")).toBe(2);
+  clock = "2026-10-20T10:00:00.000Z";
+  const rows = metaSources(s);
+  expect(rows.map((r) => `${r.action}/${r.reason}/${r.source}`)).toEqual([
+    "insert/null/cli",
+    "superseded/conflict/reflection", "supersede/conflict/reflection",
+    "restore/null/dashboard", "restore/null/dashboard",
+    "schedule/conflict/reflection",
+    "merge/same/reflection",
+    "move/null/cli", "move/null/cli", "move/null/cli",
+    "superseded/scheduled/maintenance", "supersede/scheduled/maintenance", "promote/null/maintenance",
+    "insert/null/reflection", "promote/saved/maintenance",
+    "insert/null/null",
+    "remove/cli/cli",
+    "restore/undelete/dashboard",
+    "expire/null/maintenance", "expire/null/maintenance",
+  ]);
+  expect((s.db.prepare("select count(*) as n from memory_audit_meta").get() as { n: number }).n).toBe(rows.filter((r) => r.source).length);
+});
+
+test("correct on an active memory: old value kept as superseded, live row has the new content, audit reason correction, meta source correction", () => {
+  const s = fresh();
+  const a = s.insert(fact("Deploy host", "p1", { content: "host alpha", confidence: 80, source_conversation_id: "cv_1" }), vec(1, 0));
+  const out = s.correct(a.id, { content: "host beta TOKEN=abcdefghijklmnopqrstuvwx" }, vec(0, 1), "2026-10-20");
+  if (!("live" in out)) throw new Error("expected a supersede");
+  expect(out.live).toMatchObject({ id: a.id, state: "active", title: "Deploy host", content: "host beta TOKEN=abcdef…uvwx", kind: "fact", project: "p1", confidence: 80, source_conversation_id: "cv_1", valid_from: "2026-10-20" });
+  expect(out.live.embedding).toEqual(vec(0, 1));
+  expect(out.superseded).toMatchObject({ state: "superseded", superseded_by: a.id, content: "host alpha" });
+  expect(metaSources(s).slice(1)).toEqual([
+    { action: "superseded", reason: "correction", source: "correction" },
+    { action: "supersede", reason: "correction", source: "correction" },
+  ]);
+  const titled = s.correct(a.id, { title: "Deploy server", content: "host gamma" }, null, "2026-10-20", "dashboard");
+  expect("live" in titled && titled.live.title).toBe("Deploy server");
+  expect(metaSources(s).at(-1)!.source).toBe("dashboard");
+});
+
+test("correct with valid_from after today schedules the corrected value under the active row; the active row is untouched (review point 2)", () => {
+  const s = fresh();
+  const a = s.insert(fact("Deploy host", "p1", { content: "host alpha", confidence: 70 }), null);
+  const out = s.correct(a.id, { content: "host beta", valid_from: "2027-01-01" }, null, "2026-10-20");
+  if (!("scheduled" in out)) throw new Error("expected a schedule");
+  expect(out.scheduled).toMatchObject({ state: "scheduled", superseded_by: a.id, title: "Deploy host", content: "host beta", valid_from: "2027-01-01", confidence: 70, project: "p1" });
+  expect(s.get(a.id)).toEqual(a);
+  expect(metaSources(s).at(-1)).toEqual({ action: "schedule", reason: "correction", source: "correction" });
+});
+
+test("correct on a superseded row throws MemoryConflictError naming the live id; on a scheduled row names its parent (review point 2)", () => {
+  const s = fresh();
+  const a = s.insert(fact("a"), null);
+  const { superseded } = s.supersede(a.id, fact("a", "p1", { content: "v2" }), null, "conflict");
+  const later = s.schedule(a.id, fact("a", "p1", { content: "v3", valid_from: "2027-01-01" }), null, "conflict");
+  const conflict = (id: string) => {
+    try {
+      s.correct(id, { content: "x" }, null, "2026-10-20");
+    } catch (e) {
+      return e;
+    }
+    throw new Error("expected a throw");
+  };
+  for (const id of [superseded.id, later.id]) {
+    const e = conflict(id);
+    expect(e).toBeInstanceOf(MemoryConflictError);
+    expect((e as MemoryConflictError).liveId).toBe(a.id);
+  }
+  expect(() => s.correct("mem_missing", { content: "x" }, null, "2026-10-20")).toThrow(/not found/);
+  expect(s.db.prepare("select count(*) as n from memory_audit_meta").get()).toEqual({ n: 0 });
 });

@@ -309,3 +309,16 @@ test("worker maintenance pass writes a maintenance.done event with the counts", 
   expect(events).toEqual([{ kind: "maintenance", code: "maintenance.done", json: { promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 } }]);
   expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 }); // the stderr line stays
 });
+
+test("maintain writes audit source maintenance and the promotion's save decision with source maintenance", async () => {
+  const db = openDb(":memory:");
+  const store = new MemoryStore(db, (t) => t, () => NOW);
+  const parent = store.insert(input("Editor", "vim"), null);
+  store.insert(input("Editor", "helix", { valid_from: YESTERDAY }), null, "scheduled", parent.id);
+  store.insert(input("Office", "Berlin", { valid_from: YESTERDAY }), null, "scheduled");
+  const decisions: Record<string, unknown>[] = [];
+  await maintain(db, { ...silentSave(), onDecision: (d) => decisions.push(d) }, TODAY, () => {});
+  expect(decisions).toEqual([expect.objectContaining({ source: "maintenance", outcome: "created" })]);
+  const sources = db.prepare("select a.action, m.source from memory_audit a join memory_audit_meta m on m.audit_id = a.id order by a.rowid").all() as { action: string; source: string }[];
+  expect(sources.map((r) => `${r.action}/${r.source}`)).toEqual(["superseded/maintenance", "supersede/maintenance", "promote/maintenance", "insert/maintenance", "promote/maintenance"]);
+});

@@ -50,7 +50,8 @@ export function buildTranscript(db: DatabaseSync, conversationId: string, afterT
 }
 
 export type ReflectedMemory = { kind: MemoryKind; title: string; content: string; valid_from?: string };
-export type Parsed = { ok: true; memories: ReflectedMemory[]; invalid: number } | { ok: false };
+/** `invalidItems` is non-enumerable, so M3's `toEqual` on the whole result still holds; `invalid` is its length. */
+export type Parsed = { ok: true; memories: ReflectedMemory[]; invalid: number; invalidItems: { item: unknown; reason: string }[] } | { ok: false };
 
 const realDate = (s: string) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
 const oneLine = z.string().transform((s) => s.trim().replace(/\s*[\r\n]+\s*/g, " "));
@@ -101,17 +102,17 @@ export function parseReflection(text: string, max: number): Parsed {
   if (!Array.isArray(items) && first >= 0 && last > first) items = memoriesOf(text.slice(first, last + 1));
   if (!Array.isArray(items)) return { ok: false };
   const memories: ReflectedMemory[] = [];
-  let invalid = 0;
+  const invalidItems: { item: unknown; reason: string }[] = [];
   for (const item of items) {
     const r = Item.safeParse(item);
-    if (!r.success) invalid++;
+    if (!r.success) invalidItems.push({ item, reason: r.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message)).join("; ") });
     else if (memories.length < max) {
       const m: ReflectedMemory = { kind: r.data.kind, title: r.data.title, content: r.data.content };
       if (r.data.valid_from) m.valid_from = r.data.valid_from;
       memories.push(m);
     }
   }
-  return { ok: true, memories, invalid };
+  return Object.defineProperty({ ok: true as const, memories, invalid: invalidItems.length }, "invalidItems", { value: invalidItems }) as Parsed;
 }
 
 export type ReflectionRun = {
