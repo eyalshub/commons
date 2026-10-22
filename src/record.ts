@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { ContextResult } from "./context.ts";
 import type { Identity } from "./identity.ts";
 import { redactCount } from "./redact.ts";
 import { LEGACY_RUN } from "./runs.ts";
@@ -124,6 +125,12 @@ export class RecordStore {
   constructor(db: DatabaseSync, opts: Opts) {
     this.db = db;
     this.opts = opts;
+  }
+
+  /** One context_items row per candidate of a request's retrieval (M6 §9.1); insert or ignore. The caller fails open. */
+  writeContextItems(requestId: string, items: ContextResult["candidates"]): void {
+    const insert = this.db.prepare("insert or ignore into context_items(request_id, memory_id, rank, score, cosine, keyword, injected) values (?, ?, ?, ?, ?, ?, ?)");
+    for (const c of items) insert.run(requestId, c.memoryId, c.rank, c.score, c.cosine, c.keyword, c.injected ? 1 : 0);
   }
 
   /** The masking `write` applies to every stored body; run it on any text before it is stored or cut. */

@@ -141,3 +141,30 @@ test("limit respected; default 5", async () => {
   expect(await searchMemories(s, null, { query: "deploy", project: "p1" })).toHaveLength(5);
   expect(await searchMemories(s, null, { query: "deploy", project: "p1", limit: 7 })).toHaveLength(7);
 });
+
+test("withBelowFloor: injected hits unchanged; up to 8 below-floor rows after them, highest cosine first, marked; keyword-only returns none", async () => {
+  const s = fresh();
+  const top = s.insert(mem("Deploy", "deploy at noon"), VECTORS.deploy);
+  // cosines with deploy: 0.3, 0.2, … -0.6 (all under the 0.35 floor), inserted out of order
+  const cosines = [-0.6, 0.3, -0.2, 0.1, 0.2, -0.5, 0, -0.1, -0.4, -0.3];
+  const below = new Map(cosines.map((c) => [c, s.insert(mem(`Row ${c}`, "unrelated"), new Float32Array([c, Math.sqrt(1 - c * c), 0]))]));
+  const plain = await searchMemories(s, embedOf, { query: "deploy", project: "p1" });
+  const withBelow = await searchMemories(s, embedOf, { query: "deploy", project: "p1", withBelowFloor: true });
+  expect(withBelow.slice(0, plain.length)).toEqual(plain);
+  expect(plain.map((h) => [h.id, h.keyword, h.belowFloor])).toEqual([[top.id, 1, undefined]]);
+  const rest = withBelow.slice(plain.length);
+  expect(rest.map((h) => h.id)).toEqual([0.3, 0.2, 0.1, 0, -0.1, -0.2, -0.3, -0.4].map((c) => below.get(c)!.id));
+  for (const h of rest) {
+    expect(h.belowFloor).toBe(true);
+    expect(h.keyword).toBe(0);
+    expect(h.score).toBeCloseTo(0.7 * h.cosine!);
+  }
+  const keywordOnly = await searchMemories(s, null, { query: "deploy", project: "p1", withBelowFloor: true });
+  expect(keywordOnly.map((h) => [h.id, h.keyword, h.belowFloor])).toEqual([[top.id, 1, undefined]]);
+});
+
+test("searchMemories passes conversationId to embedOf", async () => {
+  const seen: (string | undefined)[] = [];
+  await searchMemories(fresh(), async (_text, conversationId) => (seen.push(conversationId), null), { query: "deploy", project: "p1", conversationId: "cv_1" });
+  expect(seen).toEqual(["cv_1"]);
+});

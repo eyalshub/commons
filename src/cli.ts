@@ -9,7 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { Catalog, type Format } from "./catalog.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
-import { REQUEST_EMBED_MS } from "./context.ts";
+import { requestEmbedOf } from "./context.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
@@ -119,12 +119,12 @@ function serve(): void {
   const { db, store, runId, sink } = openRun(config, dbPath, opts);
   const catalog = new Catalog(config);
   const log = sink.log;
-  // shortcut: request-path embeddings are recorded under cv_commons, not the conversation they served; EmbedOf carries no conversation id
+  // each request-path embedding is recorded in the conversation it served (context passes the id); cv_commons only without one
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
   const embedding = config.memory.embedding;
   const context = {
     db, store: new MemoryStore(db, (t: string) => store.mask(t)), limit: config.memory.inject_limit, timeoutMs: 300, log,
-    embedOf: embedding ? (text: string) => embed(own, { ...embedding, text, timeoutMs: REQUEST_EMBED_MS }) : null,
+    embedOf: embedding ? requestEmbedOf(own, embedding) : null,
     today: () => new Date().toISOString().slice(0, 10),
   };
   const server = createServer({

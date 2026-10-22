@@ -3,8 +3,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { PROVIDER_KEYS, startCommons, type MockOptions } from "./helpers/mock-upstream.ts";
-import type { ModelEntry } from "../src/config.ts";
+import type { Config, ModelEntry } from "../src/config.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Catalog } from "../src/catalog.ts";
+import { requestEmbedOf } from "../src/context.ts";
+import { COMMONS_CONVERSATION } from "../src/llm.ts";
+import type { EmbedOf } from "../src/memory/search.ts";
 
 type Obj = Record<string, any>;
 
@@ -472,5 +478,47 @@ test("commons-auto request: route_source alias; unknown model passed through: pa
     expect(meta(a.db).map((m) => m.route_source)).toEqual(["alias", "passthrough", "alias"]);
   } finally {
     await a.close();
+  }
+});
+
+test("a turn-starting request writes context_items for its request id; later requests of the turn write none", async () => {
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: true, seed: [{ kind: "fact", title: "hi", content: "hi there", project: null }, { kind: "fact", title: "Lunch", content: "lunch at noon", project: null }] } });
+  await (await post("/v1/messages", JSON.stringify(body()))).text();
+  await (await post("/v1/messages", JSON.stringify(body()))).text();
+  const [first, second] = rows();
+  const items = c.db.prepare("select * from context_items order by rank").all() as Obj[];
+  expect(items).toEqual([{ request_id: first!.id, memory_id: expect.stringMatching(/^mem_/), rank: 1, score: 1, cosine: null, keyword: 1, injected: 1 }]);
+  expect(c.db.prepare("select count(*) as n from context_items where request_id = ?").get(second!.id)).toEqual({ n: 0 });
+  expect(c.db.prepare("select lost_race from request_meta where request_id = ?").get(first!.id)).toEqual({ lost_race: 0 });
+});
+
+test("request-path embedding row: origin commons, purpose embedding, in the client's conversation with the next seq; the client's rows and bodies are unchanged (review point 3)", async () => {
+  const emb = createHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ data: [{ embedding: [1, 0] }], usage: { prompt_tokens: 3, total_tokens: 3 } }));
+    });
+  });
+  await new Promise<void>((r) => emb.listen(0, "127.0.0.1", r));
+  try {
+    const catalog = new Catalog({ providers: { emb: { kind: "openai", key: "k", url: `http://127.0.0.1:${(emb.address() as AddressInfo).port}/v1` } }, models: [], aliases: {}, defaults: {} } as unknown as Config);
+    let bound: NonNullable<EmbedOf> = async () => null;
+    await c.close();
+    c = await startCommons(script, { memory: { enabled: true, embedOf: (text, conversationId) => bound(text, conversationId) } });
+    bound = requestEmbedOf({ catalog, store: c.store, conversationId: COMMONS_CONVERSATION, log: () => {} }, { provider: "emb", model: "e" })!;
+    const sent = body();
+    await (await post("/v1/messages", JSON.stringify(sent))).text();
+    const all = rows();
+    expect(all.map((r) => [r.origin, r.purpose, r.endpoint, r.seq])).toEqual([["commons", "embedding", "embeddings", 1], ["client", null, "messages", 2]]);
+    expect(new Set(all.map((r) => r.conversation_id)).size).toBe(1);
+    expect(all[0]!.conversation_id).not.toBe(COMMONS_CONVERSATION);
+    expect(c.db.prepare("select request_count from conversations where id = ?").get(all[1]!.conversation_id)).toEqual({ request_count: 2 });
+    expect(JSON.parse(all[1]!.request_json)).toEqual(sent);
+    expect((c.mock.calls[0]!.body as Obj).messages).toEqual(sent.messages);
+  } finally {
+    emb.closeAllConnections();
+    await new Promise((r) => emb.close(r));
   }
 });

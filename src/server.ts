@@ -144,7 +144,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     } catch (e) {
       // fail open like applyContext itself: a busy database must not cost the client its request
       log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
-      ctx = { body, header: "memory=0; status=error", status: "error", items: [], contextMs: Math.round(since(contextStart)), embedMs: null };
+      ctx = { body, header: "memory=0; status=error", status: "error", items: [], contextMs: Math.round(since(contextStart)), embedMs: null, candidates: [], lostRace: false };
     }
     res.setHeader("x-commons-context", ctx.header); // merged into forward's writeHead
   }
@@ -170,7 +170,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     meta: {
       identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
       translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
-      commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null,
+      commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null, lostRace: ctx?.lostRace ?? false,
     },
   };
   deps.onRequest?.(captured.status, rec);
@@ -179,6 +179,13 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   try {
     const { requestId, seq, conversationId } = deps.store.write(rec);
     ids.requestId = requestId;
+    if (ctx?.candidates.length) {
+      try {
+        deps.store.writeContextItems(requestId, ctx.candidates);
+      } catch (e) {
+        log(typed(e, "record.context_items_failed"), ids); // evidence never costs the turn its tracking
+      }
+    }
     if (endpoint !== "count_tokens" && !captured.error && delta.kind !== "side_call") deps.turns.apply(conversationId, requestId, seq, delta, captured.summary);
   } catch (e) {
     log(typed(e, "record.turn_failed"), ids);

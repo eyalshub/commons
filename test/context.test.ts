@@ -1,11 +1,11 @@
 import { expect, test } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { applyContext, renderBlock, REQUEST_EMBED_MS, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
+import { applyContext, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Catalog } from "../src/catalog.ts";
 import type { Config } from "../src/config.ts";
-import { COMMONS_CONVERSATION, embed } from "../src/llm.ts";
+import { COMMONS_CONVERSATION } from "../src/llm.ts";
 import { RecordStore } from "../src/record.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -237,16 +237,57 @@ test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider t
     const { deps, store, db, logs } = setup();
     const records = new RecordStore(db, { trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-ctx-")), "t"), storeBodies: "full", maskSecrets: true, ownSecrets: [] });
     const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: deps.log };
-    deps.embedOf = (text: string) => embed(own, { provider: "slow", model: "emb", text, timeoutMs: REQUEST_EMBED_MS });
+    deps.embedOf = requestEmbedOf(own, { provider: "slow", model: "emb" });
     const a = store.insert(mem("Deploy window", "deploy on monday"), null);
     const r = await call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
     expect(REQUEST_EMBED_MS).toBe(200);
     expect(r).toMatchObject({ status: "ok", header: "memory=1; status=ok", items: [a.id] });
     expect(JSON.stringify(r.body.messages[0])).toContain("<commons_memory");
     expect(logs).toContainEqual(expect.objectContaining({ code: "commons.embed_failed" }));
-    expect(records.requests(COMMONS_CONVERSATION)).toEqual([expect.objectContaining({ endpoint: "embeddings", usage_input: null, error_json: expect.stringContaining("upstream.timeout") })]);
+    // M6 review point 3: the request-path embedding lives in the client's conversation, not cv_commons
+    expect(records.requests(CONV)).toEqual([expect.objectContaining({ origin: "commons", purpose: "embedding", endpoint: "embeddings", usage_input: null, error_json: expect.stringContaining("upstream.timeout") })]);
+    expect(records.requests(COMMONS_CONVERSATION)).toEqual([]);
   } finally {
     hang.closeAllConnections();
     await new Promise((r) => hang.close(r));
   }
+});
+
+test("fresh retrieval: candidates carry rank, score, cosine, keyword, injected for every hit and below-floor row; block bytes unchanged", async () => {
+  const vectors: Record<string, Float32Array> = { "when do we deploy?": new Float32Array([1, 0]) };
+  const seen: (string | undefined)[] = [];
+  const { deps, store } = setup(async (t, conversationId) => (seen.push(conversationId), vectors[t] ?? null));
+  const a = store.insert(mem("Deploy window", "deploy on monday"), new Float32Array([1, 0]));
+  const b = store.insert(mem("Lunch", "lunch at noon"), new Float32Array([0, 1]));
+  const r = await call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
+  expect(seen).toEqual([CONV]);
+  expect(r.items).toEqual([a.id]);
+  expect(JSON.stringify(r.body.messages[0])).toBe(JSON.stringify({ role: "user", content: [{ type: "text", text: "when do we deploy?" }, { type: "text", text: renderBlock([a as MemoryHit], TODAY) }] }));
+  expect(r.lostRace).toBe(false);
+  expect(r.candidates).toEqual([
+    { memoryId: a.id, rank: 1, score: 1, cosine: 1, keyword: 1, injected: true },
+    { memoryId: b.id, rank: 2, score: 0, cosine: 0, keyword: 0, injected: false },
+  ]);
+  expect(Object.keys(r)).toEqual(["body", "header", "status", "items"]); // M2's whole-result comparisons still hold
+});
+
+test("lost race: the winner's ids with rank only and lostRace true; cached and skipped write no candidates", async () => {
+  const { deps, store, db } = setup();
+  const a = store.insert(mem("Deploy window", "deploy on monday"), null);
+  const b = store.insert(mem("Deploy freeze", "no deploy in december"), null);
+  // a concurrent request of the same turn stores its block while this one searches
+  deps.embedOf = async () => {
+    db.prepare("insert into context_blocks(conversation_id, turn_key, block, item_ids, created_at) values (?, ?, 'WINNER', ?, 't')").run(CONV, turnKey("deploy?"), JSON.stringify([b.id, a.id]));
+    return null;
+  };
+  const lost = await call(deps, { tools: TOOLS, messages: [user("deploy?")] }, userText("deploy?"));
+  expect(lost).toMatchObject({ status: "ok", items: [b.id, a.id], lostRace: true });
+  expect(lost.candidates).toEqual([
+    { memoryId: b.id, rank: 1, score: 0, cosine: null, keyword: null, injected: true },
+    { memoryId: a.id, rank: 2, score: 0, cosine: null, keyword: null, injected: true },
+  ]);
+  const cached = await call(deps, { tools: TOOLS, messages: [user("deploy?")] }, userText("deploy?"));
+  expect(cached).toMatchObject({ status: "cached", candidates: [], lostRace: false });
+  const skipped = await call(deps, { messages: [user("deploy?")] }, userText("deploy?"));
+  expect(skipped).toMatchObject({ status: "skipped", candidates: [], lostRace: false });
 });
