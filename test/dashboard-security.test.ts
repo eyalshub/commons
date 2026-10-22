@@ -111,7 +111,7 @@ test("POST without application/json or with another Origin → 403; GET routes n
   expect((await post({ "content-type": "application/json" })).status).toBe(403); // no Origin
   expect((await post({ "content-type": "application/json", origin: "http://evil.example" })).status).toBe(403);
   expect((await post({ "content-type": "application/json", origin: `http://localhost:${c.port}` })).status).toBe(403); // Host was 127.0.0.1
-  expect((await post({ "content-type": "application/json", origin })).status).toBe(404); // passes the checks; no write route in stage 3a
+  expect((await post({ "content-type": "application/json", origin })).status).toBe(400); // passes the checks; the route itself validates the empty body
   seed(c.db, { requests: 200, bigBodies: 1, conversations: 20, memories: 30, audits: 60, contextItems: 100, events: 50 });
   const before = counts(c.db);
   const ids: Record<string, string> = {
@@ -121,7 +121,8 @@ test("POST without application/json or with another Origin → 403; GET routes n
   const gets = readRoutes({} as never).filter((r) => r.method === "GET");
   expect(gets.length).toBeGreaterThan(15);
   for (const r of gets) {
-    const res = await call(c.port, `/_commons/api/v1${r.path.replace(/:id/, ids[r.path] ?? "")}`, { headers: { cookie } });
+    const query = r.path === "/memories/preview" ? "?q=deploy" : ""; // keyword search: no embedder configured, so no own call is recorded
+    const res = await call(c.port, `/_commons/api/v1${r.path.replace(/:id/, ids[r.path] ?? "")}${query}`, { headers: { cookie } });
     expect(res.status, r.path).toBe(200);
   }
   for (const p of ["/_commons/", "/_commons/app.js", "/_commons/missing.js", "/_commons"]) await call(c.port, p, { headers: { cookie } });

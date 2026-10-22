@@ -3,7 +3,10 @@ import type { Provider } from "./config.ts";
 import type { RecordStore, RequestRecord, TypedError, Usage } from "./record.ts";
 import { toOpenAIRequest } from "./translate/openai.ts";
 
-export type OwnCallDeps = { catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void; reflectionRunId?: string };
+export type OwnCallDeps = {
+  catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void; reflectionRunId?: string;
+  purposePrefix?: string; // M6: "dashboard." on a dashboard action's calls, so the daily spend cap counts them (dashboard-api.md §3)
+};
 export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string };
 /** Conversation row for own calls not tied to a client conversation; the first write creates it with client "commons". */
 export const COMMONS_CONVERSATION = "cv_commons";
@@ -81,7 +84,7 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
     at,
     endpoint: c.endpoint,
     origin: "commons",
-    purpose: c.purpose,
+    purpose: (deps.purposePrefix ?? "") + c.purpose,
     requestedModel: c.requested,
     servedModel: c.served,
     servedProvider: out.servedProvider,
@@ -149,7 +152,7 @@ export async function complete(
  */
 export async function send(
   deps: OwnCallDeps,
-  req: { model: string; format: Format; body: Record<string, unknown>; purpose: "compare"; timeoutMs: number; compareGroup: string },
+  req: { model: string; format: Format; body: Record<string, unknown>; purpose: "compare" | "eval"; timeoutMs: number; compareGroup?: string },
 ): Promise<Completion> {
   const r = deps.catalog.resolve(req.model, req.format);
   if (req.format === "openai" && r.provider.kind === "anthropic") {

@@ -1,0 +1,245 @@
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import type { Format } from "../catalog.ts";
+import { CompareError, runCompare } from "../compare.ts";
+import { COMPARE_LABELS, dryRun, recordVerdict, requestOf, runEval, type EvalDeps } from "../eval.ts";
+import { buildTranscript } from "../memory/reflect.ts";
+import { correctMemory, saveMemory, writeDecision, type SaveDeps } from "../memory/save.ts";
+import { MemoryConflictError, UNASSIGNED, type MemoryRow } from "../memory/store.ts";
+import { maintain, reflectNow } from "../memory/worker.ts";
+import { ApiError, type Route } from "./api.ts";
+import type { DashboardDeps } from "./http.ts";
+import { contextDeps, embedder, judgeOf, logOf, ownCalls, spendRefusal, todayOf } from "./own.ts";
+import { rebuildClientBody } from "./rebuild.ts";
+import { DASHBOARD_PURPOSE, embedUsd, estimateUsd } from "./spend.ts";
+
+type Obj = Record<string, any>;
+type Part = { model: string; usd: number | null };
+
+const JUDGED = 3; // save.ts asks the judge about at most 3 candidates per save
+const JUDGE_CHARS = 4000;
+const REFLECTION_PROMPT_CHARS = 3000;
+const TRANSCRIPT_CHARS = 12_000; // reflect.ts keeps head 4,000 + tail 8,000
+const DEFAULT_OUT = 4096;
+
+/** zod over a JSON body; a failure is a 400 naming the field. */
+function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
+  const r = schema.safeParse(body ?? {});
+  if (!r.success) {
+    const issue = r.error.issues[0]!;
+    throw new ApiError(400, `${issue.path.join(".") || "body"}: ${issue.message}`);
+  }
+  return r.data;
+}
+
+/**
+ * A store (or reflection) refusal as the API's answer, with the store's own message: "… not found" is 404, a correction of a non-live row
+ * and every other refusal 409. The store refuses with a plain Error; a TypeError (a bug) or a typed model error (it has a code) is not a refusal.
+ */
+function refusal(e: unknown): unknown {
+  const refused = e instanceof MemoryConflictError || e instanceof RangeError || (e instanceof Error && e.constructor === Error && !("code" in e));
+  return refused ? new ApiError(/ not found$/.test((e as Error).message) ? 404 : 409, (e as Error).message) : e;
+}
+async function refused<T>(f: () => T | Promise<T>): Promise<T> {
+  try {
+    return await f();
+  } catch (e) {
+    throw refusal(e);
+  }
+}
+
+/** A model call that failed inside an action: 502 with its code. */
+function upstream(e: unknown): unknown {
+  const t = e as { code?: unknown; message?: string };
+  return typeof t?.code === "string" && !(e instanceof ApiError) ? new ApiError(502, `${t.code}: ${t.message ?? ""}`.trim()) : e;
+}
+
+const memoryOut = ({ embedding, ...r }: MemoryRow) => ({ ...r, has_embedding: embedding !== null });
+const target = z.union([z.object({ project: z.string().min(1).max(200), global: z.undefined() }), z.object({ global: z.literal(true), project: z.undefined() })], {
+  errorMap: () => ({ message: "give project or global: true, exactly one" }),
+});
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a YYYY-MM-DD date").refine((s) => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s, "not a real date");
+const id = z.string().min(1).max(200);
+
+/** Every POST of §9.3. Memory actions go through the CLI's store functions with source dashboard (correction: correctMemory); spending actions pass the cap first. */
+export function writeRoutes(deps: DashboardDeps): Route[] {
+  const post = (path: string, handle: Route["handle"]): Route => ({ method: "POST", path, handle });
+  const { db, catalog, config } = deps;
+  const charge = (parts: Part[]) => {
+    const why = spendRefusal(deps, parts);
+    if (why) throw new ApiError(409, why);
+  };
+  const saveDeps = (): SaveDeps => ({
+    store: deps.memory, embedOf: embedder(deps, 5000), judge: judgeOf(deps), today: todayOf(deps), log: () => {}, source: "dashboard", onDecision: (d) => writeDecision(db, deps.runId, d),
+  });
+  const embedPart = (chars: number): Part[] => (config.memory.embedding && embedder(deps, 0) ? [{ model: config.memory.embedding.model, usd: embedUsd(catalog, config.memory.embedding.model, chars) }] : []);
+  const judgePart = (times: number): Part[] => {
+    const model = config.memory.judge_model;
+    const provider = config.models.find((m) => m.name === model)?.provider;
+    return provider && config.providers[provider]?.key ? Array.from({ length: times }, () => ({ model, usd: estimateUsd(catalog, model, "anthropic", JUDGE_CHARS, 1024) })) : [];
+  };
+  const items = config.memory.max_memories_per_pass;
+  /** One reflection call, both attempts, on `chars` of transcript. */
+  const reflectionCall = (chars: number): Part => {
+    const model = config.memory.reflection_model;
+    const call = estimateUsd(catalog, model, "anthropic", chars + REFLECTION_PROMPT_CHARS, 2048);
+    return { model, usd: call === null ? null : 2 * call };
+  };
+  /** Saving every item a reflection may return. */
+  const saves = (): Part[] => [...judgePart(items * JUDGED), ...Array.from({ length: items }, () => embedPart(1000)).flat()];
+  const requestRow = (requestId: string) => {
+    const r = db.prepare("select id, conversation_id, endpoint, served_model, length(request_json) as chars from requests where id = ?").get(requestId) as Obj | undefined;
+    if (!r) throw new ApiError(404, `request ${requestId} not found`);
+    return r as { id: string; conversation_id: string; endpoint: string; served_model: string; chars: number | null };
+  };
+  /** A completion on a recorded body, per model: the body's size and its max_tokens (else 4,096). */
+  const bodyParts = (models: string[], format: Format, body: Obj | null, chars: number): Part[] =>
+    models.map((model) => ({ model, usd: estimateUsd(catalog, model, format, body ? JSON.stringify(body).length : chars, typeof body?.max_tokens === "number" ? body.max_tokens : DEFAULT_OUT) }));
+  const worker = () => {
+    if (!deps.worker) throw new ApiError(409, "memory is disabled in commons.yaml: reflection and eval need it");
+    return deps.worker;
+  };
+  const evalDeps = (): EvalDeps => ({
+    db, runId: deps.runId, context: contextDeps(deps), reflect: worker().reflect,
+    compare: { catalog, store: deps.store, log: logOf(deps), purposePrefix: DASHBOARD_PURPOSE },
+  });
+  /** What an eval of these flags may spend, case by case as runEval runs them. */
+  const evalParts = (annotations: Obj[]): Part[] =>
+    annotations.flatMap((a): Part[] => {
+      if (a.label === "missed_memory" || a.label === "wrong_memory_injected") return embedPart(2000);
+      if (a.label === "memory_wrong" || a.label === "memory_should_not_exist") return [reflectionCall(TRANSCRIPT_CHARS), ...judgePart(items)]; // a dry run, one judge call per item
+      const requestId = a.label === "memory_baseline" || COMPARE_LABELS.includes(a.label) ? requestOf(db, a as { target_kind: string; target_id: string }) : null;
+      const r = requestId ? (db.prepare("select endpoint, served_model, length(request_json) as chars from requests where id = ?").get(requestId) as Obj | undefined) : undefined;
+      if (!r) return [];
+      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
+      const client = rebuildClientBody(db, requestId!);
+      const body = client.ok ? client.body : null;
+      if (a.label === "memory_baseline") return bodyParts([r.served_model, r.served_model], format, body, r.chars ?? 0);
+      const group = a.compare_group ? (db.prepare("select requested_model from requests where compare_group = ?").all(a.compare_group) as Obj[]).map((x) => x.requested_model as string) : [];
+      return bodyParts(group.length ? group : [r.served_model], format, body, r.chars ?? 0);
+    });
+
+  return [
+    post("/memories", async (_, __, body) => {
+      const p = parse(z.intersection(z.object({ kind: z.enum(["fact", "preference", "procedure", "contact"]), title: z.string().min(1).max(200), content: z.string().min(1).max(1000), valid_from: date.optional() }), target), body);
+      if (p.project === UNASSIGNED) throw new ApiError(400, `project: ${UNASSIGNED} is reserved for memories with no project yet`);
+      charge([...judgePart(JUDGED), ...embedPart(p.title.length + p.content.length)]);
+      return saveMemory(saveDeps(), { kind: p.kind, title: p.title, content: p.content, project: p.project ?? null, ...(p.valid_from ? { valid_from: p.valid_from } : {}) });
+    }),
+    post("/memories/:id/correct", async ({ id: memoryId }, __, body) => {
+      const p = parse(z.object({ content: z.string().min(1).max(1000), title: z.string().min(1).max(200).optional(), valid_from: date.optional() }), body);
+      charge(embedPart((p.title?.length ?? 200) + p.content.length));
+      const out = await refused(() => correctMemory(saveDeps(), memoryId!, p));
+      return "live" in out ? { live: memoryOut(out.live), superseded: memoryOut(out.superseded) } : { scheduled: memoryOut(out.scheduled) };
+    }),
+    post("/memories/:id/move", ({ id: memoryId }, __, body) => {
+      const p = parse(target, body);
+      if (p.project === UNASSIGNED) throw new ApiError(400, `project: ${UNASSIGNED} is reserved for memories with no project yet`);
+      return refused(() => memoryOut(deps.memory.move(memoryId!, p.project ?? null, "dashboard")));
+    }),
+    post("/memories/:id/delete", ({ id: memoryId }) =>
+      refused(() => {
+        if (!deps.memory.get(memoryId!)) throw new Error(`memory ${memoryId} not found`);
+        return { deleted: deps.memory.remove(memoryId!, "dashboard", "dashboard") };
+      })),
+    // as the CLI dispatches: a row still here is a superseded value to swap back; a missing one is a delete to undo
+    post("/memories/:id/restore", ({ id: memoryId }) =>
+      refused(() => (deps.memory.get(memoryId!) ? { restored: memoryOut(deps.memory.restore(memoryId!, "dashboard")) } : { undeleted: deps.memory.undelete(memoryId!, "dashboard").map(memoryOut) }))),
+
+    post("/annotations", (_, __, body) => {
+      const p = parse(
+        z.object({
+          target_kind: z.enum(["request", "turn", "conversation", "memory", "reflection_run"]), target_id: id,
+          label: z.enum(["bad_answer", "wrong_memory_injected", "missed_memory", "memory_wrong", "memory_should_not_exist", "slow", "too_expensive", "wrong_model", "good_example", "memory_baseline", "other"]),
+          ref_id: id.optional(), note: z.string().max(2000).optional(),
+        }),
+        body,
+      );
+      const exists: Record<string, string> = {
+        request: "select 1 from requests where id = ?", turn: "select 1 from turns where id = ?", conversation: "select 1 from conversations where id = ?",
+        memory: "select 1 from memories where id = ? union all select 1 from memory_audit where memory_id = ?1", reflection_run: "select 1 from reflection_runs where id = ?",
+      };
+      if (!db.prepare(exists[p.target_kind]!).get(p.target_id)) throw new ApiError(404, `${p.target_kind} ${p.target_id} not found`);
+      const annotationId = `an_${randomBytes(8).toString("hex")}`;
+      db.prepare("insert into annotations(id, target_kind, target_id, label, ref_id, note, created_at) values (?, ?, ?, ?, ?, ?, ?)").run(
+        annotationId, p.target_kind, p.target_id, p.label, p.ref_id ?? null, p.note ?? null, new Date().toISOString(),
+      );
+      return db.prepare("select * from annotations where id = ?").get(annotationId);
+    }),
+    post("/annotations/:id/resolve", ({ id: annotationId }, __, body) => {
+      const p = parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]), resolution: z.string().max(2000).optional() }), body);
+      const done = db.prepare("update annotations set status = ?, resolution = ?, resolved_at = ? where id = ?").run(p.status, p.resolution ?? null, p.status === "open" ? null : new Date().toISOString(), annotationId!);
+      if (!done.changes) throw new ApiError(404, `annotation ${annotationId} not found`);
+      return db.prepare("select * from annotations where id = ?").get(annotationId!);
+    }),
+
+    // exactly `commons reflect --now`: reflectNow (un-parks, refuses a claimed conversation), then maintenance
+    post("/reflection/run", async (_, __, body) => {
+      const { conversation_id } = parse(z.object({ conversation_id: id }), body);
+      const w = worker();
+      const conv = db.prepare("select reflected_through from conversations where id = ?").get(conversation_id) as { reflected_through: number } | undefined;
+      if (!conv) throw new ApiError(404, `conversation ${conversation_id} not found`);
+      charge([reflectionCall(buildTranscript(db, conversation_id, conv.reflected_through)?.text.length ?? 0), ...saves()]);
+      const run = await refused(() => reflectNow(w, conversation_id).catch((e) => Promise.reject(upstream(e))));
+      const maintenance = await maintain(db, w.save, w.reflect.today(), w.log, w.event);
+      w.event?.({ kind: "maintenance", code: "maintenance.done", json: maintenance });
+      return { run, maintenance };
+    }),
+    post("/reflection/dry-run", async (_, __, body) => {
+      const p = parse(z.object({ conversation_id: id, from_turn: z.number().int().positive().optional(), to_turn: z.number().int().positive().optional() }), body);
+      const w = worker();
+      const conv = db.prepare("select reflected_through from conversations where id = ?").get(p.conversation_id) as { reflected_through: number } | undefined;
+      if (!conv) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
+      const transcript = buildTranscript(db, p.conversation_id, p.from_turn !== undefined ? p.from_turn - 1 : conv.reflected_through, p.to_turn);
+      charge([reflectionCall(transcript?.text.length ?? 0)]); // a dry run saves nothing: no judge, no embedding
+      const out = await refused(() => dryRun(w.reflect, p.conversation_id, { ...(p.from_turn ? { fromTurn: p.from_turn } : {}), ...(p.to_turn ? { toTurn: p.to_turn } : {}) }).catch((e) => Promise.reject(upstream(e))));
+      return { ...out, invalid: out.invalid.map((i) => ({ item: i.item, reason: i.reason })) };
+    }),
+
+    post("/compare", async (_, __, body) => {
+      const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);
+      const r = requestRow(p.request_id);
+      if (p.annotation_id && !db.prepare("select 1 from annotations where id = ?").get(p.annotation_id)) throw new ApiError(404, `annotation ${p.annotation_id} not found`);
+      let forwarded: Obj | undefined;
+      if (p.body === "forwarded") {
+        const client = rebuildClientBody(db, p.request_id);
+        if (!client.ok) throw new ApiError(409, client.reason);
+        forwarded = client.body;
+      }
+      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
+      const models = [...new Set(p.models)];
+      charge(bodyParts(models, format, forwarded ?? null, r.chars ?? 0));
+      let out;
+      try {
+        out = await runCompare({ catalog, store: deps.store, log: logOf(deps), purposePrefix: DASHBOARD_PURPOSE }, { models, source: { requestId: p.request_id, ...(forwarded ? { body: forwarded } : {}) } });
+      } catch (e) {
+        if (!(e instanceof CompareError)) throw e;
+        // M5's format rule, shown on the page with its reason; nothing was called and no row written
+        throw new ApiError(/not translated/.test(e.message) ? 409 : 400, /not translated/.test(e.message) ? `commons.format_mismatch: ${e.message}` : e.message);
+      }
+      if (p.annotation_id) db.prepare("update annotations set compare_group = ? where id = ?").run(out.group, p.annotation_id);
+      return out;
+    }),
+
+    post("/eval", async (_, __, body) => {
+      const p = parse(z.union([z.object({ annotation_ids: z.array(id).min(1).max(200), status: z.undefined() }), z.object({ status: z.enum(["open", "resolved", "wont_fix"]), annotation_ids: z.undefined() })], {
+        errorMap: () => ({ message: "give annotation_ids or status, exactly one" }),
+      }), body);
+      const ed = evalDeps();
+      const annotations = p.annotation_ids
+        ? p.annotation_ids.map((a) => (db.prepare("select * from annotations where id = ?").get(a) as Obj | undefined) ?? (() => { throw new ApiError(404, `annotation ${a} not found`); })())
+        : (db.prepare("select * from annotations where status = ?").all(p.status!) as Obj[]);
+      charge(evalParts(annotations));
+      return runEval(ed, p.annotation_ids ? { annotationIds: p.annotation_ids } : { status: p.status! }, "dashboard");
+    }),
+    post("/eval/results/:eval_run_id/:annotation_id", ({ eval_run_id, annotation_id }, __, body) => {
+      const p = parse(z.object({ passed: z.union([z.literal(0), z.literal(1), z.null()]).optional(), verdict: z.enum(["a", "b", "same"]).optional(), note: z.string().max(2000).optional() }), body);
+      try {
+        return recordVerdict(db, eval_run_id!, annotation_id!, p);
+      } catch (e) {
+        if (e instanceof RangeError) throw new ApiError(400, e.message);
+        throw refusal(e);
+      }
+    }),
+  ];
+}

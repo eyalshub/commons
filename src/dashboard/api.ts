@@ -1,9 +1,12 @@
 import { z } from "zod";
+import { previewSearch } from "../context.ts";
+import { exportAnnotations } from "../eval.ts";
 import type { DashboardDeps } from "./http.ts";
 import { metric, METRICS, splitPairs } from "./metrics.ts";
+import { contextDeps, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
-import { addDays, dayStart } from "./spend.ts";
+import { addDays, dayStart, embedUsd } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
 
@@ -116,6 +119,23 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       if ([p.project !== undefined, p.global, p.unassigned].filter(Boolean).length > 1) throw new ApiError(400, "project: give one of project, global, unassigned");
       return q.listMemories(db(), p);
     }),
+    // §9.4: the request path's search on typed text; with an embedder its call is an own call in cv_dashboard, under the spend cap
+    get("/memories/preview", async (_, query) => {
+      const p = parse(z.object({ q: z.string().min(1).max(20_000), project: text }), query);
+      const ctx = contextDeps(deps);
+      const e = deps.config.memory.embedding;
+      if (ctx.embedOf && e) {
+        const why = spendRefusal(deps, [{ model: e.model, usd: embedUsd(deps.catalog, e.model, Math.min(p.q.length, 2001)) }]);
+        if (why) throw new ApiError(409, why);
+      }
+      try {
+        const hits = await previewSearch(ctx, { text: p.q, project: p.project ?? null });
+        return { items: hits.map(({ embedding, belowFloor, ...h }) => ({ ...h, has_embedding: embedding !== null, injected: !belowFloor })) };
+      } catch (err) {
+        if ((err as { code?: string }).code === "context.timeout") throw new ApiError(504, (err as Error).message);
+        throw err;
+      }
+    }),
     get("/memories/:id", ({ id }) => found(q.memoryDetail(db(), id!), `memory ${id}`)),
     get("/reflection/runs", (_, query) => q.listReflectionRuns(db(), parse(z.object({ failure: z.enum(["parse", "save", "call", "partial", "none"]).optional(), cursor, limit }), query))),
     get("/reflection/runs/:id", ({ id }) => found(q.reflectionRunDetail(db(), id!), `reflection run ${id}`)),
@@ -137,7 +157,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     ),
     get("/annotations/export.jsonl", (_, query) => {
       const p = parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text }), query);
-      return new Download(q.exportAnnotations(db(), p), "application/x-ndjson", "annotations.jsonl");
+      return new Download(exportAnnotations(db(), p), "application/x-ndjson", "annotations.jsonl");
     }),
     get("/eval/runs", () => q.evalRuns(db())),
     get("/eval/runs/:id", ({ id }) => found(q.evalRun(db(), id!), `eval run ${id}`)),

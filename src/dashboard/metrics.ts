@@ -283,11 +283,11 @@ const DEFS: Record<string, Def> = {
     },
   },
   memory_baseline_win_rate: {
-    // the label lives on the annotation; Task 15's eval also writes it into detail_json, which is what this reads
+    // the label is the annotation's (schema v3); each arm's usage is in detail_json (eval.ts)
     rows: (db) => db.prepare(`select res.passed, er.at, e.version, json_extract(res.detail_json, '$.with_memory.usage_input') as with_input,
           json_extract(res.detail_json, '$.without_memory.usage_input') as without_input, null as model, null as profile, null as project
-        from eval_results res join eval_runs er on er.id = res.eval_run_id left join engine_runs e on e.id = er.run_id
-        where json_extract(res.detail_json, '$.label') = 'memory_baseline'`).all() as Row[],
+        from eval_results res join annotations a on a.id = res.annotation_id join eval_runs er on er.id = res.eval_run_id left join engine_runs e on e.id = er.run_id
+        where a.label = 'memory_baseline'`).all() as Row[],
     reduce: (rows) => {
       if (!rows.length) return na("no memory_baseline eval results");
       const latest = rows.reduce((a, b) => (b.at > a.at ? b : a)).version;

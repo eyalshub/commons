@@ -1,0 +1,254 @@
+import { test, expect, afterEach } from "vitest";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openDb } from "../src/db.ts";
+import { spentToday } from "../src/dashboard/spend.ts";
+import type { ReflectDeps } from "../src/memory/reflect.ts";
+import { saveMemory, writeDecision, type Judge } from "../src/memory/save.ts";
+import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
+import { claim, type WorkerDeps } from "../src/memory/worker.ts";
+import { startCommons } from "./helpers/mock-upstream.ts";
+import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
+
+type Obj = Record<string, any>;
+
+const fixture: FixtureLine[] = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const TODAY = "2026-10-22";
+const REFLECTED = '{"memories":[{"kind":"fact","title":"Deploy tool","content":"deploys go through rsync"}]}';
+
+const open: { close(): Promise<void> }[] = [];
+afterEach(async () => {
+  for (const c of open.splice(0)) await c.close();
+});
+
+/** Reflection deps with a canned reply and judge: no model is called for reflection (the dashboard's own judge and compare go to the mock). */
+function workerFor(db: DatabaseSync, reply: () => string, judge: Judge = async () => null): WorkerDeps {
+  const memories = new MemoryStore(db, (t) => t);
+  const reflect: ReflectDeps = {
+    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {},
+    ask: async () => ({ text: reply(), usage: { input: 10, output: 5, cache_read: null, cache_write: null }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" }),
+    saveDeps: (_, runId) => ({ store: memories, embedOf: null, judge, today: () => TODAY, log: () => {}, source: "reflection", reflectionRunId: runId, onDecision: (d) => writeDecision(db, "run_test", d) }),
+  };
+  return { reflect, save: { embedOf: null, judge, today: () => TODAY, log: () => {} }, quietMinutes: 15, log: () => {} };
+}
+
+/** Commons with the dashboard and a session; `post` sends JSON from the dashboard's origin, `get` reads. */
+async function start(opts: { memory?: MemoryInput[]; reply?: () => string; judge?: Judge } = {}) {
+  const db = openDb(":memory:");
+  // every call answered 200 (the fixture's 529 lines would fail whichever action's call lands on them)
+  const c = await startCommons(fixture.map((l) => ({ ...l, response: { ...l.response, status: 200 } })), {
+    db, uiDir: mkdtempSync(join(tmpdir(), "commons-ui-")), memory: { enabled: true, seed: opts.memory ?? [] }, worker: workerFor(db, opts.reply ?? (() => REFLECTED), opts.judge),
+  });
+  open.push(c);
+  const raw = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+    new Promise<{ status: number; headers: Obj; text: string }>((ok, fail) => {
+      const req = request({ host: "127.0.0.1", port: c.port, method, path, headers: { host: `127.0.0.1:${c.port}`, ...headers } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (d: Buffer) => chunks.push(d));
+        res.on("end", () => ok({ status: res.statusCode!, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+      });
+      req.on("error", fail);
+      req.end(body);
+    });
+  const login = await raw("GET", `/_commons/?t=${c.dashboard!.oneTimeToken()}`, {});
+  const cookie = String(login.headers["set-cookie"]).split(";")[0]!;
+  const parsed = (r: { status: number; headers: Obj; text: string }) => ({ status: r.status, body: r.headers["content-type"] === "application/json" ? JSON.parse(r.text) : r.text });
+  const post = async (path: string, body: unknown = {}) =>
+    parsed(await raw("POST", `/_commons/api/v1${path}`, { cookie, origin: `http://127.0.0.1:${c.port}`, "content-type": "application/json" }, JSON.stringify(body)));
+  const get = async (path: string) => parsed(await raw("GET", `/_commons/api/v1${path}`, { cookie }));
+  /** Posts the first `n` fixture lines through the gateway, as the claude-code client. */
+  const replay = async (n: number) => {
+    const bodies = rebuildRequests(fixture);
+    for (let i = 0; i < n; i++)
+      await (await fetch(c.base + fixture[i]!.endpoint, { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" }, body: JSON.stringify(bodies[i]) })).text();
+    return c.db.prepare("select id, seq, conversation_id from requests where origin = 'client' order by seq").all() as Obj[];
+  };
+  const audit = (id: string) =>
+    (c.db.prepare("select a.action, a.reason, am.source from memory_audit a left join memory_audit_meta am on am.audit_id = a.id where a.memory_id = ? order by a.at, a.rowid").all(id) as Obj[]).map((r) => ({ ...r }));
+  return { ...c, post, get, replay, audit };
+}
+
+test("POST memories, move, delete, restore leave the same audit rows as the CLI plus meta source dashboard and a save decision (Review Focus 5)", async () => {
+  const c = await start();
+  const created = await c.post("/memories", { kind: "fact", title: "Deploy target", content: "rsync to deploy@host", project: "alpha" });
+  expect(created.status).toBe(200);
+  expect(created.body).toMatchObject({ outcome: "created", judge: "not_asked" });
+  const id = created.body.memoryId as string;
+  expect((await c.post(`/memories/${id}/move`, { project: "beta" })).body).toMatchObject({ id, project: "beta" });
+  expect((await c.post(`/memories/${id}/move`, { global: true })).body).toMatchObject({ id, project: null });
+  expect((await c.post(`/memories/${id}/delete`)).body).toEqual({ deleted: [id] });
+  expect((await c.post(`/memories/${id}/restore`)).body).toMatchObject({ undeleted: [expect.objectContaining({ id })] });
+  expect((await c.post(`/memories/${id}/restore`)).status).toBe(409); // a live row is neither superseded nor deleted: the store's refusal
+  expect((await c.post("/memories/mem_none/delete")).status).toBe(404);
+  expect((await c.post("/memories", { kind: "fact", title: "t", content: "c", project: "_unassigned" })).status).toBe(400);
+  expect((await c.post("/memories", { kind: "fact", title: "t", content: "c" })).status).toBe(400); // project or global, exactly one
+
+  // the CLI's calls on a second database: the same store functions, source cli
+  const db = openDb(":memory:");
+  const store = new MemoryStore(db, (t) => t);
+  const d = await saveMemory({ store, embedOf: null, judge: async () => null, today: () => TODAY, log: () => {}, source: "cli", onDecision: (x) => writeDecision(db, "run_cli", x) }, { kind: "fact", title: "Deploy target", content: "rsync to deploy@host", project: "alpha" });
+  store.move(d.memoryId, "beta", "cli");
+  store.move(d.memoryId, null, "cli");
+  store.remove(d.memoryId, "cli", "cli");
+  store.undelete(d.memoryId, "cli");
+  const cli = (db.prepare("select a.action, a.reason, am.source from memory_audit a join memory_audit_meta am on am.audit_id = a.id order by a.at, a.rowid").all() as Obj[]).map((r) => ({ ...r }));
+  const mine = c.audit(id);
+  // same actions and reasons (a delete's reason names who deleted), source dashboard instead of cli
+  expect(mine).toEqual(cli.map((r) => ({ ...r, reason: r.reason === "cli" ? "dashboard" : r.reason, source: "dashboard" })));
+  expect(c.db.prepare("select source, outcome, memory_id from save_decisions").all()).toEqual([{ source: "dashboard", outcome: "created", memory_id: id }]);
+});
+
+test("POST memories/:id/correct on a superseded row → 409 naming the live memory (review point 2); with a future valid_from → scheduled", async () => {
+  const c = await start();
+  const m = c.memories.insert({ kind: "fact", title: "Editor", content: "uses vim", project: "alpha" }, null);
+  const fixed = await c.post(`/memories/${m.id}/correct`, { content: "uses helix" });
+  expect(fixed.status).toBe(200);
+  expect(fixed.body).toMatchObject({ live: { id: m.id, content: "uses helix" }, superseded: { content: "uses vim", superseded_by: m.id } });
+  const old = fixed.body.superseded.id as string;
+  const refused = await c.post(`/memories/${old}/correct`, { content: "uses emacs" });
+  expect(refused.status).toBe(409);
+  expect(refused.body.error).toContain(m.id);
+  const later = await c.post(`/memories/${m.id}/correct`, { content: "uses zed", valid_from: "2099-01-01" });
+  expect(later.body).toMatchObject({ scheduled: { state: "scheduled", content: "uses zed", superseded_by: m.id, valid_from: "2099-01-01" } });
+  expect(c.audit(m.id).map((r) => r.source)).toEqual([null, "correction"]); // this test's insert (no source), then the supersede; the scheduled row has its own
+  expect(c.db.prepare("select source, outcome from save_decisions order by at, rowid").all()).toEqual([{ source: "correction", outcome: "superseded" }, { source: "correction", outcome: "scheduled" }]);
+  expect((await c.post("/memories/mem_none/correct", { content: "x" })).status).toBe(404);
+});
+
+test("reflection/run while the worker holds the claim → 409; dry-run saves nothing and returns parsed items", async () => {
+  const c = await start();
+  c.db.exec(`insert into conversations(id, conversation_key, client, project, first_at, last_at) values ('cv_r', 'k', 'claude_code', 'alpha', '2026-10-22T00:00:00Z', '2026-10-22T00:00:00Z');
+    insert into turns(id, conversation_id, idx, started_seq, ended_seq, prompt_text, status) values ('tn1', 'cv_r', 1, 1, 1, 'I deploy with rsync', 'completed'), ('tn2', 'cv_r', 2, 2, 2, 'and test first', 'completed');`);
+  const dry = await c.post("/reflection/dry-run", { conversation_id: "cv_r", from_turn: 2, to_turn: 2 });
+  expect(dry.status).toBe(200);
+  expect(dry.body).toEqual({ conversation_id: "cv_r", from_turn: 2, to_turn: 2, turns: 1, parse_ok: true, items: [{ kind: "fact", title: "Deploy tool", content: "deploys go through rsync" }], invalid: [] });
+  expect(c.db.prepare("select (select count(*) from memories) + (select count(*) from reflection_runs) + (select count(*) from save_decisions) as n").get()).toEqual({ n: 0 });
+  expect((await c.post("/reflection/dry-run", { conversation_id: "cv_none" })).status).toBe(404);
+
+  expect(claim(c.db, "cv_r", new Date().toISOString())).toBe(true); // the worker's claim
+  const busy = await c.post("/reflection/run", { conversation_id: "cv_r" });
+  expect(busy.status).toBe(409);
+  expect(busy.body.error).toMatch(/being reflected/);
+  c.db.prepare("update conversations set reflecting_since = null").run();
+  const ran = await c.post("/reflection/run", { conversation_id: "cv_r" });
+  expect(ran.status).toBe(200);
+  expect(ran.body.run).toMatchObject({ conversation_id: "cv_r", from_turn: 1, to_turn: 2, saved: 1, failure: null });
+  expect(ran.body.maintenance).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0 });
+  expect((await c.post("/reflection/run", { conversation_id: "cv_none" })).status).toBe(404);
+});
+
+test("two dashboard writes to one memory: the second sees the first's result (no lost update)", async () => {
+  const c = await start();
+  const m = c.memories.insert({ kind: "preference", title: "Tabs", content: "two spaces", project: null }, null);
+  const [a, b] = await Promise.all([c.post(`/memories/${m.id}/correct`, { content: "four spaces" }), c.post(`/memories/${m.id}/correct`, { content: "tabs" })]);
+  expect([a.status, b.status]).toEqual([200, 200]);
+  // both corrections are in the chain: the second superseded the first's value, not the original's
+  const chain = c.db.prepare("select content, state from memories where id = ? or superseded_by = ? order by created_at, rowid").all(m.id, m.id) as Obj[];
+  expect(chain.map((r) => r.content).sort()).toEqual(["four spaces", "tabs", "two spaces"].sort());
+  expect(chain.filter((r) => r.state === "active")).toHaveLength(1);
+  const [first, second] = a.body.superseded.content === "two spaces" ? [a, b] : [b, a];
+  expect(second.body.superseded.content).toBe(first.body.live.content);
+});
+
+test("compare with an OpenAI body to an anthropic-kind model → commons.format_mismatch shown, no row", async () => {
+  const c = await start();
+  const body = { model: "gpt-5-codex", messages: [{ role: "user", content: "hello" }] };
+  await (await fetch(`${c.base}/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).text();
+  const { id } = c.db.prepare("select id from requests where endpoint = 'chat_completions'").get() as Obj;
+  const rows = () => (c.db.prepare("select count(*) as n from requests").get() as Obj).n;
+  const before = rows();
+  const r = await c.post("/compare", { request_id: id, models: ["claude-sonnet-4-5"], body: "client" });
+  expect(r.status).toBe(409);
+  expect(r.body.error).toMatch(/^commons\.format_mismatch: /);
+  expect(rows()).toBe(before);
+  // a matching model runs: one row per model in the request's conversation, purpose dashboard.compare, the group stored on the annotation
+  const ann = await c.post("/annotations", { target_kind: "request", target_id: id, label: "wrong_model", note: "try another" });
+  expect(ann.status).toBe(200);
+  const ok = await c.post("/compare", { request_id: id, models: ["gpt-5-codex", "gpt-5-codex"], body: "forwarded", annotation_id: ann.body.id });
+  expect(ok.status).toBe(200);
+  expect(ok.body.lines).toHaveLength(1);
+  expect(c.db.prepare("select purpose, conversation_id from requests where compare_group = ?").all(ok.body.group)).toEqual([{ purpose: "dashboard.compare", conversation_id: expect.any(String) }]);
+  expect((c.db.prepare("select compare_group from annotations where id = ?").get(ann.body.id) as Obj).compare_group).toBe(ok.body.group);
+  expect((await c.post("/annotations", { target_kind: "request", target_id: "rq_none", label: "slow" })).status).toBe(404);
+  expect((await c.post(`/annotations/${ann.body.id}/resolve`, { status: "resolved", resolution: "switched models" })).body).toMatchObject({ status: "resolved", resolution: "switched models", resolved_at: expect.any(String) });
+});
+
+test("spend cap refuses an action over the cap before any call", async () => {
+  const c = await start();
+  const [, turnA] = await c.replay(2);
+  const calls = c.mock.calls.length;
+  c.config.dashboard.daily_spend_cap_usd = 0.000001;
+  const r = await c.post("/compare", { request_id: turnA.id, models: ["claude-sonnet-4-5"], body: "client" });
+  expect(r.status).toBe(409);
+  expect(r.body.error).toMatch(/daily_spend_cap_usd/);
+  expect(c.mock.calls.length).toBe(calls);
+  // a model with no price has no estimate: refused, never counted as $0
+  c.config.dashboard.daily_spend_cap_usd = 1;
+  c.config.models.push({ name: "mystery-1", provider: "anthropic", tier: "deep" });
+  const unpriced = await c.post("/compare", { request_id: turnA.id, models: ["mystery-1"], body: "client" });
+  expect(unpriced.status).toBe(409);
+  expect(unpriced.body.error).toMatch(/no price for mystery-1/);
+  expect(c.mock.calls.length).toBe(calls);
+  // within the cap: the call runs and what it cost counts toward today
+  expect((await c.post("/compare", { request_id: turnA.id, models: ["claude-haiku-4-5"], body: "client" })).status).toBe(200);
+  expect(spentToday(c.db, "UTC")).toBeGreaterThan(0);
+});
+
+test("GET memories/preview runs the request path's search on typed text; GET requests/:id/forwarded is the rebuilt body", async () => {
+  const c = await start({ memory: [{ kind: "fact", title: "Deploy target", content: "rsync deploys the build", project: "sync-tools" }] });
+  const preview = await c.get("/memories/preview?q=rsync%20deploys&project=sync-tools");
+  expect(preview.status).toBe(200);
+  expect(preview.body.items.map((h: Obj) => [h.title, h.injected])).toEqual([["Deploy target", true]]);
+  expect(preview.body.items[0]).not.toHaveProperty("embedding");
+  expect((await c.get("/memories/preview")).status).toBe(400);
+  const [, turnA] = await c.replay(2);
+  const forwarded = await c.get(`/requests/${turnA.id}/forwarded`);
+  expect(JSON.stringify(forwarded.body)).toBe(c.mock.calls[1]!.raw);
+  expect((await c.get("/requests/rq_none/forwarded")).status).toBe(404);
+});
+
+test("memory_baseline: two calls with identical parameters, one body with the memory block and one without; A/B order random; arm hidden until POST eval/results; verdict maps to passed 1/0/null; both calls counted by the spend cap", async () => {
+  const c = await start({ memory: [{ kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null }] });
+  const [, turnA] = await c.replay(2);
+  const ann = await c.post("/annotations", { target_kind: "request", target_id: turnA.id, label: "memory_baseline" });
+  expect(ann.status).toBe(200);
+  const before = c.mock.calls.length;
+  const run = await c.post("/eval", { annotation_ids: [ann.body.id] });
+  expect(run.status).toBe(200);
+  expect(run.body).toEqual({ evalRunId: expect.stringMatching(/^ev_/), cases: 1, passed: 0 });
+
+  // two calls on the served model; the same parameters, the bodies differ only by the block
+  const arms = c.mock.calls.slice(before).map((x: Obj) => x.body);
+  expect(arms).toHaveLength(2);
+  const strip = (b: Obj) => JSON.stringify(b).replace(/\n\n<commons_memory[^]*?<\/commons_memory>/g, "").replace(/,\{"type":"text","text":"<commons_memory[^]*?<\/commons_memory>"\}/g, "");
+  expect(arms.filter((b) => JSON.stringify(b).includes("<commons_memory"))).toHaveLength(1);
+  expect(strip(arms[0]!)).toBe(strip(arms[1]!));
+  expect(arms.every((b) => b.model === "claude-sonnet-4-5" && !("stream" in b))).toBe(true);
+  const rows = c.db.prepare("select purpose, conversation_id from requests where purpose like 'dashboard.%' order by seq").all() as Obj[];
+  expect(rows).toEqual([{ purpose: "dashboard.eval", conversation_id: turnA.conversation_id }, { purpose: "dashboard.eval", conversation_id: turnA.conversation_id }]);
+  expect(spentToday(c.db, "UTC")).toBeGreaterThan(0);
+
+  // the arm stays hidden: A and B answers only, no order, no per-arm usage
+  const stored = JSON.parse((c.db.prepare("select detail_json from eval_results").get() as Obj).detail_json);
+  expect(stored).toMatchObject({ label: "memory_baseline", order: expect.any(Array), with_memory: { usage_input: expect.any(Number) }, without_memory: { usage_input: expect.any(Number) }, memory_ids: [expect.any(String)] });
+  expect([...stored.order].sort()).toEqual(["with", "without"]);
+  const hidden = (await c.get(`/eval/runs/${run.body.evalRunId}`)).body.results[0];
+  expect(hidden.passed).toBeNull();
+  expect(Object.keys(hidden.detail).sort()).toEqual(["a", "b", "label", "model"]);
+  expect(JSON.stringify(hidden)).not.toMatch(/with_memory|without_memory|order|memory_ids/);
+
+  // "A better": passed 1 when A was the with-memory arm, else 0; then everything shows
+  expect((await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { passed: 1 })).status).toBe(400); // a baseline verdict is a, b or same
+  const judged = await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { verdict: "a", note: "A is more specific" });
+  expect(judged.status).toBe(200);
+  const expected = stored.order[0] === "with" ? 1 : 0;
+  expect(judged.body).toMatchObject({ passed: expected, detail: { verdict: "a", note: "A is more specific", order: stored.order } });
+  expect((await c.get(`/eval/runs/${run.body.evalRunId}`)).body.results[0].detail).toHaveProperty("with_memory");
+  expect(c.db.prepare("select passed from eval_runs").get()).toEqual({ passed: expected });
+  const same = await c.post(`/eval/results/${run.body.evalRunId}/${ann.body.id}`, { verdict: "same" });
+  expect(same.body.passed).toBeNull();
+  expect(c.db.prepare("select passed from eval_runs").get()).toEqual({ passed: 0 });
+});

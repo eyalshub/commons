@@ -159,6 +159,9 @@ function build(): DatabaseSync {
   res.run("ev2", "y4", null, arms(1100, 1000)); // same
   res.run("ev2", "y5", null, JSON.stringify({ label: "memory_baseline" })); // pending
   res.run("ev2", "z1", 1, JSON.stringify({ label: "missed_memory" }));
+  // the metric reads the label from the annotation (schema v3); resolved and before the range, so no flag count moves
+  for (const [id, label] of [["x1", "memory_baseline"], ["y1", "memory_baseline"], ["y2", "memory_baseline"], ["y3", "memory_baseline"], ["y4", "memory_baseline"], ["y5", "memory_baseline"], ["z1", "missed_memory"]])
+    ann.run(id, "request", "a1", label, "resolved", "2026-09-01T00:00:00Z");
   return db;
 }
 

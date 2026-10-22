@@ -9,7 +9,7 @@ import { todayIn } from "../time.ts";
 import { addDays, dayStart, PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY } from "./spend.ts";
 
 // Every list and metric query names its columns: the covering index requests_metrics and the meta tables, never request_json/response_json
-// (§11.2). Only requestDetail (requests/:id) and exportAnnotations read bodies, and export reads only the masked delta.
+// (§11.2). Only requestDetail (requests/:id) and exportAnnotations (eval.ts) read bodies, and export reads only the masked delta.
 
 /** The profile a row belongs to (D1): the request's own, else its conversation's (own calls in a chat), else `commons` for cv_commons, else `agent`. */
 export const profileSql = (conversation: string) => `coalesce(m.profile, cm.profile, case when ${conversation} = 'cv_commons' then 'commons' else 'agent' end)`;
@@ -531,28 +531,8 @@ export function listAnnotations(db: DatabaseSync, f: { status?: string; label?: 
   return pageOf(rows, f.limit, "created_at");
 }
 
-/** §13 step 3: one JSON line per annotation with what an eval needs: the target request's masked delta, context items and meta, and the ids to rebuild it. */
-export function exportAnnotations(db: DatabaseSync, f: { status?: string; label?: string }): string {
-  const where: string[] = [];
-  const args: string[] = [];
-  for (const k of ["status", "label"] as const) if (f[k]) where.push(`${k} = ?`), args.push(f[k]!);
-  const rows = db.prepare(`select * from annotations ${where.length ? `where ${where.join(" and ")}` : ""} order by created_at, id`).all(...args) as Record<string, any>[];
-  const requestOf = (a: Record<string, any>) =>
-    a.target_kind === "request" ? a.target_id
-    : a.target_kind === "turn" ? (db.prepare("select r.id from turns t join requests r on r.conversation_id = t.conversation_id and r.seq = t.started_seq where t.id = ?").get(a.target_id) as { id: string } | undefined)?.id
-    : undefined;
-  const request = db.prepare("select r.id, r.conversation_id, r.seq, r.at, r.served_model, r.delta_json from requests r where r.id = ?");
-  const meta = db.prepare("select * from request_meta where request_id = ?");
-  const items = db.prepare("select memory_id, rank, score, cosine, keyword, injected from context_items where request_id = ? order by rank");
-  return rows.map((a) => {
-    const id = requestOf(a);
-    const r = id ? (request.get(id) as Record<string, any> | undefined) : undefined;
-    return JSON.stringify({
-      annotation: a,
-      request: r ? { id: r.id, conversation_id: r.conversation_id, seq: r.seq, at: r.at, served_model: r.served_model, delta: parseJson(r.delta_json), meta: meta.get(r.id) ?? null, context_items: items.all(r.id) } : null,
-    }) + "\n";
-  }).join("");
-}
+/** A memory_baseline case before its verdict shows A and B only: which arm had the memory (order, per-arm usage, memory ids) stays hidden (§13 step 5). */
+const blind = (label: string | null, d: Record<string, unknown> | null) => (label === "memory_baseline" && d?.order && d.verdict === undefined ? { label: d.label, model: d.model, a: d.a, b: d.b } : d);
 
 export function evalRuns(db: DatabaseSync) {
   return { items: db.prepare("select er.*, e.version from eval_runs er left join engine_runs e on e.id = er.run_id order by er.at desc, er.id desc limit 200").all() };
@@ -563,7 +543,7 @@ export function evalRun(db: DatabaseSync, id: string) {
   if (!run) return null;
   const results = (db.prepare(`select res.annotation_id, res.passed, res.detail_json, a.label, a.target_kind, a.target_id, a.status from eval_results res
       left join annotations a on a.id = res.annotation_id where res.eval_run_id = ? order by res.annotation_id`).all(id) as Record<string, any>[])
-    .map(({ detail_json, ...r }) => ({ ...r, detail: parseJson(detail_json) }));
+    .map(({ detail_json, ...r }) => ({ ...r, detail: blind(r.label, parseJson(detail_json) as Record<string, unknown> | null) }));
   return { run, results };
 }
 

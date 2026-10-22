@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -131,6 +131,24 @@ create index if not exists turns_start on turns(conversation_id, started_seq);
 create index if not exists request_meta_reflection on request_meta(reflection_run_id) where reflection_run_id is not null;
 `;
 
+// Stage 3b: the annotation label check gains memory_baseline (spec change b09f47c). SQLite cannot alter a check, so the table is rebuilt:
+// same columns in the same order, rows copied, its index recreated
+const MIGRATION_3 = `
+drop table if exists annotations_v3;
+create table annotations_v3(id text primary key, target_kind text not null
+    check (target_kind in ('request','turn','conversation','memory','reflection_run')),
+  target_id text not null,
+  label text not null check (label in ('bad_answer','wrong_memory_injected','missed_memory','memory_wrong',
+    'memory_should_not_exist','slow','too_expensive','wrong_model','good_example','memory_baseline','other')),
+  ref_id text, note text, compare_group text,
+  status text not null default 'open' check (status in ('open','resolved','wont_fix')),
+  resolution text, created_at text not null, resolved_at text);
+insert into annotations_v3 select * from annotations;
+drop table annotations;
+alter table annotations_v3 rename to annotations;
+create index if not exists annotations_target on annotations(target_kind, target_id);
+`;
+
 /** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */
 function migrate(db: DatabaseSync): void {
   db.exec("create table if not exists schema_version(version integer primary key, applied_at text not null)");
@@ -145,6 +163,10 @@ function migrate(db: DatabaseSync): void {
     if (current() < 2) {
       db.exec(MIGRATION_2);
       db.prepare("insert into schema_version(version, applied_at) values (2, ?)").run(new Date().toISOString());
+    }
+    if (current() < 3) {
+      db.exec(MIGRATION_3);
+      db.prepare("insert into schema_version(version, applied_at) values (3, ?)").run(new Date().toISOString());
     }
     db.exec("commit");
   } catch (e) {

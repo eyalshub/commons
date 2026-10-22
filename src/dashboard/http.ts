@@ -9,6 +9,7 @@ import type { EventInput } from "../events.ts";
 import type { MemoryStore } from "../memory/store.ts";
 import type { WorkerDeps } from "../memory/worker.ts";
 import type { RecordStore } from "../record.ts";
+import { writeRoutes } from "./actions.ts";
 import { ApiError, Download, readRoutes, type Route } from "./api.ts";
 
 export type DashboardDeps = {
@@ -75,7 +76,7 @@ function readJson(req: IncomingMessage): Promise<unknown> {
 export function createDashboard(deps: DashboardDeps): Dashboard {
   const hosts = new Set([`127.0.0.1:${deps.port}`, `localhost:${deps.port}`]);
   const sessions = new Set<string>();
-  const routes = compile(readRoutes(deps));
+  const routes = compile([...readRoutes(deps), ...writeRoutes(deps)]);
   let token: Buffer | null = null; // sha256 of the one valid token
   const tokenFile = join(resolve(deps.config.data_dir), "dashboard.token");
 

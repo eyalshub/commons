@@ -9,8 +9,10 @@ import { parse as parseYaml } from "yaml";
 import { Catalog, type Format } from "./catalog.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
-import { requestEmbedOf } from "./context.ts";
+import { requestEmbedOf, type ContextDeps } from "./context.ts";
 import { createDashboard } from "./dashboard/http.ts";
+import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
+import { runEval } from "./eval.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
@@ -32,7 +34,8 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons memory add --kind fact|preference|procedure|contact --title T --content C (--project P | --global) [--from YYYY-MM-DD]
        commons memory delete <id> | restore <id> | move <id> (--project P | --global)
        commons reflect [--now <conversation>]
-       commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]`;
+       commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
+       commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]`;
 
 function parse() {
   try {
@@ -58,6 +61,8 @@ function parse() {
       request: { type: "string" },
       "prompt-file": { type: "string" },
       "max-tokens": { type: "string" },
+      status: { type: "string" },
+      ids: { type: "string" },
     },
   });
   } catch {
@@ -133,6 +138,8 @@ function serve(): void {
     today: today(config),
   };
   const worker = config.memory.enabled ? workerDeps(config, store, sink, runId) : undefined;
+  // the dashboard's reflection, judge and embedding calls carry the "dashboard." purpose prefix, so the daily spend cap counts them
+  const dashboardWorker = config.memory.enabled ? workerDeps(config, store, sink, runId, DASHBOARD_PURPOSE) : undefined;
   const deps: ServerDeps = {
     config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event,
     // one line per completed request so traffic is visible without `cost`; never a body or a header
@@ -145,7 +152,7 @@ function serve(): void {
     const port = (server.address() as AddressInfo).port;
     // the dashboard lives on this listener only (§10.1); its Host check needs the bound port
     deps.dashboard = createDashboard({
-      config, catalog, db, store, memory: context.store, event: sink.event, port, runId, ...(worker ? { worker } : {}),
+      config, catalog, db, store, memory: context.store, event: sink.event, port, runId, ...(dashboardWorker ? { worker: dashboardWorker } : {}),
       uiDir: fileURLToPath(new URL("../ui", import.meta.url)),
     });
     console.log(
@@ -215,9 +222,9 @@ function target(): string | null {
 }
 
 /** The own-call deps, an embedOf only when the embedding provider has its key, and a judge only when the judge model's provider has one. */
-function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversationId = COMMONS_CONVERSATION, reflectionRunId?: string) {
+function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversationId = COMMONS_CONVERSATION, reflectionRunId?: string, purposePrefix?: string) {
   const catalog = new Catalog(config);
-  const own: OwnCallDeps = { catalog, store, conversationId, log: sink.log, ...(reflectionRunId ? { reflectionRunId } : {}) };
+  const own: OwnCallDeps = { catalog, store, conversationId, log: sink.log, ...(reflectionRunId ? { reflectionRunId } : {}), ...(purposePrefix ? { purposePrefix } : {}) };
   const e = config.memory.embedding;
   const embedOf = e && config.providers[e.provider]?.key ? (text: string) => embed(own, { ...e, text, timeoutMs: 5000 }) : null;
   const judgeProvider = config.models.find((m) => m.name === config.memory.judge_model)?.provider;
@@ -226,21 +233,24 @@ function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversat
   return { own, embedOf, judge };
 }
 
-/** The reflection worker's deps for `serve` and `reflect`: every own call bound to the conversation it serves (maintenance's to cv_commons); log lines to stderr as JSON, errors and maintenance also as events. */
-function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId: string): WorkerDeps {
+/**
+ * The reflection worker's deps for `serve`, `reflect` and `eval`: every own call bound to the conversation it serves (maintenance's to cv_commons),
+ * its purpose prefixed with `purposePrefix` when given (the dashboard's); log lines to stderr as JSON, errors and maintenance also as events.
+ */
+function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId: string, purposePrefix?: string): WorkerDeps {
   const { db } = records;
   const log = lineLog(sink);
   const store = new MemoryStore(db, (t) => records.mask(t), undefined, today(config));
   const onDecision = (d: DecisionRecord) => writeDecision(db, runId, d);
   const save = (conversationId: string, reflectionRunId?: string) => {
-    const { embedOf, judge } = ownCalls(config, records, sink, conversationId, reflectionRunId);
+    const { embedOf, judge } = ownCalls(config, records, sink, conversationId, reflectionRunId, purposePrefix);
     return { embedOf, judge, today: today(config), log, onDecision };
   };
   return {
     reflect: {
       db,
       ask: (conversationId, system, user, runId) =>
-        complete(ownCalls(config, records, sink, conversationId, runId).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
+        complete(ownCalls(config, records, sink, conversationId, runId, purposePrefix).own, { model: config.memory.reflection_model, system, user, maxTokens: 2048, purpose: "reflection", timeoutMs: 60_000 }),
       saveDeps: (conversationId, runId) => ({ store, ...save(conversationId, runId), source: "reflection", reflectionRunId: runId }),
       model: config.memory.reflection_model,
       maxMemories: config.memory.max_memories_per_pass,
@@ -417,5 +427,40 @@ async function compare(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare };
+/** `commons eval`: each selected flag re-run on this engine (§13 step 5), one eval_runs row; one line per case. Calls only what a case needs. */
+async function evaluate(): Promise<void> {
+  const ids = flags.ids?.split(",").map((s) => s.trim()).filter(Boolean);
+  if (arg !== undefined || (flags.status === undefined) === (ids === undefined) || (ids && !ids.length)) return fail(USAGE, 2);
+  const status = flags.status as "open" | "resolved" | "wont_fix" | undefined;
+  if (status !== undefined && !["open", "resolved", "wont_fix"].includes(status)) return fail(`--status: ${status} is not one of open, resolved, wont_fix`);
+  const config = load({ allowMissingKeys: true }); // a case whose model has no key fails as that case, inconclusive
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
+  try {
+    const { db, store: records, runId, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const catalog = new Catalog(config);
+    const embedding = config.memory.embedding;
+    // the request path's context deps, as serve builds them; preview embeddings are recorded in cv_commons
+    const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: sink.log };
+    const context: ContextDeps = {
+      db, store: new MemoryStore(db, (t) => records.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log: sink.log,
+      embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config),
+    };
+    const reflect = workerDeps(config, records, sink, runId).reflect;
+    const out = await runEval({ db, context, reflect, compare: { catalog, store: records, log: sink.log }, runId }, ids ? { annotationIds: ids } : { status: status! }, "cli");
+    console.log(`eval ${out.evalRunId}: ${out.cases} cases, ${out.passed} passed`);
+    const rows = db.prepare("select r.annotation_id, r.passed, r.detail_json, a.label from eval_results r join annotations a on a.id = r.annotation_id where r.eval_run_id = ? order by r.annotation_id").all(out.evalRunId) as {
+      annotation_id: string; passed: number | null; detail_json: string; label: string;
+    }[];
+    for (const r of rows) {
+      const d = JSON.parse(r.detail_json) as { na?: boolean; reason?: string };
+      const state = r.passed === 1 ? "passed" : r.passed === 0 ? "failed" : d.na ? "n/a" : d.reason ? "inconclusive" : "pending";
+      console.log(`${r.annotation_id}  ${r.label}  ${state}${d.reason ? `  ${d.reason}` : ""}`);
+    }
+  } catch (e) {
+    fail((e as Error).message); // an unknown annotation id
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

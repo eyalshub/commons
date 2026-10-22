@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { Catalog } from "../catalog.ts";
+import { Catalog, type Format } from "../catalog.ts";
 import type { Config } from "../config.ts";
 import { priceRequests, type PricedRow } from "../cost.ts";
 import { todayIn } from "../time.ts";
@@ -34,7 +34,31 @@ export function dayStart(date: string, timeZone: string): string {
   return new Date(t).toISOString();
 }
 
-/** Σ known cost of the own-call rows dashboard actions made today in `timeZone` (unknown-cost rows add nothing). */
+/**
+ * An unpriced embedding call counts this much (estimate and spend): a 2,000-character query costs well under $0.0001 at any current
+ * embedding price. Completions have no bound: one to an unpriced model is refused before the call (estimateUsd null).
+ */
+export const EMBED_BOUND_USD = 0.001;
+
+/** A completion's estimate before the call: input at 3 characters per token (rounded up, so high for prose and code) plus `outputTokens`; null without an in and out price. */
+export function estimateUsd(catalog: Catalog, model: string, format: Format, inputChars: number, outputTokens: number): number | null {
+  let price;
+  try {
+    price = catalog.price(catalog.resolve(model, format).model);
+  } catch {
+    return null; // a name the catalog cannot resolve has no price either
+  }
+  if (price?.in === undefined || price.out === undefined) return null;
+  return (Math.ceil(inputChars / 3) * price.in + outputTokens * price.out) / 1e6;
+}
+
+/** An embedding's estimate: priced when the model is in the catalog, else EMBED_BOUND_USD. */
+export function embedUsd(catalog: Catalog, model: string, inputChars: number): number {
+  const price = catalog.price(model)?.in;
+  return price === undefined ? EMBED_BOUND_USD : (Math.ceil(inputChars / 3) * price) / 1e6;
+}
+
+/** Σ cost of the own-call rows dashboard actions made today in `timeZone`: known cost, plus EMBED_BOUND_USD per unpriced embedding; other unknown rows (a failed call, usage dropped) add nothing. */
 export function spentToday(db: DatabaseSync, timeZone: string, now: Date = new Date()): number {
   const today = todayIn(timeZone, now);
   // "+r.origin" keeps SQLite off requests_metrics (origin first, not covering) and on requests_window, which covers every column read
@@ -44,7 +68,9 @@ export function spentToday(db: DatabaseSync, timeZone: string, now: Date = new D
        where +r.origin = 'commons' and r.at >= ? and r.at < ? and (r.purpose like '${DASHBOARD_PURPOSE}%' or r.conversation_id = ?)`,
     )
     .all(dayStart(today, timeZone), dayStart(addDays(today, 1), timeZone), DASHBOARD_CONVERSATION) as PricedRow[];
-  return priceRequests(rows, SNAPSHOT_ONLY).overhead;
+  const priced = priceRequests(rows, SNAPSHOT_ONLY);
+  const unpricedEmbeddings = rows.filter((r, i) => r.endpoint === "embeddings" && priced.lines[i]?.unknown).length; // no count_tokens row here: lines align with rows
+  return priced.overhead + unpricedEmbeddings * EMBED_BOUND_USD;
 }
 
 /** D5, §10.7: a spending action passes when today's dashboard spend plus its estimate stays within dashboard.daily_spend_cap_usd. */

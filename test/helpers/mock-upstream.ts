@@ -12,6 +12,7 @@ import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
 import { MemoryStore, type MemoryInput } from "../../src/memory/store.ts";
+import type { WorkerDeps } from "../../src/memory/worker.ts";
 import { ownSecrets } from "../../src/profiles.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
 import { startRun } from "../../src/runs.ts";
@@ -154,6 +155,7 @@ export async function startCommons(
     clients?: Config["clients"]; // M6 client profiles
     requireToken?: boolean;
     uiDir?: string; // M6: mount the dashboard as serve does, serving this directory
+    worker?: WorkerDeps; // M6 stage 3b: the dashboard's reflection deps
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -194,7 +196,7 @@ ${m.content}`) : null);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
   let dashboard: Dashboard | undefined;
-  if (opts.uiDir) deps.dashboard = dashboard = createDashboard({ config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id });
+  if (opts.uiDir) deps.dashboard = dashboard = createDashboard({ config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id, ...(opts.worker ? { worker: opts.worker } : {}) });
   return {
     base: `http://127.0.0.1:${port}`,
     port,
