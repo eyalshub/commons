@@ -56,6 +56,41 @@ export function withBlock(message: unknown, block: string, format: Format): unkn
   return { ...m, content: `${typeof m.content === "string" ? m.content : ""}\n\n${block}` };
 }
 
+/** The search query of a person's text (§9.4): masked (unless `alreadyMasked`, text read from the record), then head and tail 1,000 characters. */
+export function contextQuery(mask: (t: string) => string, text: string, alreadyMasked?: boolean): string {
+  const masked = alreadyMasked ? text : mask(text); // the query may go to the embedding provider: masked first, then cut
+  return masked.length > 2 * QUERY_CHARS ? `${masked.slice(0, QUERY_CHARS)}\n${masked.slice(-QUERY_CHARS)}` : masked;
+}
+
+/** A copy of the body with `blockOf(turnKey)` added to each user message that has one (step 1; rebuild.ts re-inserts stored blocks the same way). */
+export function withStoredBlocks(body: Record<string, unknown>, format: Format, blockOf: (key: string) => string | undefined): Record<string, unknown> {
+  const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
+  return {
+    ...body,
+    messages: messages.map((m) => {
+      const text = m.role === "user" ? personText(m.content) : "";
+      const block = text ? blockOf(turnKey(text)) : undefined;
+      return block ? withBlock(m, block, format) : m;
+    }),
+  };
+}
+
+/** searchMemories with the request path's limit, below-floor rows and timeout; null when the timeout wins. */
+function search(deps: ContextDeps, query: string, project: string | null, conversationId?: string): Promise<MemoryHit[] | null> {
+  const signal = AbortSignal.timeout(deps.timeoutMs);
+  return Promise.race([
+    searchMemories(deps.store, deps.embedOf, { query, project, limit: deps.limit, withBelowFloor: true, ...(conversationId ? { conversationId } : {}) }),
+    new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null), { once: true })),
+  ]);
+}
+
+/** §9.4: the request path's retrieval for any text (the dashboard's preview, eval); a timeout throws `context.timeout`, as the request path would inject nothing. */
+export async function previewSearch(deps: ContextDeps, q: { text: string; project: string | null; alreadyMasked?: boolean; conversationId?: string }): Promise<MemoryHit[]> {
+  const found = await search(deps, contextQuery(deps.store.mask, q.text, q.alreadyMasked), q.project, q.conversationId);
+  if (found === null) throw Object.assign(new Error(`memory search took over ${deps.timeoutMs} ms`), { code: "context.timeout", owner: "commons", retry: "backoff" });
+  return found;
+}
+
 const result = (body: Record<string, unknown>, status: ContextStatus, items: string[] = []): Decided => ({ body, header: `memory=${items.length}; status=${status}`, status, items });
 
 type Args = { body: Record<string, unknown>; format: Format; conversationId: string; project: string | null; delta: Delta; endpoint: string; chat?: boolean };
@@ -91,14 +126,7 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
       db.prepare("select block, item_ids from context_blocks where conversation_id = ? and turn_key = ?").get(conversationId, key) as { block: string; item_ids: string } | undefined;
     // 1. history, always: the prefix the provider cached must come back byte for byte
     const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
-    body = {
-      ...body,
-      messages: messages.map((m) => {
-        const text = m.role === "user" ? personText(m.content) : "";
-        const block = text ? stored(turnKey(text))?.block : undefined;
-        return block ? withBlock(m, block, format) : m;
-      }),
-    };
+    body = withStoredBlocks(body, format, (key) => stored(key)?.block);
 
     // 2. retrieval only for a person's new text in a real (tool-carrying, non-counting) request; in chat mode "real" is "not a side call"
     const real = args.chat ? delta.kind !== "side_call" : Array.isArray(body.tools) && body.tools.length > 0;
@@ -114,13 +142,7 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
     // an earlier turn with this text got no block; storing one now would re-insert it into that turn too and break the cached prefix
     if (messages.slice(0, end - 1).some((m) => m.role === "user" && personText(m.content) === newest)) return result(body, "skipped");
 
-    const text = deps.store.mask(delta.text); // the query may go to the embedding provider: masked first, then cut
-    const query = text.length > 2 * QUERY_CHARS ? `${text.slice(0, QUERY_CHARS)}\n${text.slice(-QUERY_CHARS)}` : text;
-    const signal = AbortSignal.timeout(deps.timeoutMs);
-    const found = await Promise.race([
-      searchMemories(deps.store, deps.embedOf, { query, project: args.project, limit: deps.limit, withBelowFloor: true, conversationId }),
-      new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null), { once: true })),
-    ]);
+    const found = await search(deps, contextQuery(deps.store.mask, delta.text), args.project, conversationId);
     if (found === null) return result(body, "timeout");
     const hits = found.filter((h) => !h.belowFloor);
 

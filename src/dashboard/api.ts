@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { DashboardDeps } from "./http.ts";
 import { metric, METRICS, splitPairs } from "./metrics.ts";
 import * as q from "./queries.ts";
+import { rebuildForwarded } from "./rebuild.ts";
 import { addDays, dayStart } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
@@ -65,7 +66,7 @@ const found = <T>(v: T | null, what: string): T => {
   return v;
 };
 
-/** Every GET of §9.2 except requests/:id/forwarded and memories/preview (Stage 3b: rebuild and preview search, Task 14). Reads only; never writes. */
+/** Every GET of §9.2. Reads only; never writes state (memories/preview records its embedding call, §9.4). */
 export function readRoutes(deps: DashboardDeps): Route[] {
   const get = (path: string, handle: Route["handle"]): Route => ({ method: "GET", path, handle });
   const db = () => deps.db;
@@ -98,6 +99,11 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const { full } = parse(z.object({ full: flag }), query);
       if (full) return new Download(found(q.requestBodies(db(), id!), `request ${id}`), "application/json", `${id}.json`);
       return found(q.requestDetail(db(), id!), `request ${id}`);
+    }),
+    get("/requests/:id/forwarded", ({ id }) => {
+      const out = rebuildForwarded(db(), deps.catalog, id!);
+      if (out.ok) return out.body;
+      throw new ApiError(out.reason.endsWith("not found") ? 404 : 409, out.reason);
     }),
     get("/memories", (_, query) => {
       const p = parse(

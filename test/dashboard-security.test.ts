@@ -115,7 +115,7 @@ test("POST without application/json or with another Origin → 403; GET routes n
   seed(c.db, { requests: 200, bigBodies: 1, conversations: 20, memories: 30, audits: 60, contextItems: 100, events: 50 });
   const before = counts(c.db);
   const ids: Record<string, string> = {
-    "/conversations/:id": "cv_seed_1", "/requests/:id": "rq_seed_5", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0",
+    "/conversations/:id": "cv_seed_1", "/requests/:id": "rq_seed_5", "/requests/:id/forwarded": "rq_seed_5", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0",
     "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed",
   };
   const gets = readRoutes({} as never).filter((r) => r.method === "GET");

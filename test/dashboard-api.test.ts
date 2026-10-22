@@ -48,7 +48,7 @@ async function start(opts: { seeded?: boolean; memory?: MemoryInput[] } = {}) {
 
 const ROUTES = [
   "/overview", "/overview?range=1d&tz=Asia/Jerusalem", "/overview?range=30d", "/inbox", "/conversations", "/conversations/cv_seed_1", "/requests/rq_seed_5",
-  "/requests/rq_seed_5?full=1", "/memories", "/memories/mem_seed_1", "/reflection/runs", "/reflection/runs/ref_seed_0", "/cost", "/cost?group=model&range=30d",
+  "/requests/rq_seed_5?full=1", "/requests/rq_seed_5/forwarded", "/memories", "/memories/mem_seed_1", "/reflection/runs", "/reflection/runs/ref_seed_0", "/cost", "/cost?group=model&range=30d",
   "/models", "/compare/groups/cg_seed_0", "/errors", "/annotations", "/annotations/export.jsonl", "/eval/runs", "/eval/runs/ev_run_seed", "/settings",
   "/metrics", "/metrics?names=error_rate,cache_breaks&group=profile&range=30d&tz=Asia/Jerusalem",
 ];

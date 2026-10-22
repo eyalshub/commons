@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { applyContext, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
+import { applyContext, contextQuery, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Catalog } from "../src/catalog.ts";
@@ -306,4 +306,37 @@ test("chat context: memory injected into a chat turn's newest user message; side
   const agent = setup();
   agent.store.insert(mem("Trip", "prefers trains over flights"), null);
   expect(await call(agent.deps, body, userText("plan a trip with trains"))).toEqual({ body, header: "memory=0; status=skipped", status: "skipped", items: [] });
+});
+
+// --- M6 Task 14: the query builder extracted for preview search ------------------------------------------
+
+test("applyContext bytes unchanged after the extraction (replay cache-share test green)", async () => {
+  // the query is the masked text, cut to head + tail 1,000 characters when longer than 2,000; the embedder sees exactly contextQuery's output
+  const long = `${"a".repeat(1500)}MIDDLE${"b".repeat(1500)}`;
+  expect(contextQuery((t) => t, long)).toBe(`${"a".repeat(1000)}\n${"b".repeat(1000)}`);
+  expect(contextQuery((t) => t, "short")).toBe("short");
+  const seen: string[] = [];
+  const { deps, store } = setup(async (t) => (seen.push(t), null));
+  store.insert(mem("Deploy window", "deploy on monday"), null);
+  await call(deps, { tools: TOOLS, messages: [user(long)] }, userText(long));
+  expect(seen).toEqual([contextQuery(store.mask, long)]);
+});
+
+test("previewSearch with alreadyMasked does not re-mask; without it masks first", async () => {
+  const seen: string[] = [];
+  const { deps, db } = setup(async (t) => (seen.push(t), null));
+  deps.store = new MemoryStore(db, (t) => `<${t}>`); // not idempotent, as masking is not (memory-store.md §3)
+  deps.store.insert(mem("Deploy window", "deploy on monday"), null);
+  await previewSearch(deps, { text: "deploy", project: "p1", alreadyMasked: true });
+  await previewSearch(deps, { text: "deploy", project: "p1" });
+  expect(seen).toEqual(["deploy", "<deploy>"]);
+  // keyword hits with the request path's limit; below-floor rows come back marked, never as hits
+  const { deps: d2, store } = setup(async () => new Float32Array([1, 0]));
+  store.insert(mem("Deploy window", "deploy on monday"), new Float32Array([1, 0]));
+  store.insert(mem("Lunch", "pasta"), new Float32Array([0, 1]));
+  const hits = await previewSearch(d2, { text: "deploy", project: "p1" });
+  expect(hits.map((h) => [h.title, !!h.belowFloor])).toEqual([["Deploy window", false], ["Lunch", true]]);
+  // the request path's timeout: a slow search is an error, never an empty answer
+  const { deps: slow } = setup(() => new Promise((r) => setTimeout(() => r(null), 200)), { timeoutMs: 20 });
+  await expect(previewSearch(slow, { text: "x", project: null })).rejects.toMatchObject({ code: "context.timeout" });
 });
