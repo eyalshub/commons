@@ -10,6 +10,7 @@ import { parse as parseYaml } from "yaml";
 import { Catalog, type Format } from "./catalog.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
+import { REQUEST_EMBED_MS } from "./context.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { COMMONS_CONVERSATION, complete, embed, type OwnCallDeps } from "./llm.ts";
@@ -108,7 +109,7 @@ function serve(): void {
   const embedding = config.memory.embedding;
   const context = {
     db, store: new MemoryStore(db, (t: string) => store.mask(t)), limit: config.memory.inject_limit, timeoutMs: 300, log,
-    embedOf: embedding ? (text: string) => embed(own, { ...embedding, text, timeoutMs: 300 }) : null,
+    embedOf: embedding ? (text: string) => embed(own, { ...embedding, text, timeoutMs: REQUEST_EMBED_MS }) : null,
     today: () => new Date().toISOString().slice(0, 10),
   };
   const server = createServer({

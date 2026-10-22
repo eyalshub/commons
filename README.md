@@ -60,6 +60,23 @@ npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.7
 
 The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; reflection's calls are recorded in the conversation they read, while the per-request search embedding and the judge and embedding calls of `memory add` and of promotion are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
 
+## Claude Code on any model
+
+Claude Code speaks the Anthropic format. Commons serves it on two paths, chosen by the kind of the provider behind the model it asks for:
+
+- **Claude models, native.** Put them on an Anthropic-kind provider, for example OpenRouter's Anthropic endpoint: `openrouter-anthropic: { kind: anthropic, url: https://openrouter.ai/api, key: $OPENROUTER_API_KEY }`. The request passes through unchanged, so thinking, `cache_control` and the provider's prompt cache all work, and OpenRouter's reported cost is recorded.
+- **Any other model, translated.** Put it on an OpenAI-kind provider (OpenRouter's `https://openrouter.ai/api/v1`, Ollama's `http://localhost:11434/v1`, any OpenAI-compatible URL). Commons translates the request to OpenAI Chat and the answer (JSON or stream) back. Text, tool use, tool results and images are translated; `thinking` blocks and the `thinking` parameter, every `cache_control`, `metadata` and `top_k` are dropped. The cache is the provider's own automatic prefix cache, which the translation keeps hitting because earlier messages always translate to the same bytes. `count_tokens` on such a model answers 404 `not_found_error`. The row stores your request as sent and the provider's answer, usage and cost.
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:4000
+export ANTHROPIC_MODEL=commons-auto                   # or any catalog name
+export ANTHROPIC_SMALL_FAST_MODEL=<a fast catalog model>
+```
+
+`commons-auto` prefers a model of its tier that serves the client's format natively and takes a translated one only when the tier has none (see "Routing"). Only this direction is translated: an OpenAI-format client asking for an Anthropic-kind model gets 400 `format_unsupported`; reach Claude models from such a client through OpenRouter's OpenAI endpoint instead.
+
+With memory on and `memory.embedding` set, the query embedding on the request path gets 200 ms of the 300 ms context budget. A slower embedder (a remote one, often) misses it: the search falls back to keywords, the miss is logged `commons.embed_failed` and recorded as an error row under `cv_commons`. Use a local embedder (Ollama) for vector search on every request.
+
 ## Memory
 
 Commons keeps short memories (`fact`, `preference`, `procedure`, `contact`), each with a title, a value and the date it holds from. A memory belongs to one project or is global. The project comes from the `x-commons-project` header (see above): a conversation in project P sees P's memories plus the global ones; a conversation with no project sees global ones only.
@@ -95,7 +112,7 @@ Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unch
 
 ## Routing: commons-auto
 
-A client that asks for the model `commons-auto` gets the alias's pick from `commons.yaml` (`aliases: { commons-auto: { pick: balanced } }`: the first catalog model of that tier, or `{ model: <name> }`), and its conversation stays bound to that model. The binding lasts while it is used: 24 hours after the conversation's last `commons-auto` request it expires, and the next one picks again. A bound model that has left the catalog is re-picked at once. Every re-pick to a different model is recorded in the row's `switched_from`, so `cost` and the database show where a conversation changed models. Until translation between formats arrives (M5), a `pick` takes only models whose provider speaks the client's format: an Anthropic-format client is bound to an `anthropic`-kind model, an OpenAI-format one to an `openai`-kind model; with none of that tier, the request is a 400 `model_unresolved`. Any other model name is passed through unchanged.
+A client that asks for the model `commons-auto` gets the alias's pick from `commons.yaml` (`aliases: { commons-auto: { pick: balanced } }`: the first catalog model of that tier, or `{ model: <name> }`), and its conversation stays bound to that model. The binding lasts while it is used: 24 hours after the conversation's last `commons-auto` request it expires, and the next one picks again. A bound model that has left the catalog is re-picked at once. Every re-pick to a different model is recorded in the row's `switched_from`, so `cost` and the database show where a conversation changed models. A `pick` takes the first model of the tier whose provider speaks the client's format natively; when the tier has none, an Anthropic-format client gets the first model of the tier, translated (see "Claude Code on any model"), and a conversation bound to a translated model stays on it. An OpenAI-format client is never translated: with no `openai`-kind model of the tier the request is a 400 `model_unresolved`, and on a conversation bound to an `anthropic`-kind model it gets the stateless pick and leaves the binding as is. Any other model name is passed through unchanged.
 
 ## Compare
 
@@ -104,7 +121,7 @@ npx commons compare --models claude-sonnet-4-5,claude-haiku-4-5 --request <reque
 npx commons compare --models gpt-5-mini,openai/gpt-5-mini --prompt-file prompt.txt [--max-tokens 1024]
 ```
 
-`--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`, and every model must speak the recorded request's format until M5. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
+`--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`. An Anthropic-format request is translated for an `openai`-kind model (that row stores the translated body); an OpenAI-format request is refused for an `anthropic`-kind model. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
 
 ## What is recorded, and what is masked
 
@@ -114,7 +131,7 @@ Each request row keeps the masked request and response bodies (`trajectory.store
 
 - Subscription login (Claude Code signed in with a claude.ai account, ChatGPT login): Commons replaces the inbound credential with a configured API key, so a client without one gets the provider's 401.
 - The OpenAI Responses API (`/v1/responses` is a 404).
-- Translation between the Anthropic and OpenAI formats (M5): until then `commons-auto` and `compare` only use models of the client's format.
+- Translating an OpenAI-format client to an Anthropic-kind model (only Anthropic client → OpenAI-kind provider is translated).
 - `commons check` runs the repository's private-material check only; it does not yet report configuration problems.
 
 ## Verified with

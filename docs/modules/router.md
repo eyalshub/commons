@@ -18,7 +18,7 @@ From `src/router.ts`:
 
 Used by `server.ts` step 3: for `body.model === AUTO_ALIAS` it calls `store.ensureConversation(identity, at)` then `route(store.db, …)`; a `CatalogError` is the existing 400 `model_unresolved`; any other throw is logged `{ code: "route.binding_failed", owner: "commons", retry: "never", message }` and the request goes on with `catalog.resolve`. The row gets `switchedFrom`. Compare (stage 3) uses `catalog.resolve`, not `route`: it never touches a binding.
 
-Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NULL) → `requests.switched_from` / `compare_group`; `Catalog.has(model)`; the `pick` kind filter (D2, see config-and-catalog.md).
+Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NULL) → `requests.switched_from` / `compare_group`; `Catalog.has(model)`; the `pick` kind filter (D2, see config-and-catalog.md). M5 stage 3: the filter became a preference (native first, else translated for Anthropic clients), and `route` keeps an OpenAI-kind binding for an Anthropic client (translated); only an OpenAI client on an Anthropic-kind binding gets the stateless pick (D1 = A).
 
 ## 3. Decisions not in the plan, and why
 
@@ -26,7 +26,7 @@ Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NU
 - **A binding with `bound_model` set and `bound_at` NULL is treated as expired** (re-picked). Only a hand-edited row can look like that.
 - **`startCommons` also takes `db`** (besides the plan's `aliases` and `models`): the two "restarted server" tests need a second server on the first one's database.
 - **`test/cost.test.ts`'s row fixture gained `switched_from: null, compare_group: null`**: `RequestRow` grew two fields, so the literal no longer typechecked.
-- **The kind-filter message is used for every pick failure**, including a tier with no model at all (`aliases.commons-deep: no catalog model with tier deep for anthropic clients until translation (M5)`); the old message had no format. The existing test matches on the alias name only.
+- **The kind-filter message is used for every pick failure** (M4), including a tier with no model at all. Since M5 an Anthropic client's failure means the tier is empty (`aliases.commons-deep: no catalog model with tier deep`), and only an OpenAI client's names its format (`… with tier balanced for openai clients`).
 
 ## 4. How to test
 
@@ -40,8 +40,8 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 
 - **A lock can stall the request for up to 5 seconds (carried 5a).** The binding is one or two small synchronous writes on the request path; another process holding the database lock makes `node:sqlite` wait its busy timeout (5 s) before `SQLITE_BUSY`. That error then fails open (`route.binding_failed`, stateless pick), so the client still gets an answer, but late. Fixing the wait needs async sqlite or WAL.
 - **Fail-open can serve a different model than the binding.** When the binding throws, the stateless pick (first-of-tier today) serves the request and the row has `switched_from` NULL even if the conversation is bound to another model; the binding itself is unchanged.
-- **D2's kind filter until M5.** A `pick` alias only chooses models whose provider kind equals the client's format; a catalog with no such model in the tier answers 400 `model_unresolved` naming M5. A `model` alias is not filtered: an OpenAI-kind model named for Claude Code is forwarded and fails upstream.
-- **A client of the other format on a bound conversation gets the stateless pick (D2 until M5).** When the bound model's provider kind differs from the request's format (same session id, other client), `route` serves `catalog.resolve(name, format)` and leaves `bound_model`/`bound_at` as they are: no slide, no re-bind.
+- **Native first, translated only for Anthropic clients (D2 = A, D1 = A).** A `pick` alias takes the first model of the tier whose provider kind equals the client's format; when none, an Anthropic client gets the first of the tier (translated), an OpenAI client gets 400 `model_unresolved` (`… for openai clients`). A `model` alias is not filtered: an Anthropic-kind model named for an OpenAI client is a 400 `format_unsupported` in `server`.
+- **An OpenAI client on a conversation bound to an Anthropic-kind model gets the stateless pick (D1 = A).** `route` serves `catalog.resolve(name, "openai")` and leaves `bound_model`/`bound_at` as they are: no slide, no re-bind. An Anthropic client on an OpenAI-kind binding keeps and slides it, translated. A conversation first bound by an Anthropic client to a translated model stays on it even after a native model joins the tier, until the binding expires.
 - **A binding is never cleared, only re-picked.** Removing `commons-auto` from the config leaves `bound_model` in place, and `route` checks the binding before the alias: a conversation bound to a model still in the catalog keeps being served by it (sliding, `source: "alias"`). Only new, expired or removed-model conversations pass `commons-auto` through to `defaults.<format>`.
 - **A 400 for `commons-auto` leaves a conversation row.** `ensureConversation` runs before `route`, so a D2 `CatalogError` (400 `model_unresolved`) leaves the conversation with `request_count 0` and no request row.
 - **`count_tokens` slides the binding too.** A `/v1/messages/count_tokens` call for `commons-auto` routes like a message, so it keeps a binding alive and can be the request that binds it.
@@ -52,6 +52,6 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 ## 6. What the next stage needs to know
 
 - Compare rows (`origin = 'commons'`, `purpose = 'compare'`) set `compareGroup` on `RequestRecord`; `store.write` puts it in `compare_group`. They must not call `route`.
-- `Catalog.has(name)` is the exact-entry check; `resolve` of a `pick` alias now depends on `format`, so a caller resolving `commons-auto` for compare gets the kind-filtered pick.
+- `Catalog.has(name)` is the exact-entry check; `resolve` of a `pick` alias depends on `format` (native first), so a caller resolving `commons-auto` for compare gets the format's preferred pick.
 - `route.binding_failed` is the log code to grep for when a `commons-auto` conversation looks unbound.
 - `startCommons(fixture, { aliases, models, db })`: extra aliases are merged over `sonnet`, extra models are appended after the three base models (none is `balanced`), and `db` reuses a database across a "restart".

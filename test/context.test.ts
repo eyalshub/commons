@@ -1,6 +1,15 @@
 import { expect, test } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { applyContext, renderBlock, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
+import { applyContext, renderBlock, REQUEST_EMBED_MS, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Catalog } from "../src/catalog.ts";
+import type { Config } from "../src/config.ts";
+import { COMMONS_CONVERSATION, embed } from "../src/llm.ts";
+import { RecordStore } from "../src/record.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import type { TypedError } from "../src/record.ts";
 import type { EmbedOf, MemoryHit } from "../src/memory/search.ts";
@@ -217,4 +226,27 @@ test("a repeated person text never gains a block late: turn A timed out, turn B 
   const c = await call(deps, { tools: TOOLS, messages: [...history, user("yes"), { role: "assistant", content: "ok" }, user("go on")] }, userText("go on"));
   expect(JSON.stringify(c.body.messages[0])).toBe(JSON.stringify(user("yes")));
   expect(JSON.stringify(c.body.messages[2])).toBe(JSON.stringify(user("yes")));
+});
+
+test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with a 300 ms budget gets keyword hits, status ok, block injected", async () => {
+  const hang = createServer(() => {}); // never answers
+  await new Promise<void>((r) => hang.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${(hang.address() as AddressInfo).port}/v1`;
+    const catalog = new Catalog({ providers: { slow: { kind: "openai", key: "k", url } }, models: [], aliases: {}, defaults: {} } as unknown as Config);
+    const { deps, store, db, logs } = setup();
+    const records = new RecordStore(db, { trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-ctx-")), "t"), storeBodies: "full", maskSecrets: true, ownSecrets: [] });
+    const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: deps.log };
+    deps.embedOf = (text: string) => embed(own, { provider: "slow", model: "emb", text, timeoutMs: REQUEST_EMBED_MS });
+    const a = store.insert(mem("Deploy window", "deploy on monday"), null);
+    const r = await call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
+    expect(REQUEST_EMBED_MS).toBe(200);
+    expect(r).toMatchObject({ status: "ok", header: "memory=1; status=ok", items: [a.id] });
+    expect(JSON.stringify(r.body.messages[0])).toContain("<commons_memory");
+    expect(logs).toContainEqual(expect.objectContaining({ code: "commons.embed_failed" }));
+    expect(records.requests(COMMONS_CONVERSATION)).toEqual([expect.objectContaining({ endpoint: "embeddings", usage_input: null, error_json: expect.stringContaining("upstream.timeout") })]);
+  } finally {
+    hang.closeAllConnections();
+    await new Promise((r) => hang.close(r));
+  }
 });

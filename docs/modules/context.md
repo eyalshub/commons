@@ -25,6 +25,8 @@ From `src/context.ts` (all four used by the server; tests use all four):
   5. Any throw means `error`, logged as `{ code: "context.failed", owner: "commons", retry: "never", message }`, with the body as it was after step 1.
   6. Header as above.
 
+- `REQUEST_EMBED_MS = 200` (M5 Task 9, D3): the request-path embedding deadline inside the 300 ms context budget; `serve` (`cli.ts`) passes it as `embed`'s `timeoutMs`.
+
 From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | null` inserts the conversation row with `request_count 0` when missing. The coalesce rule for `project` is the same as in `write`. It returns the stored project.
 
 `ServerDeps.context?: ContextDeps`. `startCommons(fixture, { memory?: { enabled, seed?, embedOf? } })` builds a `MemoryStore` on the same db and seeds it, embedding `title\ncontent` when `embedOf` is given. It returns the store as `memories`; its clock is fixed at `2026-10-21`.
@@ -40,6 +42,7 @@ From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | nu
 - **The scheduled render.** A scheduled row reads `- [fact] Release train: weekly (from 2026-11-01)`, with no `since` before a date that has not come. `today` is how `renderBlock` tells a future date from a due-but-not-yet-promoted one; a due row renders as `since`.
 - **No log line on timeout.** The header and `delta_json.context.status` record it; the plan logs only `error`.
 - **A repeated person text with no stored block is `skipped`** (review round 1). Spec §9 step 4 says a turn whose first request got no block stays without one, and that turn shares its key with every later turn of the same text. The status is `skipped`, not `empty`, because nothing is searched and nothing is stored.
+- **`REQUEST_EMBED_MS` lives in `context.ts`, not `cli.ts`** (M5 Task 9, approved by the manager). The plan put it in `cli.ts`, but importing `cli.ts` runs its command dispatch and exits, so the test could not import it from there. `serve` imports it from here; it belongs next to the 300 ms budget it fits inside.
 - **`ensureConversation` is inside the fail-open envelope** (review round 1). A database throw there (`SQLITE_BUSY` while the CLI writes) is logged as `context.failed`. The client's body is forwarded unchanged, with the header `memory=0; status=error`.
 
 ## 4. How to test
@@ -58,7 +61,8 @@ node -e "import('./src/context.ts')"
 
 - **The turn key is the person text, not the turn.** Two turns with the same text in one conversation ("continue", "yes") share a key. If the first got a block, the second is `cached` with it, not a fresh search. If the first got none (timeout, error, or memory switched on later), the second is `skipped` and stays without one too: storing a block then would re-insert it into the first turn's message and break the cached prefix. Either way the bytes stay stable; the cost is that a repeated text never gets fresh memories. Spec §9 step 4 keys on the text by design.
 - **Request-path embeddings are recorded under `cv_commons`**, not the conversation they served. `EmbedOf` takes only the text. Cost per conversation therefore misses the query embedding, and `commons cost` shows it as memory overhead under `cv_commons`. Reflection's own calls (reflection, judge, embedding) are bound to the reflected conversation since M3 (`worker.md`); maintenance's saves stay under `cv_commons`. Upgrade: pass the conversation id through `EmbedOf`.
-- **The 300 ms deadline stops the wait, not the work.** On timeout the embedding call keeps running until its own 300 ms timer (set in `serve`). The FTS query and the vector scan are synchronous and cannot be interrupted, so a huge store blocks the event loop for as long as it takes.
+- **The request-path embedding has 200 ms of the 300 ms budget (D3, M5).** `serve` passes `REQUEST_EMBED_MS` as the `embed` timeout, so a slow embedder (a remote one, often) returns `null` in time and `searchMemories` answers from keywords: status `ok` with keyword hits, not `timeout`. Each miss is logged `commons.embed_failed` and written as an `upstream.timeout` error row under `cv_commons`, so a remote embedder that is always slow adds one error row per searched turn. A local embedder (Ollama) keeps vector search.
+- **The 300 ms deadline stops the wait, not the work.** On timeout the embedding call keeps running until its own 200 ms timer (set in `serve`). The FTS query and the vector scan are synchronous and cannot be interrupted, so a huge store blocks the event loop for as long as it takes.
 - **`ensureConversation` can leave a row with `request_count 0`** when the handler dies between it and `write`. `forward` does not throw, so this needs a crash. The row is harmless to `cost` (no requests), but it shows in a listing of conversations.
 - **History re-insertion runs on side calls and `count_tokens` too** (behaviour 1, "always"). A side call whose user message repeats a turn's exact person text gets that turn's block. A token count of a turn whose block exists counts it, which matches what is sent.
 - **The block is appended after the client's last content block**, so it sits after any `cache_control` breakpoint on that block. On the turn's first request it is uncached input; it is cached from the next request on.

@@ -15,7 +15,7 @@ From `src/compare.ts` (the seven names the plan pins):
 - `type CompareDeps = { catalog; store: RecordStore; log: (e: TypedError) => void; timeoutMs?: number /* 120_000 */; maxTokens?: number /* 1024, prompt only */ }`.
 - `type CompareLine = { model, servedProvider: string | null, ms: number | null, input: number | null, output: number | null, cost: number | null, reported: boolean, answer: string, error: string | null }`.
 - `type CompareResult = { group: string; conversationId: string; lines: CompareLine[] }`.
-- `class CompareError extends Error`: every refusal. Messages: `request <id> not found`, `request <id> is not a completion` (endpoint other than `messages` / `chat_completions`), `request <id> has no stored body (trajectory.store_bodies is not full)`, `<m1>, <m2>: not served by an <format> provider; a <format> body needs translation (M5)` (every mismatched model in one message), and a `CatalogError`'s message for a name the catalog cannot resolve.
+- `class CompareError extends Error`: every refusal. Messages: `request <id> not found`, `request <id> is not a completion` (endpoint other than `messages` / `chat_completions`), `request <id> has no stored body (trajectory.store_bodies is not full)`, `<m1>, <m2>: served by an anthropic provider; OpenAI bodies are not translated` (since M5, only an OpenAI-format row on Anthropic-kind models; every such model in one message), and a `CatalogError`'s message for a name the catalog cannot resolve.
 - `runCompare(deps, { models, source }): Promise<CompareResult>`: models de-duplicated in order; `group = "cmp_" + 16 hex`. `requestId`: the row is read by id, the format comes from its endpoint, the body is `JSON.parse(request_json)`, each model goes through `llm.send` (which drops `stream` / `stream_options` and sets `model`). `prompt`: each model through `llm.complete` with `system: ""`, `user: prompt`, `maxTokens`. All calls `Promise.allSettled`, with `OwnCallDeps` on `conversationId`; lines in `models` order, a rejection giving `error` = its `code`, `answer: ""` and `null` provider, ms and tokens. `cost` / `reported` come from `priceRequests` over the group's rows, matched by `requested_model`.
 - `renderCompareTable(r): string`: `compare <group>  conversation <id>`, then aligned columns `model  provider  ms  input  output  cost  answer`; `-` for NULL; `unknown` or `$` + 6 decimals, ` (reported)` when the provider reported it; the answer with whitespace runs collapsed to one space, trimmed, cut to 200 characters, or `error <code>`.
 
@@ -42,7 +42,7 @@ npm test
 
 - **The replayed body is the masked one, with no memory block.** A secret the model needed (a token in the prompt) arrives masked, so the answer may differ from the original; the memory block Commons injected is not in the stored client body, so the compared models answer without it.
 - **Only `store_bodies: full` rows can be replayed**: with `delta` or `none`, `request_json` is NULL and compare refuses.
-- **Formats must match until M5**: an Anthropic-format request can only be compared across `anthropic`-kind providers, an OpenAI one across `openai`-kind ones.
+- **One direction is translated (D1 = A)**: an Anthropic-format request can be compared on any model (`openai`-kind ones get it translated through `send`); an OpenAI-format request only on `openai`-kind ones. A translated line answers the translated body, so thinking and `cache_control` are dropped for that model.
 - **Calls run in parallel**, so each line's latency includes contention with the others (same provider, same machine); it is not a clean benchmark.
 - **`--prompt-file` sends no system prompt** and one user message; models that behave differently without one are compared as they are.
 - **No retry and one timeout (120 s) per call**; a slow model shows as `error upstream.timeout`.
@@ -54,4 +54,4 @@ npm test
 
 - Compare uses `catalog.resolve`, never `route`: comparing `commons-auto` resolves its pick for the format but never reads or writes a binding.
 - The live smoke: `commons compare --request <id> --models <two OpenRouter models>` against a recorded OpenAI-format request; the OpenRouter rows should print `(reported)` and the provider OpenRouter chose.
-- M5 (translation) removes the format refusal in `runCompare` together with `send`'s `commons.format_mismatch`.
+- M5 stage 3 narrowed the format refusal in `runCompare` and `send` to an OpenAI body on an Anthropic-kind model; the reverse is translated.
