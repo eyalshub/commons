@@ -1,0 +1,270 @@
+import { test, expect, afterEach } from "vitest";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db.ts";
+import * as q from "../src/dashboard/queries.ts";
+import type { MemoryInput } from "../src/memory/store.ts";
+import { startCommons } from "./helpers/mock-upstream.ts";
+import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
+import { seed } from "./helpers/seed.ts";
+
+const fixture = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l) as FixtureLine);
+const SMALL = { requests: 600, bigBodies: 3, conversations: 40, memories: 60, audits: 120, contextItems: 300, events: 200 };
+type Obj = Record<string, any>;
+
+const open: { close(): Promise<void> }[] = [];
+afterEach(async () => {
+  for (const c of open.splice(0)) await c.close();
+});
+
+/** Commons on a seeded database (or a replay), with a dashboard session; `api(path)` answers { status, headers, body }. */
+async function start(opts: { seeded?: boolean; memory?: MemoryInput[] } = {}) {
+  const db = openDb(":memory:");
+  if (opts.seeded !== false) seed(db, SMALL);
+  const c = await startCommons(fixture, { db, uiDir: mkdtempSync(join(tmpdir(), "commons-ui-")), ...(opts.memory ? { memory: { enabled: true, seed: opts.memory } } : {}) });
+  open.push(c);
+  const raw = (path: string, headers: Record<string, string> = {}) =>
+    new Promise<{ status: number; headers: Obj; text: string }>((ok, fail) => {
+      const req = request({ host: "127.0.0.1", port: c.port, path, headers: { host: `127.0.0.1:${c.port}`, ...headers } }, (res) => {
+        let text = "";
+        res.on("data", (d) => (text += d));
+        res.on("end", () => ok({ status: res.statusCode!, headers: res.headers, text }));
+      });
+      req.on("error", fail);
+      req.end();
+    });
+  const login = await raw(`/_commons/?t=${c.dashboard!.oneTimeToken()}`);
+  const cookie = String(login.headers["set-cookie"]).split(";")[0]!;
+  const api = async (path: string) => {
+    const r = await raw(`/_commons/api/v1${path}`, { cookie });
+    return { ...r, body: r.headers["content-type"] === "application/json" ? JSON.parse(r.text) : r.text };
+  };
+  return { ...c, api };
+}
+
+const ROUTES = [
+  "/overview", "/overview?range=1d&tz=Asia/Jerusalem", "/overview?range=30d", "/inbox", "/conversations", "/conversations/cv_seed_1", "/requests/rq_seed_5",
+  "/requests/rq_seed_5?full=1", "/memories", "/memories/mem_seed_1", "/reflection/runs", "/reflection/runs/ref_seed_0", "/cost", "/cost?group=model&range=30d",
+  "/models", "/compare/groups/cg_seed_0", "/errors", "/annotations", "/annotations/export.jsonl", "/eval/runs", "/eval/runs/ev_run_seed", "/settings",
+];
+
+test("every §9.2 route answers on a seeded db; unknown route 404", async () => {
+  const c = await start();
+  for (const path of ROUTES) {
+    const r = await c.api(path);
+    expect(r.status, `${path}: ${r.text.slice(0, 200)}`).toBe(200);
+  }
+  for (const path of ["/nothing", "/conversations/cv_none", "/requests/rq_none", "/memories/mem_none", "/reflection/runs/ref_none", "/compare/groups/cg_none", "/eval/runs/none"]) {
+    const r = await c.api(path);
+    expect(r.status, path).toBe(404);
+    expect(r.body.error).toEqual(expect.any(String));
+  }
+  // D1: per-profile figures side by side
+  const o = (await c.api("/overview?range=30d")).body;
+  expect(Object.keys(o.profiles)).toEqual(expect.arrayContaining(["agent", "librechat", "openwebui"]));
+  for (const p of ["agent", "librechat", "openwebui"]) expect(o.profiles[p]).toEqual({ requests: expect.any(Number), turns: expect.any(Number), cost: expect.any(Object), context: expect.any(Object), open_flags: expect.any(Number) });
+  expect(o.profiles.librechat.requests).toBeGreaterThan(0);
+  const settings = (await c.api("/settings")).body;
+  expect(settings.config.providers.anthropic).toEqual({ kind: "anthropic", url: expect.any(String), key: true }); // presence only
+  expect(JSON.stringify(settings)).not.toContain("sk-ant-fake1");
+  const exported = (await c.api("/annotations/export.jsonl")).text.trim().split("\n").map((l: string) => JSON.parse(l));
+  expect(exported.length).toBe((c.db.prepare("select count(*) as n from annotations").get() as Obj).n);
+  expect(exported.find((l: Obj) => l.annotation.target_kind === "request").request).toMatchObject({ delta: expect.any(Object), meta: expect.any(Object), context_items: expect.any(Array) });
+});
+
+test("each list: filters (client, profile, project, model, dates, has_error, has_flag, min_cost, q), cursor round trip with no duplicates or gaps at equal timestamps, limit 201 → 400 naming limit", async () => {
+  const c = await start();
+  // five conversations with the very same last_at, and memories with the same updated_at: the cursor's id breaks the tie
+  for (let i = 0; i < 5; i++) {
+    c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values (?, 'k', 'other', '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')").run(`cv_tie_${i}`);
+    c.db.prepare(`insert into memories(id, kind, project, title, content, state, valid_from, confidence, created_at, updated_at) values (?, 'fact', null, 't', 'c', 'active', '2026-10-01', 50, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`).run(`mem_tie_${i}`);
+  }
+  const all = (await c.api("/conversations?limit=200")).body.items as Obj[];
+  expect(all.length).toBe(45);
+  const filtered = async (query: string) => (await c.api(`/conversations?limit=200&${query}`)).body.items as Obj[];
+  const ids = (xs: Obj[]) => xs.map((x) => x.id);
+  for (const [query, keep] of [
+    ["client=claude_code", (x: Obj) => x.client === "claude_code"],
+    ["profile=librechat", (x: Obj) => x.profile === "librechat"],
+    ["project=alpha", (x: Obj) => x.project === "alpha"],
+    ["has_error=1", (x: Obj) => x.errors > 0],
+    ["has_error=false", (x: Obj) => x.errors === 0],
+    ["has_flag=1", (x: Obj) => x.flags > 0],
+    ["min_cost=0.05", (x: Obj) => x.cost >= 0.05],
+    ["from=2026-10-01T00:00:00.000Z", (x: Obj) => x.last_at >= "2026-10-01T00:00:00.000Z"],
+    ["to=2026-10-01", (x: Obj) => x.first_at < "2026-10-02T00:00:00.000Z"],
+  ] as const) {
+    const got = await filtered(query);
+    expect(ids(got), query).toEqual(ids(all.filter(keep)));
+    expect(got.length, query).toBeGreaterThan(0);
+  }
+  const withModel = new Set((c.db.prepare("select distinct conversation_id as id from requests where served_model = 'gpt-5-codex'").all() as Obj[]).map((r) => r.id));
+  expect(ids(await filtered("model=gpt-5-codex"))).toEqual(ids(all.filter((x) => withModel.has(x.id))));
+  expect(ids(await filtered("q=for%20cv_seed_3%25"))).toEqual([]); // % is a literal in q, not a wildcard
+  expect(ids(await filtered("q=for%20cv_seed_33"))).toEqual(["cv_seed_33"]);
+  expect((await filtered("min_cost=0.05")).every((x) => x.cost >= 0.05)).toBe(true);
+
+  // cursor round trips: pages of 3 (7 for min_cost) walk every row once, in order
+  const walk = async (path: string, size: number) => {
+    const seen: Obj[] = [];
+    let next: string | null = null;
+    do {
+      const page: Obj = (await c.api(`${path}${path.includes("?") ? "&" : "?"}limit=${size}${next ? `&cursor=${next}` : ""}`)).body;
+      expect(page.items.length).toBeLessThanOrEqual(size);
+      seen.push(...page.items);
+      next = page.next;
+    } while (next);
+    return ids(seen);
+  };
+  expect(await walk("/conversations", 3)).toEqual(ids(all));
+  expect(await walk("/conversations?min_cost=0.05", 7)).toEqual(ids(all.filter((x) => x.cost >= 0.05)));
+  for (const path of ["/memories", "/reflection/runs", "/annotations", "/annotations?status=open"]) {
+    const whole = ids((await c.api(`${path}${path.includes("?") ? "&" : "?"}limit=200`)).body.items);
+    expect(new Set(whole).size).toBe(whole.length);
+    expect(await walk(path, 3), path).toEqual(whole);
+  }
+  const memories = ids((await c.api("/memories?limit=200")).body.items);
+  expect(memories.filter((id) => id.startsWith("mem_tie_"))).toEqual(["mem_tie_4", "mem_tie_3", "mem_tie_2", "mem_tie_1", "mem_tie_0"]);
+  expect((await c.api("/memories?unassigned=1&limit=200")).body.items.every((m: Obj) => m.project === "_unassigned")).toBe(true);
+  expect((await c.api("/memories?source=cli&limit=200")).body.items.every((m: Obj) => m.source === "cli")).toBe(true);
+  expect((await c.api("/reflection/runs?failure=parse")).body.items.every((r: Obj) => r.failure === "parse")).toBe(true);
+  expect((await c.api("/reflection/runs?failure=partial")).body.items.every((r: Obj) => r.partial && r.failure === null)).toBe(true);
+
+  for (const [path, field] of [
+    ["/conversations?limit=201", "limit"], ["/memories?limit=0", "limit"], ["/annotations?limit=201", "limit"], ["/reflection/runs?limit=x", "limit"],
+    ["/conversations?cursor=nope", "cursor"], ["/conversations?has_error=maybe", "has_error"], ["/conversations?from=yesterday", "from"], ["/overview?tz=Mars/Base", "tz"],
+    ["/overview?range=2d", "range"], ["/memories?state=gone", "state"], ["/cost?group=week", "group"], ["/memories?project=a&global=1", "project"],
+  ]) {
+    const r = await c.api(path!);
+    expect(r.status, path).toBe(400);
+    expect(r.body.error, path).toMatch(new RegExp(`^${field}: `));
+  }
+});
+
+test("requests/:id: bodies over 1 MB truncated with truncated true; ?full=1 returns the whole masked body", async () => {
+  const c = await start();
+  const big = JSON.stringify({ messages: [{ role: "user", content: "y".repeat(1_500_000) }] });
+  c.db.prepare("update requests set request_json = ? where id = 'rq_seed_5'").run(big);
+  const r = (await c.api("/requests/rq_seed_5")).body;
+  expect(r.request_body).toEqual({ text: big.slice(0, 1024 * 1024), truncated: true, length: big.length });
+  expect(r.response_body.truncated).toBe(false);
+  expect(JSON.parse(r.response_body.text)).toEqual({ content: [{ type: "text", text: "answer 5" }] });
+  expect(r.request).toMatchObject({ id: "rq_seed_5", provider_kind: expect.any(String), context_items: expect.any(Array) });
+  const full = await c.api("/requests/rq_seed_5?full=1");
+  expect(full.headers["content-disposition"]).toBe('attachment; filename="rq_seed_5.json"');
+  expect(full.headers["cache-control"]).toBe("no-store");
+  expect(JSON.parse(full.text).request).toEqual(JSON.parse(big));
+});
+
+test("list queries never read request_json/response_json (spy on the SQL: no body column outside requests/:id and export)", async () => {
+  const c = await start();
+  const seen: string[] = [];
+  const prepare = c.db.prepare.bind(c.db);
+  c.db.prepare = ((sql: string) => (seen.push(sql), prepare(sql))) as typeof c.db.prepare;
+  for (const path of ROUTES.filter((p) => !p.startsWith("/requests/") && !p.startsWith("/annotations/export"))) expect((await c.api(path)).status, path).toBe(200);
+  expect(seen.length).toBeGreaterThan(30);
+  for (const sql of seen) {
+    expect(sql).not.toMatch(/request_json|response_json/);
+    expect(sql).not.toMatch(/\br\.\*|select \* from requests/);
+  }
+  seen.length = 0;
+  await c.api("/annotations/export.jsonl"); // export reads the masked delta, never the bodies
+  for (const sql of seen) expect(sql).not.toMatch(/request_json|response_json/);
+});
+
+test("conversation detail: turns → requests with route source, provider kind, context items linked to memories, cache-break markers, events", async () => {
+  const memory: MemoryInput[] = [
+    { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
+    { kind: "procedure", title: "Dry run first", content: "run sync scripts with --dry-run before a real deploy", project: "sync-tools" },
+  ];
+  const c = await start({ seeded: false, memory });
+  const bodies = rebuildRequests(fixture);
+  for (const [i, line] of fixture.entries())
+    await (await fetch(c.base + line.endpoint, { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" }, body: JSON.stringify(bodies[i]) })).text();
+  const { id } = c.db.prepare("select conversation_id as id from requests where origin = 'client' limit 1").get() as Obj;
+  // a later row of the conversation whose cache read collapsed while its prompt grew; and an event about it
+  const last = c.db.prepare("select * from requests where conversation_id = ? and served_model = 'claude-sonnet-4-5' and origin = 'client' order by seq desc limit 1").get(id) as Obj;
+  c.db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, usage_input, usage_output, cache_read, cache_write, duration_ms)
+    values ('rq_break', ?, 1000, '2099-01-01T00:00:00.000Z', 'messages', 'client', 'claude-sonnet-4-5', 'claude-sonnet-4-5', 'anthropic', 1, ?, 10, 0, 10, 1)`).run(id, last.usage_input + last.cache_read + last.cache_write + 100);
+  c.db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values ('rq_break', ?, 1, 'anthropic')").run(c.run.id);
+  c.db.prepare("insert into events(id, at, run_id, kind, code, owner, conversation_id, request_id) values ('ev_x', '2099-01-01T00:00:00.000Z', ?, 'error', 'context.failed', 'commons', ?, 'rq_break')").run(c.run.id, id);
+  const d = (await c.api(`/conversations/${id}`)).body;
+  expect(d.conversation).toMatchObject({ id, project: "sync-tools", project_source: "cwd" });
+  expect(d.turns.length).toBe((c.db.prepare("select count(*) as n from turns where conversation_id = ?").get(id) as Obj).n);
+  const rows = [...d.turns.flatMap((t: Obj) => t.requests), ...d.unturned];
+  expect(rows.length).toBe((c.db.prepare("select count(*) as n from requests where conversation_id = ?").get(id) as Obj).n);
+  for (const t of d.turns) expect(t.requests[0].seq).toBe(t.started_seq);
+  const client = rows.filter((r: Obj) => r.origin === "client" && r.id !== "rq_break");
+  expect(client.every((r: Obj) => r.route_source === "catalog" && r.provider_kind === "anthropic" && r.translated === false)).toBe(true);
+  const withItems = rows.filter((r: Obj) => r.context_items.length);
+  expect(withItems.length).toBeGreaterThan(0);
+  for (const r of withItems) {
+    expect(r.context_status).toBe("ok");
+    for (const item of r.context_items) expect(item).toMatchObject({ memory_id: expect.stringMatching(/^mem_/), memory_title: expect.any(String), memory_deleted: false, rank: expect.any(Number), injected: expect.any(Boolean) });
+  }
+  expect(withItems.flatMap((r: Obj) => r.context_items.map((i: Obj) => i.memory_title))).toEqual(expect.arrayContaining(["Deploy target"]));
+  const marked = rows.filter((r: Obj) => r.cache_break).map((r: Obj) => r.id);
+  expect(marked).toEqual(["rq_break"]);
+  expect(rows.find((r: Obj) => r.id === "rq_break").error).toMatchObject({ code: "context.failed", owner: "commons" });
+  expect(d.events.map((e: Obj) => e.id)).toContain("ev_x");
+  expect(rows.every((r: Obj) => r.cost === null || typeof r.cost === "number")).toBe(true);
+  expect(rows.filter((r: Obj) => r.origin === "client" && r.endpoint === "messages" && r.ok).every((r: Obj) => r.cost !== null)).toBe(true); // priced from the run snapshot
+});
+
+test("time zone: day buckets for Asia/Jerusalem across midnight and the DST change", async () => {
+  const c = await start({ seeded: false });
+  // Israel leaves DST on Sunday 2026-10-25 at 02:00 (+03:00 → +02:00)
+  const w = q.windowOf("2026-10-24", "2026-10-26", "Asia/Jerusalem");
+  expect(w).toMatchObject({ fromIso: "2026-10-23T21:00:00.000Z", toIso: "2026-10-26T22:00:00.000Z", days: 3 });
+  c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_tz', 'k', 'other', '2026-10-23T00:00:00Z', '2026-10-27T00:00:00Z')").run();
+  const rows: [string, string][] = [
+    ["2026-10-23T20:59:00.000Z", "outside"], // Oct 23 23:59 local
+    ["2026-10-23T21:30:00.000Z", "2026-10-24"], // 00:30 +03:00
+    ["2026-10-24T20:59:00.000Z", "2026-10-24"], // 23:59 +03:00
+    ["2026-10-24T22:30:00.000Z", "2026-10-25"], // 01:30 +03:00, before the change
+    ["2026-10-25T21:59:00.000Z", "2026-10-25"], // 23:59 +02:00
+    ["2026-10-25T22:00:00.000Z", "2026-10-26"], // midnight +02:00
+    ["2026-10-26T21:59:00.000Z", "2026-10-26"],
+    ["2026-10-26T22:00:00.000Z", "outside"], // Oct 27 00:00 local
+  ];
+  rows.forEach(([at], i) => {
+    c.db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, usage_input, usage_output, cache_read, cache_write, cost_usd, duration_ms)
+      values (?, 'cv_tz', ?, ?, 'messages', 'client', 'm', 'm', 'anthropic', 1, 1, 1, 0, 0, 1, 1)`).run(`rq_tz_${i}`, i + 1, at);
+    c.db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values (?, ?, 1, 'anthropic')").run(`rq_tz_${i}`, c.run.id);
+  });
+  const byDay = Object.fromEntries(q.cost(c.db, w, "day").groups.map((g) => [g.key, g.agent]));
+  expect(byDay).toEqual({ "2026-10-24": 2, "2026-10-25": 2, "2026-10-26": 2 }); // $1 reported per row
+  expect(q.windowOf("2026-03-27", "2026-03-27", "Asia/Jerusalem")).toMatchObject({ fromIso: "2026-03-26T22:00:00.000Z", toIso: "2026-03-27T21:00:00.000Z" }); // the spring change
+});
+
+test("inbox baseline sample: 5 distinct turn-starting requests with an injected memory, drawn at random, stable within an ISO week", async () => {
+  const c = await start();
+  const week = q.isoWeek(new Date());
+  const monday = Date.parse(week.start);
+  const sample = (t: number) => q.baselineSample(c.db, new Date(t)).map((s) => s.request_id);
+  const a = sample(monday + 3_600_000);
+  expect(a).toHaveLength(5);
+  expect(new Set(a).size).toBe(5);
+  expect(sample(monday + 6.9 * 86_400_000)).toEqual(a); // same ISO week, same five
+  const next = sample(monday + 7.5 * 86_400_000);
+  expect(next).toHaveLength(5);
+  expect(next).not.toEqual(a);
+  for (const id of [...a, ...next]) {
+    const r = c.db.prepare("select r.at from requests r join turns t on t.conversation_id = r.conversation_id and t.started_seq = r.seq where r.id = ?").get(id) as Obj | undefined;
+    expect(r, `${id} starts a turn`).toBeDefined();
+    expect((c.db.prepare("select count(*) as n from context_items where request_id = ? and injected = 1").get(id) as Obj).n).toBeGreaterThan(0);
+  }
+  for (const id of a) expect((c.db.prepare("select at from requests where id = ?").get(id) as Obj).at < week.start).toBe(true);
+  // not the first five by time or id: drawn
+  const pool = (c.db.prepare(`select r.id from requests r join turns t on t.conversation_id = r.conversation_id and t.started_seq = r.seq
+    where r.at < ? and exists (select 1 from context_items ci where ci.request_id = r.id and ci.injected = 1) order by r.at`).all(week.start) as Obj[]).map((r) => r.id);
+  expect(pool.length).toBeGreaterThan(20);
+  expect(a).not.toEqual(pool.slice(0, 5));
+  const inbox = (await c.api("/inbox")).body;
+  expect(inbox.baseline_sample.map((s: Obj) => s.request_id)).toEqual(q.baselineSample(c.db).map((s) => s.request_id));
+  expect(inbox.baseline_sample[0].memory_ids.length).toBeGreaterThan(0);
+  expect(inbox.unassigned.length).toBeGreaterThan(0);
+  expect(inbox.parked.length).toBeGreaterThan(0);
+});

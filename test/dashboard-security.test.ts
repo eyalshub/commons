@@ -8,6 +8,7 @@ import { readRoutes } from "../src/dashboard/api.ts";
 import { checkSpend, spentToday } from "../src/dashboard/spend.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
+import { seed } from "./helpers/seed.ts";
 
 const fixture = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l) as FixtureLine);
 
@@ -111,9 +112,18 @@ test("POST without application/json or with another Origin → 403; GET routes n
   expect((await post({ "content-type": "application/json", origin: "http://evil.example" })).status).toBe(403);
   expect((await post({ "content-type": "application/json", origin: `http://localhost:${c.port}` })).status).toBe(403); // Host was 127.0.0.1
   expect((await post({ "content-type": "application/json", origin })).status).toBe(404); // passes the checks; no write route in stage 3a
+  seed(c.db, { requests: 200, bigBodies: 1, conversations: 20, memories: 30, audits: 60, contextItems: 100, events: 50 });
   const before = counts(c.db);
-  const paths = readRoutes({} as never).filter((r) => r.method === "GET").map((r) => r.path.replace(/:\w+/g, "x"));
-  for (const p of [...paths, "/overview"]) await call(c.port, `/_commons/api/v1${p}`, { headers: { cookie } });
+  const ids: Record<string, string> = {
+    "/conversations/:id": "cv_seed_1", "/requests/:id": "rq_seed_5", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0",
+    "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed",
+  };
+  const gets = readRoutes({} as never).filter((r) => r.method === "GET");
+  expect(gets.length).toBeGreaterThan(15);
+  for (const r of gets) {
+    const res = await call(c.port, `/_commons/api/v1${r.path.replace(/:id/, ids[r.path] ?? "")}`, { headers: { cookie } });
+    expect(res.status, r.path).toBe(200);
+  }
   for (const p of ["/_commons/", "/_commons/app.js", "/_commons/missing.js", "/_commons"]) await call(c.port, p, { headers: { cookie } });
   expect(counts(c.db)).toEqual(before);
 });

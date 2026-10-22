@@ -1,4 +1,7 @@
+import { z } from "zod";
 import type { DashboardDeps } from "./http.ts";
+import * as q from "./queries.ts";
+import { addDays, dayStart } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
 
@@ -23,7 +26,103 @@ export class Download {
   }
 }
 
-/** Every GET of §9.2 (Task 12). */
-export function readRoutes(_deps: DashboardDeps): Route[] {
-  return [];
+const validZone = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
+const tz = z.string().default("UTC").refine(validZone, "not an IANA time zone");
+const range = z.enum(["1d", "7d", "30d"]).default("7d");
+const limit = z.coerce.number().int().min(1).max(200).default(50);
+const flag = z.enum(["0", "1", "true", "false"]).transform((v) => v === "1" || v === "true").optional();
+const cursor = z.string().optional().transform((c, ctx) => {
+  if (c === undefined) return undefined;
+  const at = q.decodeCursor(c);
+  if (!at) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "not a cursor this API returned" });
+  return at ?? undefined;
+});
+/** A date (UTC day) or an instant; `end` turns a date into the next day's start, so `to` includes it. */
+const when = (end: boolean) => z.string().refine((s) => DATE.test(s) || INSTANT.test(s), "a YYYY-MM-DD date or an ISO instant").transform((s) => (DATE.test(s) ? dayStart(end ? addDays(s, 1) : s, "UTC") : s)).optional();
+const text = z.string().min(1).max(500).optional();
+
+/** zod over the query string; a failure is a 400 naming the field. */
+function parse<T extends z.ZodTypeAny>(schema: T, query: URLSearchParams): z.output<T> {
+  const r = schema.safeParse(Object.fromEntries(query));
+  if (!r.success) {
+    const issue = r.error.issues[0]!;
+    throw new ApiError(400, `${issue.path.join(".") || "query"}: ${issue.message}`);
+  }
+  return r.data;
+}
+const found = <T>(v: T | null, what: string): T => {
+  if (v === null) throw new ApiError(404, `${what} not found`);
+  return v;
+};
+
+/** Every GET of §9.2 except requests/:id/forwarded and memories/preview (Stage 3b: rebuild and preview search, Task 14). Reads only; never writes. */
+export function readRoutes(deps: DashboardDeps): Route[] {
+  const get = (path: string, handle: Route["handle"]): Route => ({ method: "GET", path, handle });
+  const db = () => deps.db;
+  return [
+    get("/overview", (_, query) => {
+      const p = parse(z.object({ range, tz }), query);
+      return q.overview(db(), deps.config, q.rangeWindow(p.range, p.tz));
+    }),
+    get("/inbox", () => q.inbox(db())),
+    get("/conversations", (_, query) => {
+      const p = parse(
+        z.object({ client: text, profile: text, project: text, model: text, from: when(false), to: when(true), has_error: flag, has_flag: flag, min_cost: z.coerce.number().nonnegative().optional(), q: text, cursor, limit }),
+        query,
+      );
+      return q.listConversations(db(), p);
+    }),
+    get("/conversations/:id", ({ id }) => found(q.conversationDetail(db(), id!), `conversation ${id}`)),
+    get("/requests/:id", ({ id }, query) => {
+      const { full } = parse(z.object({ full: flag }), query);
+      if (full) return new Download(found(q.requestBodies(db(), id!), `request ${id}`), "application/json", `${id}.json`);
+      return found(q.requestDetail(db(), id!), `request ${id}`);
+    }),
+    get("/memories", (_, query) => {
+      const p = parse(
+        z.object({
+          project: text, global: flag, unassigned: flag, state: z.enum(["active", "scheduled", "superseded"]).optional(), kind: z.enum(["fact", "preference", "procedure", "contact"]).optional(),
+          source: z.enum(["cli", "dashboard", "correction", "reflection", "maintenance"]).optional(), q: text, cursor, limit,
+        }),
+        query,
+      );
+      if ([p.project !== undefined, p.global, p.unassigned].filter(Boolean).length > 1) throw new ApiError(400, "project: give one of project, global, unassigned");
+      return q.listMemories(db(), p);
+    }),
+    get("/memories/:id", ({ id }) => found(q.memoryDetail(db(), id!), `memory ${id}`)),
+    get("/reflection/runs", (_, query) => q.listReflectionRuns(db(), parse(z.object({ failure: z.enum(["parse", "save", "call", "partial", "none"]).optional(), cursor, limit }), query))),
+    get("/reflection/runs/:id", ({ id }) => found(q.reflectionRunDetail(db(), id!), `reflection run ${id}`)),
+    get("/cost", (_, query) => {
+      const p = parse(z.object({ range, tz, group: z.enum(["day", "model", "provider", "profile", "project", "purpose"]).default("day") }), query);
+      return q.cost(db(), q.rangeWindow(p.range, p.tz), p.group);
+    }),
+    get("/models", (_, query) => {
+      const p = parse(z.object({ range: z.enum(["1d", "7d", "30d"]).default("30d"), tz }), query);
+      return q.models(db(), deps.config, q.rangeWindow(p.range, p.tz));
+    }),
+    get("/compare/groups/:id", ({ id }) => found(q.compareGroup(db(), id!), `compare group ${id}`)),
+    get("/errors", (_, query) => {
+      const p = parse(z.object({ range, tz }), query);
+      return q.errors(db(), q.rangeWindow(p.range, p.tz));
+    }),
+    get("/annotations", (_, query) =>
+      q.listAnnotations(db(), parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text, target_kind: text, cursor, limit }), query)),
+    ),
+    get("/annotations/export.jsonl", (_, query) => {
+      const p = parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text }), query);
+      return new Download(q.exportAnnotations(db(), p), "application/x-ndjson", "annotations.jsonl");
+    }),
+    get("/eval/runs", () => q.evalRuns(db())),
+    get("/eval/runs/:id", ({ id }) => found(q.evalRun(db(), id!), `eval run ${id}`)),
+    get("/settings", () => q.settings(db(), deps.config)),
+  ];
 }

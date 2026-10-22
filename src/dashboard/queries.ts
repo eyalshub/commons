@@ -1,0 +1,603 @@
+import { createHash } from "node:crypto";
+import { readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { Config } from "../config.ts";
+import { priceRequests, type PricedRow } from "../cost.ts";
+import { UNASSIGNED } from "../memory/store.ts";
+import { todayIn } from "../time.ts";
+import { addDays, dayStart, PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY } from "./spend.ts";
+
+// Every list and metric query names its columns: the covering index requests_metrics and the meta tables, never request_json/response_json
+// (§11.2). Only requestDetail (requests/:id) and exportAnnotations read bodies, and export reads only the masked delta.
+
+/** The profile a row belongs to (D1): the request's own, else its conversation's (own calls in a chat), else `commons` for cv_commons, else `agent`. */
+export const PROFILE_SQL = "coalesce(m.profile, cm.profile, case when r.conversation_id = 'cv_commons' then 'commons' else 'agent' end)";
+/** Requests joined to everything a list or metric groups by. */
+export const ROW_JOINS = `${PRICED_JOINS} left join conversation_meta cm on cm.conversation_id = r.conversation_id left join conversations c on c.id = r.conversation_id`;
+/** A turn-starting request: the first request of a turn. */
+export const TURN_START_JOIN = "join turns t on t.conversation_id = r.conversation_id and t.started_seq = r.seq";
+
+export type Window = { from: string; to: string; tz: string; fromIso: string; toIso: string; days: number };
+
+/** A local-date window [from, to] in `tz` as UTC instants [fromIso, toIso). */
+export function windowOf(from: string, to: string, tz: string): Window {
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+  return { from, to, tz, fromIso: dayStart(from, tz), toIso: dayStart(addDays(to, 1), tz), days };
+}
+
+/** range=1d|7d|30d ending today in `tz`. */
+export function rangeWindow(range: "1d" | "7d" | "30d", tz: string, now = new Date()): Window {
+  const to = todayIn(tz, now);
+  return windowOf(addDays(to, 1 - Number(range.slice(0, -1))), to, tz);
+}
+
+/** Nearest-rank percentile (p in 0..1); null for no values. */
+export function percentile(values: number[], p: number): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)]!;
+}
+
+type Usage = { provider_kind?: string | null; usage_input: number | null; cache_read: number | null; cache_write: number | null };
+/** §8: prompt size is input + cache_read + cache_write for anthropic, usage_input for openai (prompt_tokens already holds the cached part). */
+export const promptSize = (r: Usage) => (r.provider_kind === "openai" ? r.usage_input ?? 0 : (r.usage_input ?? 0) + (r.cache_read ?? 0) + (r.cache_write ?? 0));
+/** §8 cache_breaks: the next request of one conversation and model reads less than half the cache the previous one did, while its prompt grew. */
+export function isCacheBreak(prev: Usage, cur: Usage): boolean {
+  if (prev.usage_input === null || cur.usage_input === null) return false;
+  return (cur.cache_read ?? 0) < (prev.cache_read ?? 0) / 2 && promptSize(cur) > promptSize(prev);
+}
+
+export function encodeCursor(at: string, id: string): string {
+  return Buffer.from(`${at}|${id}`).toString("base64url");
+}
+/** null when the cursor is not one this API made. */
+export function decodeCursor(cursor: string): { at: string; id: string } | null {
+  const text = Buffer.from(cursor, "base64url").toString();
+  const cut = text.indexOf("|");
+  return cut > 0 ? { at: text.slice(0, cut), id: text.slice(cut + 1) } : null;
+}
+export type Page<T> = { items: T[]; next: string | null };
+/** `rows` fetched with limit + 1: the extra row only says there is a next page. */
+function pageOf<T extends Record<string, unknown>>(rows: T[], limit: number, at: keyof T): Page<T> {
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
+  return { items, next: rows.length > limit && last ? encodeCursor(String(last[at]), String(last.id)) : null };
+}
+/** `(at, id)` strictly after the cursor in descending order. */
+const after = (atCol: string, idCol: string) => `(${atCol} < ? or (${atCol} = ? and ${idCol} < ?))`;
+const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const parseJson = (s: string | null) => (s === null ? null : JSON.parse(s));
+
+export type CostedRow = PricedRow & { ok?: number | null };
+export type RowCost = { cost: number | null; reported: boolean; reason: "no_price" | "null_usage" | "error" | null; bucket: "agent" | "side" | "overhead" };
+/** One priced figure per row, from its engine run's snapshot (§8); count_tokens rows are never spend and get none. */
+export function costOf(rows: CostedRow[]): Map<CostedRow, RowCost> {
+  const billable = rows.filter((r) => r.endpoint !== "count_tokens");
+  const { lines } = priceRequests(billable, SNAPSHOT_ONLY);
+  const out = new Map<CostedRow, RowCost>();
+  billable.forEach((r, i) => {
+    const l = lines[i]!;
+    const cost = l.reported ?? l.computed;
+    const nullUsage = r.usage_input === null || r.usage_output === null;
+    out.set(r, {
+      cost, reported: l.reported !== null, bucket: r.origin === "commons" ? "overhead" : r.purpose == null ? "agent" : "side",
+      reason: cost !== null ? null : r.ok === 0 ? "error" : nullUsage ? "null_usage" : "no_price",
+    });
+  });
+  return out;
+}
+const round = (n: number) => Math.round(n * 1e9) / 1e9;
+type Spend = { agent: number; side: number; overhead: number; unknown_rows: number };
+function spendOf(costs: Iterable<RowCost>): Spend {
+  const s: Spend = { agent: 0, side: 0, overhead: 0, unknown_rows: 0 };
+  for (const c of costs) if (c.cost === null) s.unknown_rows++; else s[c.bucket] = round(s[c.bucket] + c.cost);
+  return s;
+}
+
+/** Rows in a window with what the lists and metrics group by. */
+export function windowRows(db: DatabaseSync, w: { fromIso: string; toIso: string }, extra = ""): (CostedRow & Record<string, any>)[] {
+  return db
+    .prepare(
+      `select ${PRICED_COLUMNS}, r.served_provider, r.stream, r.first_byte_ms, r.duration_ms, r.switched_from, m.ok, m.translated, m.parse_fault, m.route_source,
+         m.commons_ms, m.identity_ms, m.route_ms, m.context_ms, m.embed_ms, m.reflection_run_id, e.version, ${PROFILE_SQL} as profile, c.project
+       from requests r ${ROW_JOINS} where r.at >= ? and r.at < ? ${extra}`,
+    )
+    .all(w.fromIso, w.toIso) as (CostedRow & Record<string, any>)[];
+}
+
+/** Turn-starting requests in a window with their context status (from the stored delta, §9.2 detail column) and grouping keys. */
+export function turnStarts(db: DatabaseSync, w: { fromIso: string; toIso: string }): Record<string, any>[] {
+  return db
+    .prepare(
+      `select r.id, r.conversation_id, r.at, r.served_model as model, json_extract(r.delta_json, '$.context.status') as status, e.version, ${PROFILE_SQL} as profile, c.project,
+         (select count(*) from context_items ci where ci.request_id = r.id and ci.injected = 1) as injected
+       from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`,
+    )
+    .all(w.fromIso, w.toIso) as Record<string, any>[];
+}
+
+const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped"] as const;
+
+// ---- overview --------------------------------------------------------------------------------------------
+
+export function overview(db: DatabaseSync, config: Config, w: Window) {
+  const rows = windowRows(db, w);
+  const costs = costOf(rows);
+  const profiles: Record<string, { requests: number; turns: number; cost: Spend; context: Record<string, number>; open_flags: number }> = {};
+  const of = (p: string) => (profiles[p] ??= { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: Object.fromEntries(STATUSES.map((s) => [s, 0])), open_flags: 0 });
+  for (const r of rows) if (r.origin === "client") of(r.profile).requests++;
+  for (const [p, rs] of groupBy(rows, (r) => r.profile)) of(p).cost = spendOf(rs.map((r) => costs.get(r)).filter((c): c is RowCost => !!c));
+  for (const t of turnStarts(db, w)) {
+    of(t.profile).turns++;
+    if (t.status) of(t.profile).context[t.status] = (of(t.profile).context[t.status] ?? 0) + 1;
+  }
+  for (const f of db.prepare(`select coalesce(cm.profile, 'agent') as profile, count(*) as n from annotations a ${FLAG_CONVERSATION} left join conversation_meta cm on cm.conversation_id = x.cid
+      where a.status = 'open' and x.cid is not null group by 1`).all() as { profile: string; n: number }[]) of(f.profile).open_flags += f.n;
+  const byConversation = groupBy(rows, (r) => r.conversation_id);
+  const top = [...byConversation].map(([id, rs]) => ({ id, cost: total(spendOf(rs.map((r) => costs.get(r)).filter((c): c is RowCost => !!c))) }))
+    .sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)).slice(0, 10);
+  return { range: { from: w.from, to: w.to, tz: w.tz }, spend: spendOf(costs.values()), profiles, top_conversations: top, inbox_count: inboxCount(db), storage: storage(db, config) };
+}
+const total = (s: Spend) => round(s.agent + s.side + s.overhead);
+function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const r of rows) {
+    const k = key(r);
+    const list = m.get(k);
+    if (list) list.push(r);
+    else m.set(k, [r]);
+  }
+  return m;
+}
+
+/** An annotation's conversation (`x.cid`): its own target, or the conversation of the request or turn it targets. */
+const FLAG_CONVERSATION = `join (select a2.id as aid, case a2.target_kind when 'conversation' then a2.target_id
+    when 'request' then (select conversation_id from requests where id = a2.target_id) when 'turn' then (select conversation_id from turns where id = a2.target_id) end as cid
+  from annotations a2) x on x.aid = a.id`;
+
+// ---- inbox -----------------------------------------------------------------------------------------------
+
+/** Monday 00:00 UTC of `now`'s ISO week, and its label (YYYY-Www). */
+export function isoWeek(now = new Date()): { start: string; label: string } {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const start = new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
+  const thursday = new Date(start.getTime() + 3 * 86_400_000);
+  const year = thursday.getUTCFullYear();
+  const week = Math.floor((thursday.getTime() - Date.UTC(year, 0, 1)) / (7 * 86_400_000)) + 1;
+  return { start: start.toISOString(), label: `${year}-W${String(week).padStart(2, "0")}` };
+}
+
+/**
+ * §13 step 2: 5 turn-starting requests with an injected memory, from before this ISO week, ranked by sha256(week label + id):
+ * random across requests, the same all week.
+ */
+export function baselineSample(db: DatabaseSync, now = new Date()): { request_id: string; conversation_id: string; at: string; memory_ids: string[] }[] {
+  const week = isoWeek(now);
+  const pool = db
+    .prepare(`select r.id, r.conversation_id, r.at from requests r ${TURN_START_JOIN}
+      where r.at < ? and exists (select 1 from context_items ci where ci.request_id = r.id and ci.injected = 1)`)
+    .all(week.start) as { id: string; conversation_id: string; at: string }[];
+  const rank = (id: string) => createHash("sha256").update(`${week.label}|${id}`).digest("hex");
+  const items = db.prepare("select memory_id from context_items where request_id = ? and injected = 1 order by rank");
+  return pool
+    .map((r) => ({ r, k: rank(r.id) }))
+    .sort((a, b) => a.k.localeCompare(b.k))
+    .slice(0, 5)
+    .map(({ r }) => ({ request_id: r.id, conversation_id: r.conversation_id, at: r.at, memory_ids: (items.all(r.id) as { memory_id: string }[]).map((x) => x.memory_id) }));
+}
+
+function inboxCount(db: DatabaseSync): number {
+  const n = (sql: string, ...a: string[]) => (db.prepare(sql).get(...a) as { n: number }).n;
+  return n("select count(*) as n from memories where project = ? and state = 'active'", UNASSIGNED) + n("select count(*) as n from annotations where status = 'open'") +
+    n("select count(*) as n from conversations where last_failure = 'save'");
+}
+
+export function inbox(db: DatabaseSync, now = new Date()) {
+  const week = isoWeek(now);
+  return {
+    week: week.label,
+    unassigned: db.prepare("select id, kind, title, content, updated_at from memories where project = ? and state = 'active' order by updated_at desc, id desc limit 200").all(UNASSIGNED),
+    open_annotations: db.prepare("select id, target_kind, target_id, label, ref_id, note, created_at from annotations where status = 'open' order by created_at desc, id desc limit 200").all(),
+    new_error_codes: db
+      .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events where kind in ('error', 'refusal', 'auth') and code is not null
+        group by code, owner, kind having min(at) >= ? order by first_at desc`)
+      .all(week.start),
+    ui_memory: db
+      .prepare(`select r.conversation_id, m.profile, count(*) as requests, max(r.at) as last_at from request_meta m join requests r on r.id = m.request_id
+        where m.ui_memory = 1 and r.at >= ? group by r.conversation_id, m.profile order by last_at desc limit 200`)
+      .all(week.start),
+    parked: db.prepare("select id, project, last_failure, reflected_through, last_at from conversations where last_failure = 'save' order by last_at desc").all(),
+    baseline_sample: baselineSample(db, now),
+  };
+}
+
+// ---- conversations ---------------------------------------------------------------------------------------
+
+export type ConversationFilter = {
+  client?: string; profile?: string; project?: string; model?: string; from?: string; to?: string; has_error?: boolean; has_flag?: boolean;
+  min_cost?: number; q?: string; cursor?: { at: string; id: string }; limit: number;
+};
+const HAS_ERROR = "exists (select 1 from requests r join request_meta m on m.request_id = r.id where r.conversation_id = c.id and m.ok = 0)";
+const HAS_FLAG = `exists (select 1 from annotations a where a.status = 'open' and ((a.target_kind = 'conversation' and a.target_id = c.id)
+  or (a.target_kind = 'request' and a.target_id in (select id from requests where conversation_id = c.id))
+  or (a.target_kind = 'turn' and a.target_id in (select id from turns where conversation_id = c.id))))`;
+
+/** Conversation costs per id: Σ of its rows priced by their run snapshots. */
+function conversationCosts(db: DatabaseSync, ids: string[]): Map<string, Spend> {
+  const rows = db.prepare(`select ${PRICED_COLUMNS}, m.ok from requests r ${PRICED_JOINS} where r.conversation_id in (select value from json_each(?))`).all(JSON.stringify(ids)) as CostedRow[];
+  const costs = costOf(rows);
+  const out = new Map<string, Spend>(ids.map((id) => [id, spendOf([])]));
+  for (const [id, rs] of groupBy(rows, (r) => r.conversation_id)) out.set(id, spendOf(rs.map((r) => costs.get(r)).filter((c): c is RowCost => !!c)));
+  return out;
+}
+
+export function listConversations(db: DatabaseSync, f: ConversationFilter): Page<Record<string, unknown>> {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  const add = (sql: string, ...a: (string | number)[]) => (where.push(sql), args.push(...a));
+  if (f.client) add("c.client = ?", f.client);
+  if (f.profile) add("cm.profile = ?", f.profile);
+  if (f.project) add("c.project = ?", f.project);
+  if (f.model) add("exists (select 1 from requests r where r.conversation_id = c.id and r.served_model = ?)", f.model);
+  if (f.from) add("c.last_at >= ?", f.from);
+  if (f.to) add("c.first_at < ?", f.to);
+  if (f.has_error !== undefined) add(f.has_error ? HAS_ERROR : `not ${HAS_ERROR}`);
+  if (f.has_flag !== undefined) add(f.has_flag ? HAS_FLAG : `not ${HAS_FLAG}`);
+  if (f.q) add("exists (select 1 from turns t where t.conversation_id = c.id and t.prompt_text like ? escape '\\')", like(f.q));
+  const sql = `select c.id, c.client, c.client_version, cm.profile, c.project, cm.project_source, c.bound_model, c.first_at, c.last_at, c.turn_count as turns,
+      c.request_count as requests, c.last_failure, (select count(*) from requests r join request_meta m on m.request_id = r.id where r.conversation_id = c.id and m.ok = 0) as errors
+    from conversations c left join conversation_meta cm on cm.conversation_id = c.id
+    where ${[...where, after("c.last_at", "c.id")].join(" and ")} order by c.last_at desc, c.id desc limit ?`;
+  const stmt = db.prepare(sql);
+  // min_cost is decided after pricing, so the scan continues past rows it drops until a page (plus one) is full
+  const batch = f.min_cost === undefined ? f.limit + 1 : 200;
+  let cursor = f.cursor ?? { at: "￿", id: "￿" };
+  const items: Record<string, unknown>[] = [];
+  for (;;) {
+    const rows = stmt.all(...args, cursor.at, cursor.at, cursor.id, batch) as Record<string, any>[];
+    const costs = conversationCosts(db, rows.map((r) => r.id));
+    const flags = db.prepare(`select x.cid, count(*) as n from annotations a ${FLAG_CONVERSATION} where a.status = 'open' and x.cid in (select value from json_each(?)) group by x.cid`)
+      .all(JSON.stringify(rows.map((r) => r.id))) as { cid: string; n: number }[];
+    for (const r of rows) {
+      const s = costs.get(r.id)!;
+      const item = { ...r, side: r.id === "cv_side", cost: total(s), cost_unknown_rows: s.unknown_rows, flags: flags.find((x) => x.cid === r.id)?.n ?? 0 };
+      if (f.min_cost === undefined || item.cost >= f.min_cost) items.push(item);
+      if (items.length > f.limit) break;
+    }
+    const last = rows[rows.length - 1];
+    if (items.length > f.limit || rows.length < batch || !last) break;
+    cursor = { at: last.last_at, id: last.id };
+  }
+  return pageOf(items, f.limit, "last_at");
+}
+
+/** Per-request columns of a timeline (no body). */
+const TIMELINE = `select r.id, r.seq, r.at, r.endpoint, r.origin, r.purpose, r.requested_model, r.served_model, r.served_provider, r.stream, r.usage_input, r.usage_output,
+    r.cache_read, r.cache_write, r.cost_usd, r.first_byte_ms, r.duration_ms, r.stop_reason, r.turn_id, r.switched_from, r.compare_group, r.conversation_id,
+    m.ok, m.profile, m.identity_source, m.route_source, m.provider_kind, m.translated, m.parse_fault, m.dropped_fields, m.lost_race, m.commons_ms, m.identity_ms,
+    m.route_ms, m.context_ms, m.embed_ms, m.redactions, m.ui_memory, m.reflection_run_id, e.price_json, e.version`;
+
+/** Context items of these requests, each linked to its memory (title and state, or deleted). */
+function contextItemsOf(db: DatabaseSync, ids: string[]): Map<string, Record<string, unknown>[]> {
+  const rows = db
+    .prepare(`select ci.*, mm.title as memory_title, mm.state as memory_state, mm.project as memory_project from context_items ci left join memories mm on mm.id = ci.memory_id
+      where ci.request_id in (select value from json_each(?)) order by ci.request_id, ci.rank`)
+    .all(JSON.stringify(ids)) as Record<string, any>[];
+  return groupBy(rows.map((r): Record<string, any> => ({ ...r, injected: !!r.injected, memory_deleted: r.memory_title === null })), (r) => r.request_id);
+}
+
+/** The typed error of each failed request, from its error event (request_meta has only ok). */
+function errorsOf(db: DatabaseSync, ids: string[]): Map<string, Record<string, unknown>> {
+  const rows = db.prepare(`select request_id, code, owner, retry, message from events where kind = 'error' and request_id in (select value from json_each(?)) order by at`).all(JSON.stringify(ids)) as Record<string, any>[];
+  return new Map(rows.map((r) => [r.request_id, r]));
+}
+
+function timeline(db: DatabaseSync, rows: Record<string, any>[]): Record<string, any>[] {
+  const ids = rows.map((r) => r.id);
+  const costs = costOf(rows as CostedRow[]);
+  const items = contextItemsOf(db, ids);
+  const errors = errorsOf(db, ids);
+  const prev = new Map<string, Record<string, any>>(); // last row per served model, for the cache-break marker
+  return rows.map((row) => {
+    const { price_json: _price, delta_json, ...r } = row;
+    const client = r.origin === "client";
+    const before = client ? prev.get(r.served_model) : undefined;
+    if (client && r.usage_input !== null) prev.set(r.served_model, r);
+    const c = costs.get(row as CostedRow);
+    const delta = parseJson(delta_json ?? null);
+    return {
+      ...r, ok: r.ok === 1, translated: !!r.translated, lost_race: !!r.lost_race, ui_memory: !!r.ui_memory, dropped_fields: parseJson(r.dropped_fields),
+      delta_kind: delta?.kind ?? null, context_status: delta?.context?.status ?? null,
+      cost: c?.cost ?? null, cost_reported: c?.reported ?? false, cost_unknown_reason: c?.reason ?? null,
+      cache_break: !!before && isCacheBreak(before as never, r as never),
+      context_items: items.get(r.id) ?? [], error: errors.get(r.id) ?? null,
+    };
+  });
+}
+
+export function conversationDetail(db: DatabaseSync, id: string) {
+  const conversation = db
+    .prepare("select c.*, cm.profile, cm.first_text_hash, cm.project_source from conversations c left join conversation_meta cm on cm.conversation_id = c.id where c.id = ?")
+    .get(id);
+  if (!conversation) return null;
+  const rows = db.prepare(`${TIMELINE}, r.delta_json from requests r left join request_meta m on m.request_id = r.id left join engine_runs e on e.id = m.run_id where r.conversation_id = ? order by r.seq`)
+    .all(id) as Record<string, any>[];
+  const requests = timeline(db, rows);
+  const turns = (db.prepare("select id, idx, started_seq, ended_seq, prompt_text, status from turns where conversation_id = ? order by idx").all(id) as Record<string, any>[]).map((t) => ({
+    ...t, requests: requests.filter((r) => r.turn_id === t.id),
+  }));
+  return {
+    conversation,
+    turns,
+    unturned: requests.filter((r) => r.turn_id === null), // side calls, own calls, count_tokens, failed requests
+    tool_calls: db
+      .prepare(`select tc.request_id, tc.tool_use_id, tc.name, tc.arguments_json, tc.result_request_id, tc.result_text from tool_calls tc join requests r on r.id = tc.request_id
+        where r.conversation_id = ? order by r.seq, tc.tool_use_id`)
+      .all(id),
+    reflection_runs: db.prepare("select rr.*, rm.prompt_hash, rm.raw_reply_path from reflection_runs rr left join reflection_run_meta rm on rm.reflection_run_id = rr.id where rr.conversation_id = ? order by rr.at").all(id),
+    events: db.prepare("select id, at, kind, code, owner, retry, message, request_id, ref_id, json from events where conversation_id = ? order by at limit 500").all(id),
+  };
+}
+
+// ---- requests/:id ----------------------------------------------------------------------------------------
+
+export const BODY_CUT = 1024 * 1024;
+const cut = (text: string | null) => (text === null ? null : { text: text.slice(0, BODY_CUT), truncated: text.length > BODY_CUT, length: text.length });
+
+/** The one detail that reads bodies (§9.2): masked as stored, each cut at 1 MB. */
+export function requestDetail(db: DatabaseSync, id: string) {
+  const row = db.prepare(`${TIMELINE}, r.delta_json, r.request_json, r.response_json from requests r left join request_meta m on m.request_id = r.id left join engine_runs e on e.id = m.run_id where r.id = ?`)
+    .get(id) as Record<string, any> | undefined;
+  if (!row) return null;
+  const { request_json, response_json, ...rest } = row;
+  const [request] = timeline(db, [rest]);
+  return {
+    request: { ...request, delta: parseJson(rest.delta_json ?? null) },
+    request_body: cut(request_json), response_body: cut(response_json),
+    events: db.prepare("select id, at, kind, code, owner, retry, message, json from events where request_id = ? order by at").all(id),
+    tool_calls: db.prepare("select tool_use_id, name, arguments_json, result_request_id, result_text from tool_calls where request_id = ? order by tool_use_id").all(id),
+  };
+}
+
+/** The whole masked bodies as one JSON document (?full=1). */
+export function requestBodies(db: DatabaseSync, id: string): string | null {
+  const row = db.prepare("select request_json, response_json from requests where id = ?").get(id) as { request_json: string | null; response_json: string | null } | undefined;
+  return row ? `{"request":${row.request_json ?? "null"},"response":${row.response_json ?? "null"}}` : null;
+}
+
+// ---- memories --------------------------------------------------------------------------------------------
+
+const MEMORY_COLUMNS = `mm.id, mm.kind, mm.project, mm.title, mm.content, mm.state, mm.valid_from, mm.superseded_by, mm.confidence, mm.source_conversation_id, mm.recorded_by,
+  mm.embedding is not null as has_embedding, mm.created_at, mm.updated_at, mm.last_reviewed_at`;
+/** A memory's source: the audit source of its first audit row (cli, dashboard, reflection, correction, maintenance), null before M6. */
+const MEMORY_SOURCE = "(select am.source from memory_audit a join memory_audit_meta am on am.audit_id = a.id where a.memory_id = mm.id order by a.at, a.rowid limit 1)";
+
+export type MemoryFilter = { project?: string; global?: boolean; unassigned?: boolean; state?: string; kind?: string; source?: string; q?: string; cursor?: { at: string; id: string }; limit: number };
+export function listMemories(db: DatabaseSync, f: MemoryFilter): Page<Record<string, unknown>> {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  const add = (sql: string, ...a: (string | number)[]) => (where.push(sql), args.push(...a));
+  if (f.project !== undefined) add("mm.project = ?", f.project);
+  if (f.global) add("mm.project is null");
+  if (f.unassigned) add("mm.project = ?", UNASSIGNED);
+  if (f.state) add("mm.state = ?", f.state);
+  if (f.kind) add("mm.kind = ?", f.kind);
+  if (f.source) add(`${MEMORY_SOURCE} = ?`, f.source);
+  if (f.q) add("(mm.title like ? escape '\\' or mm.content like ? escape '\\')", like(f.q), like(f.q));
+  if (f.cursor) add(after("mm.updated_at", "mm.id"), f.cursor.at, f.cursor.at, f.cursor.id);
+  const rows = db
+    .prepare(`select ${MEMORY_COLUMNS}, ${MEMORY_SOURCE} as source from memories mm ${where.length ? `where ${where.join(" and ")}` : ""} order by mm.updated_at desc, mm.id desc limit ?`)
+    .all(...args, f.limit + 1) as Record<string, any>[];
+  return pageOf(rows.map((r): Record<string, any> => ({ ...r, has_embedding: !!r.has_embedding })), f.limit, "updated_at");
+}
+
+export function memoryDetail(db: DatabaseSync, id: string) {
+  const memory = db.prepare(`select ${MEMORY_COLUMNS}, ${MEMORY_SOURCE} as source from memories mm where mm.id = ?`).get(id) as Record<string, any> | undefined;
+  const audit = (db.prepare(`select a.id, a.action, a.reason, a.before_json, a.after_json, a.at, am.source from memory_audit a left join memory_audit_meta am on am.audit_id = a.id
+      where a.memory_id = ? order by a.at, a.rowid`).all(id) as Record<string, any>[]).map(({ before_json, after_json, ...a }) => ({ ...a, before: parseJson(before_json), after: parseJson(after_json) }));
+  if (!memory && !audit.length) return null;
+  const items = (db.prepare(`select ci.request_id, ci.rank, ci.score, ci.cosine, ci.keyword, ci.injected, r.conversation_id, r.turn_id, r.at from context_items ci join requests r on r.id = ci.request_id
+      where ci.memory_id = ? order by r.at desc limit 500`).all(id) as Record<string, any>[]).map((r) => ({ ...r, injected: !!r.injected }));
+  return {
+    memory: memory ? { ...memory, has_embedding: !!memory.has_embedding } : null,
+    deleted: !memory, // shown as deleted, with undelete when its last change was a remove
+    chain: db.prepare(`select ${MEMORY_COLUMNS} from memories mm where mm.superseded_by = ? or mm.id = ? order by mm.updated_at desc`).all(id, memory?.superseded_by ?? ""),
+    audit,
+    decisions: db.prepare("select id, at, run_id, source, reflection_run_id, outcome, relationship, judge, judge_ms, candidates, best_json, error_code from save_decisions where memory_id = ? order by at").all(id),
+    source_conversation: memory?.source_conversation_id
+      ? db.prepare("select c.id, c.client, c.project, c.first_at, c.last_at, cm.profile from conversations c left join conversation_meta cm on cm.conversation_id = c.id where c.id = ?").get(memory.source_conversation_id) ?? null
+      : null,
+    injected: items.filter((i) => i.injected),
+    below_floor: items.filter((i) => !i.injected),
+  };
+}
+
+// ---- reflection ------------------------------------------------------------------------------------------
+
+const RUN_COLUMNS = "rr.*, rm.prompt_hash, rm.raw_reply_path, rr.failure is null and rr.failed > 0 as partial";
+export function listReflectionRuns(db: DatabaseSync, f: { failure?: string; cursor?: { at: string; id: string }; limit: number }): Page<Record<string, unknown>> {
+  const where: string[] = [];
+  const args: string[] = [];
+  if (f.failure === "partial") where.push("rr.failure is null and rr.failed > 0");
+  else if (f.failure === "none") where.push("rr.failure is null and rr.failed = 0");
+  else if (f.failure) where.push("rr.failure = ?"), args.push(f.failure);
+  if (f.cursor) where.push(after("rr.at", "rr.id")), args.push(f.cursor.at, f.cursor.at, f.cursor.id);
+  const rows = db.prepare(`select ${RUN_COLUMNS} from reflection_runs rr left join reflection_run_meta rm on rm.reflection_run_id = rr.id
+      ${where.length ? `where ${where.join(" and ")}` : ""} order by rr.at desc, rr.id desc limit ?`).all(...args, f.limit + 1) as Record<string, any>[];
+  return pageOf(rows.map((r): Record<string, any> => ({ ...r, partial: !!r.partial })), f.limit, "at");
+}
+
+export function reflectionRunDetail(db: DatabaseSync, id: string) {
+  const run = db.prepare(`select ${RUN_COLUMNS} from reflection_runs rr left join reflection_run_meta rm on rm.reflection_run_id = rr.id where rr.id = ?`).get(id) as Record<string, any> | undefined;
+  if (!run) return null;
+  const calls = db.prepare(`${TIMELINE}, r.delta_json from requests r join request_meta m on m.request_id = r.id left join engine_runs e on e.id = m.run_id
+      where m.reflection_run_id = ? order by r.at`).all(id) as Record<string, any>[];
+  return {
+    run: { ...run, partial: !!run.partial },
+    decisions: db.prepare("select id, at, source, memory_id, outcome, relationship, judge, judge_ms, candidates, best_json, error_code from save_decisions where reflection_run_id = ? order by at, id").all(id),
+    requests: timeline(db, calls),
+  };
+}
+
+// ---- cost ------------------------------------------------------------------------------------------------
+
+export type CostGroup = "day" | "model" | "provider" | "profile" | "project" | "purpose";
+export function cost(db: DatabaseSync, w: Window, group: CostGroup) {
+  const rows = windowRows(db, w);
+  const costs = costOf(rows);
+  const key = (r: Record<string, any>): string =>
+    group === "day" ? todayIn(w.tz, new Date(r.at))
+    : group === "model" ? r.served_model
+    : group === "provider" ? r.served_provider
+    : group === "profile" ? r.profile
+    : group === "project" ? r.project ?? "(none)"
+    : r.origin === "client" && r.purpose == null ? "agent" : r.purpose ?? "unknown";
+  const groups = [...groupBy(rows.filter((r) => costs.has(r)), key)].map(([k, rs]) => {
+    const cs = rs.map((r) => costs.get(r)!);
+    return { key: k, ...spendOf(cs), total: total(spendOf(cs)), reported: round(cs.reduce((s, c) => s + (c.reported ? c.cost! : 0), 0)), priced: round(cs.reduce((s, c) => s + (!c.reported && c.cost !== null ? c.cost : 0), 0)) };
+  }).sort((a, b) => a.key.localeCompare(b.key));
+  const unknown = rows.filter((r) => costs.get(r)?.cost === null).slice(0, 200).map((r) => ({ request_id: r.id, at: r.at, model: r.served_model, reason: costs.get(r)!.reason }));
+  return { range: { from: w.from, to: w.to, tz: w.tz }, group, spend: spendOf(costs.values()), groups, unknown };
+}
+
+// ---- models, compare, errors -----------------------------------------------------------------------------
+
+export function models(db: DatabaseSync, config: Config, w: Window) {
+  const rows = windowRows(db, w, "and r.origin = 'client'");
+  const stats = [...groupBy(rows, (r) => `${r.served_model}\u0000${r.served_provider}`)].map(([, rs]) => {
+    const ttfb = rs.filter((r) => r.ok === 1 && r.stream === 1 && r.first_byte_ms !== null).map((r) => r.first_byte_ms as number);
+    const errors = rs.filter((r) => r.ok === 0).length;
+    return {
+      model: rs[0]!.served_model, provider: rs[0]!.served_provider, requests: rs.length, errors, error_rate: errors / rs.length,
+      switches: rs.filter((r) => r.switched_from !== null).length, translated: rs.filter((r) => r.translated === 1).length, native: rs.filter((r) => r.translated !== 1).length,
+      ttfb_ms_p50: percentile(ttfb, 0.5), ttfb_ms_p95: percentile(ttfb, 0.95), duration_ms_p95: percentile(rs.map((r) => r.duration_ms as number), 0.95),
+    };
+  });
+  return {
+    range: { from: w.from, to: w.to, tz: w.tz },
+    catalog: config.models.map((m) => ({ name: m.name, provider: m.provider, kind: config.providers[m.provider]?.kind ?? null, tier: m.tier, price: m.price ?? null })),
+    aliases: config.aliases,
+    bindings: db.prepare("select id as conversation_id, bound_model, bound_at from conversations where bound_model is not null order by bound_at desc limit 200").all(),
+    stats,
+    compare_groups: db.prepare("select compare_group as id, count(*) as requests, min(at) as first_at from requests where compare_group is not null group by compare_group order by first_at desc limit 50").all(),
+  };
+}
+
+export function compareGroup(db: DatabaseSync, id: string) {
+  const rows = db.prepare(`${TIMELINE}, null as delta_json from requests r left join request_meta m on m.request_id = r.id left join engine_runs e on e.id = m.run_id
+      where r.compare_group = ? order by r.at, r.id`).all(id) as Record<string, any>[];
+  if (!rows.length) return null;
+  return { id, requests: timeline(db, rows), annotations: db.prepare("select id, target_kind, target_id, label, note, status from annotations where compare_group = ?").all(id) };
+}
+
+export function errors(db: DatabaseSync, w: Window) {
+  const rows = db.prepare(`select at, kind, code, owner, retry, message, conversation_id, request_id from events where kind in ('error', 'refusal', 'auth') and at >= ? and at < ? order by at`)
+    .all(w.fromIso, w.toIso) as Record<string, any>[];
+  const firstSeen = db.prepare("select min(at) as at from events where code = ?");
+  const groups = [...groupBy(rows, (r) => `${r.code}\u0000${r.owner}\u0000${r.retry}\u0000${r.kind}`)].map(([, rs]) => {
+    const by_day: Record<string, number> = {};
+    for (const r of rs) {
+      const day = todayIn(w.tz, new Date(r.at));
+      by_day[day] = (by_day[day] ?? 0) + 1;
+    }
+    const { code, owner, retry, kind } = rs[0]!;
+    return { code, owner, retry, kind, count: rs.length, first_seen: (firstSeen.get(code) as { at: string }).at, last_at: rs[rs.length - 1]!.at, by_day, samples: rs.slice(-5).reverse() };
+  }).sort((a, b) => b.count - a.count || String(a.code).localeCompare(String(b.code)));
+  return { range: { from: w.from, to: w.to, tz: w.tz }, groups };
+}
+
+// ---- annotations and eval --------------------------------------------------------------------------------
+
+export function listAnnotations(db: DatabaseSync, f: { status?: string; label?: string; target_kind?: string; cursor?: { at: string; id: string }; limit: number }): Page<Record<string, unknown>> {
+  const where: string[] = [];
+  const args: string[] = [];
+  for (const k of ["status", "label", "target_kind"] as const) if (f[k]) where.push(`a.${k} = ?`), args.push(f[k]!);
+  if (f.cursor) where.push(after("a.created_at", "a.id")), args.push(f.cursor.at, f.cursor.at, f.cursor.id);
+  const rows = db.prepare(`select a.* from annotations a ${where.length ? `where ${where.join(" and ")}` : ""} order by a.created_at desc, a.id desc limit ?`).all(...args, f.limit + 1) as Record<string, unknown>[];
+  return pageOf(rows, f.limit, "created_at");
+}
+
+/** §13 step 3: one JSON line per annotation with what an eval needs: the target request's masked delta, context items and meta, and the ids to rebuild it. */
+export function exportAnnotations(db: DatabaseSync, f: { status?: string; label?: string }): string {
+  const where: string[] = [];
+  const args: string[] = [];
+  for (const k of ["status", "label"] as const) if (f[k]) where.push(`${k} = ?`), args.push(f[k]!);
+  const rows = db.prepare(`select * from annotations ${where.length ? `where ${where.join(" and ")}` : ""} order by created_at, id`).all(...args) as Record<string, any>[];
+  const requestOf = (a: Record<string, any>) =>
+    a.target_kind === "request" ? a.target_id
+    : a.target_kind === "turn" ? (db.prepare("select r.id from turns t join requests r on r.conversation_id = t.conversation_id and r.seq = t.started_seq where t.id = ?").get(a.target_id) as { id: string } | undefined)?.id
+    : undefined;
+  const request = db.prepare("select r.id, r.conversation_id, r.seq, r.at, r.served_model, r.delta_json from requests r where r.id = ?");
+  const meta = db.prepare("select * from request_meta where request_id = ?");
+  const items = db.prepare("select memory_id, rank, score, cosine, keyword, injected from context_items where request_id = ? order by rank");
+  return rows.map((a) => {
+    const id = requestOf(a);
+    const r = id ? (request.get(id) as Record<string, any> | undefined) : undefined;
+    return JSON.stringify({
+      annotation: a,
+      request: r ? { id: r.id, conversation_id: r.conversation_id, seq: r.seq, at: r.at, served_model: r.served_model, delta: parseJson(r.delta_json), meta: meta.get(r.id) ?? null, context_items: items.all(r.id) } : null,
+    }) + "\n";
+  }).join("");
+}
+
+export function evalRuns(db: DatabaseSync) {
+  return { items: db.prepare("select er.*, e.version from eval_runs er left join engine_runs e on e.id = er.run_id order by er.at desc, er.id desc limit 200").all() };
+}
+
+export function evalRun(db: DatabaseSync, id: string) {
+  const run = db.prepare("select er.*, e.version from eval_runs er left join engine_runs e on e.id = er.run_id where er.id = ?").get(id);
+  if (!run) return null;
+  const results = (db.prepare(`select res.annotation_id, res.passed, res.detail_json, a.label, a.target_kind, a.target_id, a.status from eval_results res
+      left join annotations a on a.id = res.annotation_id where res.eval_run_id = ? order by res.annotation_id`).all(id) as Record<string, any>[])
+    .map(({ detail_json, ...r }) => ({ ...r, detail: parseJson(detail_json) }));
+  return { run, results };
+}
+
+// ---- settings and storage --------------------------------------------------------------------------------
+
+function dirBytes(dir: string): number {
+  let n = 0;
+  try {
+    for (const f of readdirSync(dir, { withFileTypes: true })) n += f.isDirectory() ? dirBytes(join(dir, f.name)) : statSync(join(dir, f.name)).size;
+  } catch {
+    // no directory yet
+  }
+  return n;
+}
+
+/** §11.3: database and trajectories size, request rate over the last 30 days, a 30-day projection, and the warning. */
+export function storage(db: DatabaseSync, config: Config) {
+  const page = (sql: string) => (db.prepare(sql).get() as Record<string, number>);
+  const dbBytes = page("pragma page_count").page_count! * page("pragma page_size").page_size!;
+  const trajectoriesBytes = dirBytes(join(resolve(config.data_dir), "trajectories"));
+  const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const recent = (db.prepare("select count(*) as n, min(at) as first from requests where at >= ?").get(since) as { n: number; first: string | null });
+  const all = db.prepare("select count(*) as n, min(at) as first from requests").get() as { n: number; first: string | null };
+  const days = all.first ? Math.max(1, (Date.now() - Date.parse(all.first)) / 86_400_000) : null;
+  const bytesPerDay = days ? (dbBytes + trajectoriesBytes) / days : null;
+  return {
+    db_bytes: dbBytes, trajectories_bytes: trajectoriesBytes, requests_per_day_30d: recent.n / 30, bytes_per_day: bytesPerDay,
+    projected_bytes_30d: bytesPerDay === null ? null : Math.round(dbBytes + trajectoriesBytes + 30 * bytesPerDay),
+    warn: dbBytes + trajectoriesBytes > config.dashboard.storage_warn_gb * 1e9,
+  };
+}
+
+/** Read-only config with the presence of each key and token, never their text (§10.6). */
+export function settings(db: DatabaseSync, config: Config) {
+  const providers = Object.fromEntries(Object.entries(config.providers).map(([k, p]) => [k, { kind: p.kind, url: p.url ?? null, key: !!p.key }]));
+  const clients = Object.fromEntries(Object.entries(config.clients).map(([k, c]) => [k, { mode: c.mode, project: c.project ?? null, side_models: c.side_models, session_header: c.session_header ?? null, token: !!c.token }]));
+  const tables = (db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name not like 'memories_fts_%' order by name").all() as { name: string }[]).map((t) => t.name);
+  let sizes: Record<string, number> = {};
+  try {
+    sizes = Object.fromEntries((db.prepare("select name, sum(pgsize) as bytes from dbstat group by name").all() as { name: string; bytes: number }[]).map((r) => [r.name, r.bytes]));
+  } catch {
+    // dbstat is not compiled into this SQLite: rows only
+  }
+  return {
+    config: { ...config, providers, clients },
+    runs: db.prepare("select id, kind, command, started_at, version, git_sha, config_hash from engine_runs order by started_at desc limit 50").all(),
+    tables: tables.map((name) => ({ name, rows: (db.prepare(`select count(*) as n from "${name}"`).get() as { n: number }).n, bytes: sizes[name] ?? null })),
+    storage: storage(db, config),
+  };
+}
