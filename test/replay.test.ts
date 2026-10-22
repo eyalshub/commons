@@ -1,6 +1,7 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { startCommons } from "./helpers/mock-upstream.ts";
+import type { ModelEntry } from "../src/config.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
 import { rebuildRequests, simulateCache, type FixtureLine } from "./helpers/replay.ts";
 
@@ -125,4 +126,60 @@ test("cache share with memory on equals memory off: seed 3 memories, replay the 
     expect(seq3.cache_read).toBeGreaterThanOrEqual(0.9 * (seq3.usage_input + seq3.cache_read + seq3.cache_write));
   }
   expect(on.rows.filter((r) => JSON.parse(r.delta_json).context?.status === "ok").map((r) => r.seq)).toEqual([2, 7]);
+});
+
+// --- translation (M5 Task 4): the claude-code fixture on openai-kind models -------------
+
+const GPT_FAST: ModelEntry = { name: "gpt-5-mini", provider: "openai", tier: "fast", price: { in: 0.25, out: 2, cache_read: 0.025 } };
+/** The claude-code fixture with each Claude model swapped for an openai-kind catalog model. */
+const onOpenAI = (fixture: FixtureLine[]): FixtureLine[] =>
+  fixture.map((l) => ({ ...l, model: { ...l.model, requested: l.model.requested === "claude-haiku-4-5" ? GPT_FAST.name : "gpt-5-codex" } }));
+
+test("claude-code fixture replayed on an openai-kind model: every call translated, turns match the fixture's annotations, every tool_calls row joined (Review Focus 2)", async () => {
+  const fixture = load("claude-code-loop.jsonl");
+  const { rows, turns, toolCalls, calls } = await replay(onOpenAI(fixture), { models: [GPT_FAST] });
+  expect(calls.map((c) => c.url)).toEqual(fixture.map(() => "/v1/chat/completions"));
+  expect(calls.every((c) => c.body.messages[0].role === "system" && !("system" in c.body))).toBe(true);
+  expect(rows).toHaveLength(9);
+  expect(rows.map((r) => r.endpoint)).toEqual(fixture.map(() => "messages"));
+  expect(rows.map((r) => (r.error_json ? JSON.parse(r.error_json).code : null))).toEqual(fixture.map((l) => l.error?.code ?? null));
+  for (const r of rows.filter((r) => !r.error_json)) expect(JSON.parse(r.response_json).object).toBe("chat.completion"); // the provider's answer
+  const completed = turns.filter((t) => t.status === "completed");
+  const starts = fixture.filter((l) => l.turn === "start").map((l) => l.seq);
+  const ends = fixture.filter((l) => l.turn === "end").map((l) => l.seq);
+  expect(completed.map((t) => [t.started_seq, t.ended_seq])).toEqual(starts.map((s, i) => [s, ends[i]]));
+  expect(rows[0]!.turn_id).toBeNull(); // the title call is still a side call
+  // ids pass through: toolu_* went upstream as tool_calls[].id and came back as tool_call_id
+  expect(toolCalls).toHaveLength(3);
+  expect(toolCalls.every((t) => t.result_request_id !== null)).toBe(true);
+  expect(toolCalls.map((t) => t.name).sort()).toEqual(["Bash", "Bash", "Edit"]);
+  for (const t of toolCalls) expect(calls.some((c) => c.body.messages.some((m: Obj) => m.role === "tool" && m.tool_call_id === t.tool_use_id))).toBe(true);
+});
+
+test("translated replay: cache_read identical with memory on and off except at the two new person texts (Review Focus 1)", async () => {
+  const fixture = onOpenAI(load("claude-code-loop.jsonl"));
+  const seed: MemoryInput[] = [
+    { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
+    { kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null },
+  ];
+  const off = await replay(fixture, { models: [GPT_FAST] });
+  const on = await replay(fixture, { models: [GPT_FAST], memory: { enabled: true, seed } });
+  // the translated memory block is the same bytes in every later request of the main model
+  const main = on.calls.filter((c) => c.body.model === "gpt-5-codex");
+  const at = main[0]!.body.messages.findIndex((m: Obj) => JSON.stringify(m).includes("<commons_memory"));
+  expect(at).toBeGreaterThan(0);
+  const first = JSON.stringify(main[0]!.body.messages[at]);
+  for (const c of main) expect(JSON.stringify(c.body.messages[at])).toBe(first);
+  for (const [i, line] of fixture.entries()) {
+    const [a, b] = [off.rows[i]!, on.rows[i]!];
+    if (a.error_json) continue;
+    if (line.seq === 2 || line.seq === 7) {
+      expect(b.usage_input - b.cache_read).toBeGreaterThan(a.usage_input - a.cache_read); // the new block rides uncached
+      continue;
+    }
+    // OpenAI's prompt_tokens includes the cached part: what must not change is the uncached remainder
+    expect(b.usage_input - b.cache_read).toBe(a.usage_input - a.cache_read);
+    expect(b.cache_read).toBeGreaterThanOrEqual(a.cache_read);
+  }
+  for (const { rows } of [off, on]) expect(rows[2]!.cache_read).toBeGreaterThanOrEqual(0.9 * rows[2]!.usage_input);
 });

@@ -2,6 +2,8 @@ import { test, expect, beforeAll, afterAll } from "vitest";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Resolved } from "../src/catalog.ts";
 import { forward, prepareBody, type Captured, type UpstreamRequest } from "../src/forward.ts";
+import { toAnthropicError, toAnthropicMessage } from "../src/translate/anthropic.ts";
+import { toOpenAIRequest } from "../src/translate/openai.ts";
 
 // --- mock upstream: one script at a time, set by each test -----------------
 
@@ -349,4 +351,110 @@ test("a frame the assembler cannot parse is logged as commons.parse_failed; the 
   expect(cap.parseFault).toEqual({ code: "commons.parse_failed", owner: "commons", retry: "never" });
   expect(cap.usage).toEqual({ input: 10, output: 7, cache_read: 90, cache_write: 5 });
   expect(cap.summary).toEqual({ text: "Hello", toolCalls: [{ id: "toolu_1", name: "add", arguments: { a: 1 } }], stopReason: "tool_use" });
+});
+
+// --- translation (M5 Task 4): anthropic client, openai-kind provider ------------
+
+const claudeBody = { model: "claude-x", system: "Be terse.", max_tokens: 64, messages: [{ role: "user", content: "hi" }] };
+const translatedReq = (over: Partial<UpstreamRequest> & { url?: string } = {}) => req({ kind: "openai", format: "anthropic", body: claudeBody, ...over });
+const sequentialScript = [
+  chunk({ id: "c7", object: "chat.completion.chunk", model: "served-model", choices: [{ index: 0, delta: { role: "assistant", content: "Hi" }, finish_reason: null }] }),
+  chunk({ id: "c7", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "add", arguments: '{"a"' } }] }, finish_reason: null }] }),
+  chunk({ id: "c7", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ":1}" } }] }, finish_reason: null }] }),
+  chunk({ id: "c7", choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: "call_2", type: "function", function: { name: "sub", arguments: "{}" } }] }, finish_reason: null }] }),
+  chunk({ id: "c7", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
+  chunk({ id: "c7", choices: [], usage: { prompt_tokens: 12, completion_tokens: 8, prompt_tokens_details: { cached_tokens: 4 } } }),
+  chunk("[DONE]"),
+];
+const eventTypes = (text: string) => [...text.matchAll(/^event: (\w+)$/gm)].map((m) => m[1]);
+
+test("translated non-stream: upstream got an OpenAI body at /chat/completions; client got an Anthropic message; Captured has the provider's usage", async () => {
+  const oa = { id: "c9", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "Hi", tool_calls: [{ id: "call_9", type: "function", function: { name: "add", arguments: '{"a":1}' } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 20, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 8 } } };
+  script = { body: JSON.stringify(oa) };
+  const s = sink();
+  const cap = await forward(translatedReq(), s);
+  expect(received?.url).toBe("/chat/completions");
+  expect(received?.body).toEqual({ ...toOpenAIRequest(claudeBody), model: "served-model" });
+  expect(s.status).toBe(200);
+  expect(s.text()).toBe(JSON.stringify(toAnthropicMessage(oa, "claude-x")));
+  expect(cap.responseBody).toEqual(oa); // the record keeps the provider's answer
+  expect(cap.usage).toEqual({ input: 20, output: 4, cache_read: 8, cache_write: null });
+  expect(cap.summary).toEqual({ text: "Hi", toolCalls: [{ id: "call_9", name: "add", arguments: { a: 1 } }], stopReason: "tool_calls" });
+  expect(cap.error).toBeNull();
+
+  script = { body: "not json", contentType: "text/plain" }; // a 2xx that is not JSON passes raw
+  const raw = sink();
+  await forward(translatedReq(), raw);
+  expect(raw.text()).toBe("not json");
+});
+
+test("translated stream: upstream got stream_options.include_usage; client got legal Anthropic events ending in message_stop; Captured usage from the usage chunk", async () => {
+  script = { contentType: "text/event-stream", frames: sequentialScript };
+  const s = sink();
+  const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), s);
+  expect(received?.body).toMatchObject({ model: "served-model", stream: true, stream_options: { include_usage: true }, messages: [{ role: "system", content: "Be terse." }, { role: "user", content: "hi" }] });
+  expect(s.headers["content-type"]).toBe("text/event-stream");
+  expect(eventTypes(s.text())).toEqual([
+    "message_start",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "message_delta", "message_stop",
+  ]);
+  expect(cap.stream).toBe(true);
+  expect(cap.usage).toEqual({ input: 12, output: 8, cache_read: 4, cache_write: null });
+  expect(cap.summary).toEqual({ text: "Hi", toolCalls: [{ id: "call_1", name: "add", arguments: { a: 1 } }, { id: "call_2", name: "sub", arguments: {} }], stopReason: "tool_calls" });
+  expect(cap.responseBody).toMatchObject({ object: "chat.completion", choices: [{ finish_reason: "tool_calls" }] });
+
+  // Task 3's last check: the client's frames, re-assembled by forward's Anthropic assembler, equal toAnthropicMessage of the same answer
+  script = { contentType: "text/event-stream", frames: [s.text()] };
+  const again = await forward(req({ body: { model: "claude-x", stream: true, messages: [] } }), sink());
+  expect(again.error).toBeNull();
+  expect(again.parseFault).toBeNull();
+  expect(again.responseBody).toEqual(toAnthropicMessage(cap.responseBody as Record<string, unknown>, "claude-x"));
+});
+
+test("translated stream that dies before [DONE]: no message_stop to the client; error upstream.stream_closed, stopReason aborted, NULL usage", async () => {
+  script = { contentType: "text/event-stream", frames: sequentialScript.slice(0, 3), dieAfterFrames: true };
+  const s = sink();
+  const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), s);
+  expect(eventTypes(s.text())).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "content_block_start", "content_block_delta", "content_block_delta"]);
+  expect(s.ended).toBe(true);
+  expect(cap.error).toEqual({ code: "upstream.stream_closed", owner: "provider", retry: "unknown" });
+  expect(cap.summary.stopReason).toBe("aborted");
+  expect(cap.usage).toEqual(nullUsage);
+});
+
+test("translated 429: client gets the Anthropic error envelope rate_limit_error with status 429; retry-after passed", async () => {
+  const body = JSON.stringify({ error: { message: "slow down", type: "rate_limit_exceeded", code: null } });
+  script = { status: 429, body, headers: { "retry-after": "7" } };
+  const s = sink();
+  const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), s);
+  expect(s.status).toBe(429);
+  expect(s.headers["retry-after"]).toBe("7");
+  expect(s.text()).toBe(toAnthropicError(429, body));
+  expect(JSON.parse(s.text())).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
+  expect(cap.error).toEqual({ code: "upstream.http_429", owner: "provider", retry: "backoff", status: 429 });
+  expect(cap.responseBody).toEqual(JSON.parse(body));
+});
+
+test("translated OpenRouter stream: usage.cost and provider land on Captured", async () => {
+  script = { contentType: "text/event-stream", frames: [
+    chunk({ id: "c8", provider: "DeepInfra", choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }),
+    chunk({ id: "c8", provider: "DeepInfra", choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, cost: 0.00042 } }),
+    chunk("[DONE]"),
+  ] };
+  const s = sink();
+  const cap = await forward(translatedReq({ url: `${base}/openrouter.ai`, body: { ...claudeBody, stream: true } }), s);
+  expect(received?.body).toMatchObject({ usage: { include: true }, stream_options: { include_usage: true } });
+  expect(cap.servedProvider).toBe("DeepInfra");
+  expect(cap.costUsd).toBe(0.00042);
+  expect(eventTypes(s.text()).at(-1)).toBe("message_stop");
+});
+
+test("passthrough unchanged: the M1 prepareBody and byte-identity tests still pass untouched", () => {
+  // same-format bodies are never translated: no system message is added, nothing is dropped
+  expect(prepareBody(req({ body: claudeBody }))).toEqual({ ...claudeBody, model: "served-model" });
+  const oa = { model: "x", messages: [{ role: "user", content: "hi" }], metadata: { keep: true } };
+  expect(prepareBody(req({ kind: "openai", body: oa }))).toEqual({ ...oa, model: "served-model" });
 });

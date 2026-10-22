@@ -1,6 +1,9 @@
 import type { Format, Resolved } from "./catalog.ts";
 import type { TypedError, Usage } from "./record.ts";
 import { sseEvents } from "./sse.ts";
+import { toAnthropicError, toAnthropicMessage } from "./translate/anthropic.ts";
+import { toOpenAIRequest } from "./translate/openai.ts";
+import { anthropicStream } from "./translate/stream.ts";
 import type { ResponseSummary } from "./turns.ts";
 
 export type UpstreamRequest = {
@@ -31,10 +34,12 @@ type Obj = Record<string, any>;
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 const nullUsage = (): Usage => ({ input: null, output: null, cache_read: null, cache_write: null });
 const parseArgs = (s: string): unknown => { try { return JSON.parse(s); } catch { return s; } };
+/** An Anthropic client on an OpenAI-kind provider (D1 = A: the only direction translated). */
+const translating = (req: UpstreamRequest): boolean => req.format === "anthropic" && req.resolved.provider.kind === "openai";
 
-/** The body as sent upstream: the plan's allowed edits only; the input is not touched. */
+/** The body as sent upstream: translated when the formats differ, then the plan's allowed edits only; the input is not touched. */
 export function prepareBody(req: UpstreamRequest): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...req.body, model: req.resolved.model };
+  const out: Record<string, unknown> = { ...(translating(req) ? toOpenAIRequest(req.body) : req.body), model: req.resolved.model };
   const { kind, url } = req.resolved.provider;
   if (kind === "openai" && out.stream === true) out.stream_options = { ...(out.stream_options as Obj), include_usage: true };
   if (url?.includes("openrouter.ai")) out.usage = { ...(out.usage as Obj), include: true };
@@ -141,6 +146,8 @@ function assembler(kind: Format) {
 export async function forward(req: UpstreamRequest, sink: Sink): Promise<Captured> {
   const kind = req.resolved.provider.kind;
   const stream = req.body.stream === true;
+  const translated = translating(req);
+  const clientModel = req.body.model as string;
   const cap: Captured = {
     status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
     servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null, parseFault: null,
@@ -153,18 +160,23 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     const outHeaders: Record<string, string> = {};
     for (const name of ["content-type", "retry-after", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
     sink.writeHead(res.status, outHeaders);
-    // every byte goes to the sink first; the same bytes are then parsed
+    // passthrough: every byte goes to the sink first, the same bytes are then parsed; translated: the client gets translated bytes below
     const tapped = (res.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() })).pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, ctrl) { cap.firstByteMs ??= Date.now() - t0; sink.write(chunk); ctrl.enqueue(chunk); } }),
+      new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, ctrl) { cap.firstByteMs ??= Date.now() - t0; if (!translated) sink.write(chunk); ctrl.enqueue(chunk); } }),
     );
     const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
     cap.stream = isSse; // "received as a stream"
     if (isSse) {
       const a = assembler(kind);
+      const out = translated ? anthropicStream(clientModel) : null;
       try {
         for await (const ev of sseEvents(tapped)) {
           // a frame the assembler cannot take is a Commons fault, never a reason to stop draining the client's bytes
-          try { a.feed(ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data)); }
+          try {
+            const data = ev.data === "[DONE]" ? "[DONE]" : JSON.parse(ev.data);
+            for (const f of out?.feed(data) ?? []) sink.write(Buffer.from(f)); // written before the next upstream event is read
+            a.feed(data);
+          }
           catch { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; }
         }
       } catch (e) {
@@ -181,6 +193,10 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
       for await (const c of tapped) parts.push(c);
       const text = Buffer.concat(parts).toString();
       try { cap.responseBody = JSON.parse(text); } catch { cap.responseBody = text; }
+      if (translated) {
+        const json = cap.responseBody !== null && typeof cap.responseBody === "object";
+        sink.write(Buffer.from(!res.ok ? toAnthropicError(res.status, text) : json ? JSON.stringify(toAnthropicMessage(cap.responseBody as Obj, clientModel)) : text));
+      }
       if (!res.ok) {
         cap.error = { code: `upstream.http_${res.status}`, owner: "provider", retry: res.status === 429 || res.status >= 500 ? "backoff" : "never", status: res.status };
       } else if (req.endpoint !== "count_tokens" && cap.responseBody && typeof cap.responseBody === "object") {

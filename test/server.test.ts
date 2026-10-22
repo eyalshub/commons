@@ -335,3 +335,37 @@ test("commons-auto with no balanced model for the client's format → 400 model_
     await a.close();
   }
 });
+
+// --- translation (M5 Task 4) -------------------------------------------------------
+
+test("Claude Code body for an openai-kind catalog model: row request_json is the client's body, response_json the OpenAI answer, endpoint messages", async () => {
+  const sent = body({ model: "gpt-5-codex" });
+  const res = await post("/v1/messages", JSON.stringify(sent));
+  expect(res.status).toBe(200);
+  expect(c.mock.calls[0]!.url).toBe("/v1/chat/completions");
+  expect((c.mock.calls[0]!.headers as Obj).authorization).toBe(`Bearer ${PROVIDER_KEYS.openai}`);
+  expect(c.mock.calls[0]!.body).toMatchObject({ model: "gpt-5-codex", messages: [{ role: "system", content: "You are terse." }, { role: "user", content: [{ type: "text", text: "hi" }] }] });
+  expect(await res.json()).toMatchObject({ type: "message", role: "assistant", model: "gpt-5-codex", content: [{ type: "text", text: "hello" }], stop_reason: "end_turn" });
+  const [row] = rows();
+  expect(rows()).toHaveLength(1);
+  expect(row).toMatchObject({ endpoint: "messages", requested_model: "gpt-5-codex", served_model: "gpt-5-codex", served_provider: "openai", stop_reason: "stop", usage_output: 5, cache_write: null, error_json: null });
+  expect(JSON.parse(row!.request_json)).toEqual(sent);
+  expect(JSON.parse(row!.response_json)).toMatchObject({ object: "chat.completion", choices: [{ message: { role: "assistant", content: "hello" }, finish_reason: "stop" }] });
+  expect(turns()).toEqual([expect.objectContaining({ started_seq: 1, ended_seq: 1, status: "completed" })]);
+});
+
+test("count_tokens for an openai-kind model → 404 not_found_error, no row, no upstream call (D4)", async () => {
+  const res = await post("/v1/messages/count_tokens", JSON.stringify(body({ model: "gpt-5-codex", stream: undefined })));
+  expect(res.status).toBe(404);
+  expect(await res.json()).toEqual({ type: "error", error: { type: "not_found_error", message: "count_tokens is not available for gpt-5-codex: its provider is openai-kind" } });
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+});
+
+test("OpenAI client on an anthropic-kind model → 400 format_unsupported, no row (D1 = A)", async () => {
+  const res = await post("/v1/chat/completions", JSON.stringify({ model: "claude-sonnet-4-5", messages: [{ role: "user", content: "hi" }] }));
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual({ error: { message: "claude-sonnet-4-5 is served by an anthropic provider; OpenAI clients are not translated", type: "invalid_request_error", code: "format_unsupported" } });
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+});

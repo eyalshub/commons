@@ -49,6 +49,15 @@ function openaiFrames(model: string, message: Obj, finishReason: string | null, 
   return frames;
 }
 
+const FINISH: Record<string, string> = { end_turn: "stop", tool_use: "tool_calls", max_tokens: "length" };
+
+/** An OpenAI message built from Anthropic blocks, so an Anthropic fixture can answer a translated call: text joined, tool_use → tool_calls. */
+function messageOf(blocks: Obj[]): Obj {
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
+  const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input) } }));
+  return { role: "assistant", content: text || null, ...(calls.length ? { tool_calls: calls } : {}) };
+}
+
 /** A provider that answers each call from the next fixture line (the last line repeats), with a simulated prompt cache. */
 export async function startMockUpstream(fixture: FixtureLine[], opts: MockOptions = {}): Promise<{ url: string; close(): Promise<void>; calls: Record<string, unknown>[] }> {
   const calls: Record<string, unknown>[] = [];
@@ -76,7 +85,10 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
         send(JSON.stringify({ input_tokens: cache.input + cache.cache_read + cache.cache_write }));
         return res.end();
       }
-      const { status, stopReason, content } = line.response;
+      const { status, content } = line.response;
+      const blocks = openai && (content[0] as Obj | undefined)?.type !== undefined; // an Anthropic fixture line asked in OpenAI format
+      const message: Obj = blocks ? messageOf(content as Obj[]) : ((content[0] as Obj) ?? {});
+      const stopReason = blocks ? (FINISH[line.response.stopReason ?? ""] ?? line.response.stopReason) : line.response.stopReason;
       if (status !== 200) {
         res.writeHead(status, JSON_HDR);
         send(errorBody(openai ? "openai" : "anthropic", status, codeFor(status), `mock upstream answered ${status}`));
@@ -91,7 +103,7 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
         send(
           JSON.stringify(
             openai
-              ? { id: "chatcmpl_mock", object: "chat.completion", created: 1760000000, model: body.model, choices: [{ index: 0, message: content[0], finish_reason: stopReason }], usage }
+              ? { id: "chatcmpl_mock", object: "chat.completion", created: 1760000000, model: body.model, choices: [{ index: 0, message, finish_reason: stopReason }], usage }
               : { id: "msg_mock", type: "message", role: "assistant", model: body.model, content, stop_reason: stopReason, stop_sequence: null, usage },
           ),
         );
@@ -99,7 +111,7 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const frames = openai
-        ? openaiFrames(body.model, (content[0] as Obj) ?? {}, stopReason, usage, body.stream_options?.include_usage === true)
+        ? openaiFrames(body.model, message, stopReason, usage, body.stream_options?.include_usage === true)
         : anthropicFrames(body.model, content as Obj[], stopReason, usage);
       send(frames[0]!);
       await opts.hold?.(body);

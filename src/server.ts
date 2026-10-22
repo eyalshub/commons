@@ -110,6 +110,10 @@ async function handle(deps: ServerDeps, log: (e: TypedError) => void, req: Incom
   } catch (e) {
     return reply(res, format, 400, "model_unresolved", e instanceof Error ? e.message : String(e));
   }
+  // what is not translated is refused before any call, with no row (D1 = A, D4 = A)
+  const kind = resolved.provider.kind;
+  if (format === "openai" && kind === "anthropic") return reply(res, format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`);
+  if (endpoint === "count_tokens" && kind === "openai") return reply(res, format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`);
   const delta = deltaOf(body, format);
 
   // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
