@@ -20,6 +20,7 @@ import { searchMemories } from "./memory/search.ts";
 import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
 import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from "./memory/worker.ts";
 import { RecordStore, type TypedError } from "./record.ts";
+import { startRun } from "./runs.ts";
 import { createServer } from "./server.ts";
 import { TurnTracker } from "./turns.ts";
 
@@ -84,6 +85,13 @@ function storage(config: Config) {
   return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets } };
 }
 
+/** Opens the database and records this process's engine run: serve, or the cli command (with its subcommand for memory). */
+function openRun(config: Config, dbPath: string) {
+  const db = openDb(dbPath);
+  const run = command === "serve" ? startRun(db, config, "serve", null) : startRun(db, config, "cli", command === "memory" ? `memory ${arg}` : command!);
+  return { db, run };
+}
+
 function init(): void {
   try {
     writeFileSync("commons.yaml", defaultConfigText(process.env), { flag: "wx" });
@@ -100,7 +108,7 @@ function serve(): void {
   if (keyless) fail(keyless);
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
-  const db = openDb(dbPath);
+  const db = openRun(config, dbPath).db;
   const store = new RecordStore(db, opts);
   const catalog = new Catalog(config);
   const log = (e: TypedError) => console.error(JSON.stringify(e));
@@ -135,7 +143,7 @@ function cost(): void {
   if (!existsSync(dbPath)) fail(`no recordings yet at ${dbPath}`);
   try {
     // inside the try: a locked database is one line, not a stack
-    const store = new RecordStore(openDb(dbPath), opts);
+    const store = new RecordStore(openRun(config, dbPath).db, opts);
     // by the latest client request: reflection's own calls are recorded on the conversation and move last_at
     const id = arg ?? (store.db.prepare("select conversation_id as id from requests where origin = 'client' order by at desc limit 1").get() as { id: string } | undefined)?.id;
     if (!id) fail(flags.last || !arg ? `no conversations recorded in ${dbPath}` : USAGE);
@@ -240,7 +248,7 @@ async function reflect(): Promise<void> {
   const { dbPath, opts } = storage(config);
   if (!existsSync(dbPath)) return fail(`no conversations recorded in ${dbPath}`);
   try {
-    const records = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const records = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
     const { db } = records;
     const deps = workerDeps(config, db, records);
     const maintenance = async () => {
@@ -277,7 +285,7 @@ async function memory(): Promise<void> {
   const must = (store: MemoryStore, memoryId: string) => store.get(memoryId) ?? fail(`memory ${memoryId} not found`);
   const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
   try {
-    const records = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const records = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
     const store = new MemoryStore(records.db, (t) => records.mask(t));
     switch (sub) {
       case "list": {
@@ -349,7 +357,7 @@ async function compare(): Promise<void> {
     mkdirSync(opts.trajectoriesDir, { recursive: true });
   }
   try {
-    const store = new RecordStore(openDb(dbPath), opts); // inside the try: a locked database is one line, not a stack
+    const store = new RecordStore(openRun(config, dbPath).db, opts); // inside the try: a locked database is one line, not a stack
     const catalog = new Catalog(config);
     // the format resolve will use: the recorded row's (an absent row is compare's refusal), complete's anthropic for a prompt
     const endpoint = request === undefined ? undefined : (store.db.prepare("select endpoint from requests where id = ?").get(request) as { endpoint: string } | undefined)?.endpoint;

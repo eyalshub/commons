@@ -51,7 +51,12 @@ test("schema creates the M1 and M2 tables", () => {
     .prepare("select name from sqlite_master where type = 'table' and name not like 'memories_fts_%' order by name")
     .all()
     .map((r) => (r as { name: string }).name);
-  expect(names).toEqual(["context_blocks", "conversations", "memories", "memories_fts", "memory_audit", "memory_saves", "reflection_runs", "requests", "tool_calls", "turns"]);
+  // M6 Task 1 adds the §9.1 tables (annotations … schema_version) to the M1 and M2 ones
+  expect(names).toEqual([
+    "annotations", "context_blocks", "context_items", "conversation_meta", "conversations", "engine_runs", "eval_results", "eval_runs", "events",
+    "memories", "memories_fts", "memory_audit", "memory_audit_meta", "memory_saves", "reflection_run_meta", "reflection_runs", "request_meta", "requests",
+    "save_decisions", "schema_version", "tool_calls", "turns",
+  ]);
   openDb(":memory:"); // idempotent: `if not exists`
 });
 

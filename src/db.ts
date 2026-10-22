@@ -64,10 +64,84 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-/** Opens (or creates) the SQLite file and its schema. ":memory:" works. */
+export const SCHEMA_VERSION = 1;
+
+// M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
+const MIGRATION_1 = `
+create table if not exists engine_runs(id text primary key, kind text not null check (kind in ('serve','cli')), command text,
+  started_at text not null, version text not null, git_sha text, config_hash text not null, price_json text not null);
+create table if not exists events(id text primary key, at text not null, run_id text not null references engine_runs(id),
+  kind text not null, code text, owner text, retry text, message text,
+  conversation_id text, request_id text, ref_id text, json text);
+create table if not exists request_meta(request_id text primary key references requests(id), run_id text not null,
+  ok integer not null, profile text, identity_source text, route_source text, provider_kind text not null,
+  translated integer not null default 0, parse_fault text, dropped_fields text, lost_race integer not null default 0,
+  commons_ms integer, identity_ms integer, route_ms integer, context_ms integer, embed_ms integer,
+  redactions integer, ui_memory integer not null default 0, reflection_run_id text);
+create table if not exists conversation_meta(conversation_id text primary key references conversations(id),
+  profile text, first_text_hash text,
+  project_source text not null check (project_source in ('header','cwd','profile','none','unknown')));
+create table if not exists memory_audit_meta(audit_id text primary key references memory_audit(id),
+  source text not null check (source in ('cli','dashboard','correction','reflection','maintenance')));
+create table if not exists context_items(request_id text not null references requests(id), memory_id text not null,
+  rank integer not null, score real not null, cosine real, keyword real,
+  injected integer not null, primary key (request_id, memory_id));
+create table if not exists save_decisions(id text primary key, at text not null, run_id text not null, source text not null,
+  reflection_run_id text, memory_id text, outcome text, relationship text,
+  judge text, judge_ms integer, candidates integer, best_json text, error_code text);
+create table if not exists reflection_run_meta(reflection_run_id text primary key references reflection_runs(id),
+  prompt_hash text not null, raw_reply_path text);
+create table if not exists annotations(id text primary key, target_kind text not null
+    check (target_kind in ('request','turn','conversation','memory','reflection_run')),
+  target_id text not null,
+  label text not null check (label in ('bad_answer','wrong_memory_injected','missed_memory','memory_wrong',
+    'memory_should_not_exist','slow','too_expensive','wrong_model','good_example','other')),
+  ref_id text, note text, compare_group text,
+  status text not null default 'open' check (status in ('open','resolved','wont_fix')),
+  resolution text, created_at text not null, resolved_at text);
+create table if not exists eval_runs(id text primary key, at text not null, run_id text not null, source text not null, cases integer not null,
+  passed integer not null);
+create table if not exists eval_results(eval_run_id text not null, annotation_id text not null, passed integer, detail_json text,
+  primary key (eval_run_id, annotation_id));
+create index if not exists requests_metrics on requests(origin, purpose, endpoint, stream, at, conversation_id, served_model,
+  switched_from, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms);
+create index if not exists events_kind_at on events(kind, at);
+create index if not exists events_code_at on events(code, at);
+create index if not exists context_items_memory on context_items(memory_id);
+create index if not exists save_decisions_memory on save_decisions(memory_id, at);
+create index if not exists memory_audit_memory_at on memory_audit(memory_id, at);
+create index if not exists annotations_target on annotations(target_kind, target_id);
+insert or ignore into engine_runs(id, kind, command, started_at, version, git_sha, config_hash, price_json)
+  values ('run_legacy', 'cli', 'legacy', strftime('%Y-%m-%dT%H:%M:%fZ'), 'pre-M6', null, '', '{}');
+insert or ignore into request_meta(request_id, run_id, ok, provider_kind)
+  select id, 'run_legacy', error_json is null, 'unknown' from requests;
+insert or ignore into conversation_meta(conversation_id, project_source) select id, 'unknown' from conversations;
+`;
+
+/** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */
+function migrate(db: DatabaseSync): void {
+  db.exec("create table if not exists schema_version(version integer primary key, applied_at text not null)");
+  const current = () => (db.prepare("select coalesce(max(version), 0) as v from schema_version").get() as { v: number }).v;
+  if (current() >= SCHEMA_VERSION) return;
+  db.exec("begin immediate");
+  try {
+    if (current() < 1) {
+      db.exec(MIGRATION_1);
+      db.prepare("insert into schema_version(version, applied_at) values (1, ?)").run(new Date().toISOString());
+    }
+    db.exec("commit");
+  } catch (e) {
+    db.exec("rollback");
+    throw e;
+  }
+}
+
+/** Opens (or creates) the SQLite file, its schema and the migrations up to SCHEMA_VERSION. ":memory:" works. */
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("pragma busy_timeout = 5000"); // a concurrent writer (serve, cost, the cli) waits instead of failing at once
+  if (path !== ":memory:") db.exec("pragma journal_mode = wal"); // dashboard reads do not wait for the worker's writes (§11.2)
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
