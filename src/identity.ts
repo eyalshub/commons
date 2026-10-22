@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Format } from "./catalog.ts";
+import type { Matched } from "./profiles.ts";
+import { personText } from "./turns.ts";
 
 export type ClientName = "claude_code" | "codex" | "other" | "commons"; // commons: own calls (M2)
 export type Identity = {
@@ -9,9 +11,10 @@ export type Identity = {
   client: ClientName;
   clientVersion?: string;
   project?: string;
-  // optional so Identity literals written before M6 still type-check; identify always sets it (Stage 2 adds "chat" and "chat_header")
-  source?: "session_header" | "metadata" | "key";
-  projectSource?: "header" | "cwd" | "none"; // Stage 2 adds "profile"
+  // optional so Identity literals written before M6 still type-check; identify always sets it
+  source?: "session_header" | "metadata" | "key" | "chat" | "chat_header";
+  projectSource?: "header" | "cwd" | "none" | "profile";
+  firstTextHash?: string; // chat mode: sha256 hex of the masked first person text; set by the server, which holds the masker
 };
 
 type Headers = Record<string, string | string[] | undefined>;
@@ -32,6 +35,18 @@ const sha256 = (s: string) => createHash("sha256").update(s);
 export function conversationKey(system: unknown, tools: unknown): string {
   if (typeof system === "string") system = [{ type: "text", text: system }];
   return sha256(canon(system) + "\x1f" + canon(tools)).digest("hex");
+}
+
+/** A chat's key without a session id (M6 §6.2): sha256(canonical(system) 0x1f canonical(tools) 0x1f first person text). */
+export function chatKey(system: unknown, tools: unknown, firstPersonText: string): string {
+  if (typeof system === "string") system = [{ type: "text", text: system }];
+  return sha256(canon(system) + "\x1f" + canon(tools) + "\x1f" + firstPersonText).digest("hex");
+}
+
+/** The person text of the first user message (text blocks only, scaffolding removed); "" when there is none. */
+export function firstPersonText(body: Record<string, unknown>): string {
+  const first = ((body.messages as { role?: string; content?: unknown }[] | undefined) ?? []).find((m) => m?.role === "user");
+  return personText(first?.content);
 }
 
 /** A header's value, cut at 128; absent when missing or sent twice (an array, or node:http's ", "-joined form). */
@@ -56,7 +71,7 @@ function sessionOf(userId: string): string | undefined {
   return /session_([0-9a-f-]{36})/i.exec(userId)?.[1];
 }
 
-export function identify(headers: Headers, body: Record<string, unknown>, format: Format): Identity {
+export function identify(headers: Headers, body: Record<string, unknown>, format: Format, profile?: Matched | null): Identity {
   const system =
     format === "openai"
       ? ((body.messages as { role?: string; content?: unknown }[] | undefined) ?? [])
@@ -71,11 +86,29 @@ export function identify(headers: Headers, body: Record<string, unknown>, format
   const ua = /\b(claude-cli|codex_exec)\/([\w.+-]+)/.exec(String(headers["user-agent"] ?? ""));
   const cwd = /(?:Primary )?[Ww]orking directory: (.+)/.exec(textOf(system))?.[1];
   const project = named ?? cwd?.trim().split(/[\\/]/).filter(Boolean).at(-1);
+  const client: ClientName = ua?.[1] === "claude-cli" ? "claude_code" : ua?.[1] === "codex_exec" ? "codex" : "other";
+  if (profile?.profile.mode === "chat") {
+    // a chat UI: its per-chat header, else the base headers, else the first person text; never metadata.user_id (LibreChat's user id)
+    const { session_header: chatHeader, project: own } = profile.profile;
+    const fromChat = chatHeader ? header(headers, chatHeader) : undefined;
+    const chatSession = fromChat ?? fromHeader;
+    const chatId = chatKey(system, body.tools, firstPersonText(body));
+    return {
+      conversationId: "cv_" + sha256(chatSession ?? chatId).digest("base64url").slice(0, 22),
+      conversationKey: chatId,
+      sessionId: chatSession,
+      client,
+      clientVersion: ua?.[2],
+      project: named ?? own,
+      source: fromChat ? "chat_header" : fromHeader ? "session_header" : "chat",
+      projectSource: named ? "header" : own ? "profile" : "none",
+    };
+  }
   return {
     conversationId: "cv_" + sha256(sessionId ?? key).digest("base64url").slice(0, 22),
     conversationKey: key,
     sessionId,
-    client: ua?.[1] === "claude-cli" ? "claude_code" : ua?.[1] === "codex_exec" ? "codex" : "other",
+    client,
     clientVersion: ua?.[2],
     project,
     source: fromHeader ? "session_header" : sessionId ? "metadata" : "key",

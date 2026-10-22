@@ -5,7 +5,7 @@ import type { RecordStore } from "./record.ts";
 export type Delta =
   | { kind: "user_text"; text: string }
   | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number }[] }
-  | { kind: "side_call" } // no tools in the request
+  | { kind: "side_call" } // no tools in the request; in chat mode a side model or a task prompt
   | { kind: "continue" }; // assistant prefill or empty
 export type ResponseSummary = { text: string; toolCalls: { id: string; name: string; arguments: unknown }[]; stopReason: string | null };
 
@@ -32,13 +32,20 @@ const toolResult = (id: string, content: unknown) => {
   return { id, content: text, approxTokens: Math.ceil(text.length / 4) };
 };
 
-/** What this request adds since the previous one of its conversation (spec §9 step 7). */
-export function deltaOf(body: Record<string, unknown>, format: Format): Delta {
-  if (!Array.isArray(body.tools) || body.tools.length === 0) return { kind: "side_call" };
+/** An Open WebUI task prompt (title, tags, follow-ups, the web-search answer): a side call in chat mode on any model (M6 Stage 0). */
+const TASK_PROMPT = /^### Task:/;
+
+/**
+ * What this request adds since the previous one of its conversation (spec §9 step 7).
+ * `chat` (a chat-mode profile, M6 §6.3): a side call only for a side model or a task prompt; otherwise classified as a tool-carrying request.
+ */
+export function deltaOf(body: Record<string, unknown>, format: Format, chat?: { model: string; sideModels: string[] }): Delta {
+  if (chat ? chat.sideModels.includes(chat.model) : !Array.isArray(body.tools) || body.tools.length === 0) return { kind: "side_call" };
   const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
   let end = messages.length;
   while (end > 0 && messages[end - 1]!.role === "system") end--; // Claude Code's trailing environment block
   const last = messages[end - 1];
+  if (chat && last?.role === "user" && TASK_PROMPT.test(personText(last.content))) return { kind: "side_call" };
   if (!last) return { kind: "continue" };
   if (format === "openai" && last.role === "tool") {
     let start = end;

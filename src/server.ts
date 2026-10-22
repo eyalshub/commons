@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 import { CatalogError, type Catalog, type Format, type Resolved } from "./catalog.ts";
@@ -6,8 +7,8 @@ import { applyContext, type ContextDeps, type ContextResult } from "./context.ts
 import { errorBody } from "./errors.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
-import { identify } from "./identity.ts";
-import { matchProfile } from "./profiles.ts";
+import { firstPersonText, identify, type Identity } from "./identity.ts";
+import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
@@ -21,6 +22,33 @@ export type ServerDeps = {
 
 const BODY_LIMIT = 20 * 1024 * 1024;
 const JSON_HDR = { "content-type": "application/json" };
+/** The one conversation of chat side calls that match no chat (M6 §6.4); never reflected (it has no turns). */
+export const SIDE_CONVERSATION = "cv_side";
+
+/** A chat side call joins the conversation its own messages (or its chat-id header) name when that conversation exists, else cv_side: it never creates one. */
+function sideIdentity(store: RecordStore, id: Identity): Identity {
+  try {
+    if (store.conversation(id.conversationId)) return id;
+  } catch {
+    // a busy database: the side call is still served, in cv_side
+  }
+  return { ...id, conversationId: SIDE_CONVERSATION, conversationKey: SIDE_CONVERSATION, sessionId: undefined };
+}
+
+/** GET /v1/models (M6 §6.6): aliases first, then catalog models, each only when `format` can be served by it (M5: OpenAI clients never reach an anthropic provider). */
+export function modelList(config: Config, catalog: Catalog, format: Format): Record<string, unknown> {
+  const servable = (name: string) => {
+    try {
+      return !(format === "openai" && catalog.resolve(name, format).provider.kind === "anthropic");
+    } catch {
+      return false; // an alias whose model or tier is missing
+    }
+  };
+  const ids = [...new Set([...Object.keys(config.aliases), ...config.models.map((m) => m.name)])].filter(servable);
+  return format === "openai"
+    ? { object: "list", data: ids.map((id) => ({ id, object: "model", owned_by: "commons" })) }
+    : { data: ids.map((id) => ({ id, type: "model", display_name: id })), has_more: false };
+}
 
 const ROUTES: Record<string, { format: Format; endpoint: RequestRecord["endpoint"] }> = {
   "/v1/messages": { format: "anthropic", endpoint: "messages" },
@@ -87,6 +115,10 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     deps.event?.({ kind: "auth", code: "auth", owner: "client", message: `no client profile matches the token of ${req.method} ${url}` });
     return reply(res, format, 401, "auth", "a client profile token is required (require_token)");
   }
+  if (req.method === "GET" && url === "/v1/models") {
+    res.writeHead(200, JSON_HDR);
+    return void res.end(JSON.stringify(modelList(deps.config, deps.catalog, req.headers["anthropic-version"] ? "anthropic" : "openai")));
+  }
   const route = req.method === "POST" ? ROUTES[url] : undefined;
   if (!route) return refuse("anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
   const { format, endpoint } = route;
@@ -114,7 +146,12 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
 
   // 2. identity, 3. route
   const identityStart = performance.now();
-  const identity = identify(req.headers, body, format);
+  const chat = matched?.profile.mode === "chat" ? matched.profile : null;
+  let identity = identify(req.headers, body, format, matched);
+  const delta = deltaOf(body, format, chat ? { model: body.model, sideModels: chat.side_models } : undefined);
+  const side = !!chat && delta.kind === "side_call"; // a chat UI's title, tags or follow-ups: no memory, no turn (M6 §6.4)
+  if (side) identity = sideIdentity(deps.store, identity);
+  else if (chat) identity.firstTextHash = createHash("sha256").update(deps.store.mask(firstPersonText(body))).digest("hex");
   const identityMs = Math.floor(since(identityStart));
   const routeStart = performance.now();
   let resolved: Resolved | undefined;
@@ -140,15 +177,14 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const kind = resolved.provider.kind;
   if (format === "openai" && kind === "anthropic") return refuse(format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`, identity.conversationId);
   if (endpoint === "count_tokens" && kind === "openai") return refuse(format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`, identity.conversationId);
-  const delta = deltaOf(body, format);
 
   // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
   let ctx: ContextResult | undefined;
-  if (deps.config.memory.enabled && deps.context) {
+  if (deps.config.memory.enabled && deps.context && !side) {
     const contextStart = performance.now();
     try {
       const project = deps.store.ensureConversation(identity, new Date(t0).toISOString());
-      ctx = await applyContext(deps.context, { body, format, conversationId: identity.conversationId, project, delta, endpoint });
+      ctx = await applyContext(deps.context, { body, format, conversationId: identity.conversationId, project, delta, endpoint, chat: !!chat });
     } catch (e) {
       // fail open like applyContext itself: a busy database must not cost the client its request
       log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
@@ -170,7 +206,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
   const rec: RequestRecord = {
-    identity, at: new Date(t0).toISOString(), endpoint, origin: "client",
+    identity, at: new Date(t0).toISOString(), endpoint, origin: "client", ...(side ? { purpose: "side" } : {}),
     requestedModel: body.model, servedModel: resolved.model, servedProvider: captured.servedProvider, stream: captured.stream,
     requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
@@ -179,6 +215,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       profile: matched?.name ?? null, identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
       translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
       commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null, lostRace: ctx?.lostRace ?? false,
+      uiMemory: !!chat && uiMemory(body, format),
     },
   };
   deps.onRequest?.(captured.status, rec);
@@ -203,7 +240,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (captured.parseFault) log(captured.parseFault, ids);
 }
 
-/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health. Not listening yet. */
+/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
   const log = deps.log ?? defaultLog;
   return createHttpServer((req, res) => {

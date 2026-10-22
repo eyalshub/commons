@@ -205,8 +205,8 @@ export class RecordStore {
       );
       // the client's first row wins; an own call (a request-path embedding written first) knows neither project source nor profile
       if (rec.origin === "client")
-        db.prepare("insert or ignore into conversation_meta(conversation_id, profile, project_source) values (?, ?, ?)").run(
-          id.conversationId, m?.profile ?? null, id.projectSource ?? "none",
+        db.prepare("insert or ignore into conversation_meta(conversation_id, profile, first_text_hash, project_source) values (?, ?, ?, ?)").run(
+          id.conversationId, m?.profile ?? null, id.firstTextHash ?? null, id.projectSource ?? "none",
         );
       line.seq = seq;
       mkdirSync(opts.trajectoriesDir, { recursive: true });

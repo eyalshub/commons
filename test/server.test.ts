@@ -1,4 +1,5 @@
 import { test, expect, beforeEach, afterEach, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -583,4 +584,108 @@ test("require_token true: unmatched → 401 in the client's format, auth event, 
   expect((c.mock.calls[0]!.headers as Obj).authorization).toBeUndefined();
   expect(meta(c.db)[0]).toMatchObject({ profile: "claude", identity_source: "metadata" });
   expect(turns()).toHaveLength(1); // agent mode: the M1 path
+});
+
+// --- chat mode (M6 Task 9) --------------------------------------------------------------
+
+const LC = { ...JSON_HDR, "user-agent": "langchainjs-openai/1.0.0", authorization: "Bearer lc-token-0001" };
+const OW = { ...JSON_HDR, "user-agent": "Python/3.11 aiohttp/3.14.3", authorization: "Bearer ow-token-0002" };
+const chatBody = (model: string, ...texts: string[]) => ({ model, stream: false, messages: texts.map((t, i) => ({ role: i % 2 ? "assistant" : "user", content: t })) });
+const startChat = (over: Parameters<typeof startCommons>[1] = {}) =>
+  startCommons(script, { clients: CHAT_CLIENTS, aliases: { "commons-task": { model: "gpt-5-codex" } }, ...over });
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+test("side request with the chat's history → that conversation, purpose side, no turn; folded prompt → cv_side; never a new conversation", async () => {
+  await c.close();
+  c = await startChat({ memory: { enabled: true, seed: [{ kind: "preference", title: "Trips", content: "plan a trip by train", project: null }] } });
+  const send = async (b: Obj, headers: Record<string, string> = LC) => {
+    const res = await post("/v1/chat/completions", JSON.stringify(b), headers);
+    expect(res.status).toBe(200);
+    const context = res.headers.get("x-commons-context");
+    await res.text();
+    return context;
+  };
+  expect(await send(chatBody("gpt-5-codex", "plan a trip"))).toBe("memory=1; status=ok");
+  const chatId = rows()[0]!.conversation_id;
+  const sides = [
+    chatBody("commons-task", "plan a trip", "hello", "Provide a concise title."), // the chat's history as messages, on the side model
+    chatBody("commons-task", "Provide a concise title.\n\nConversation:\nUser: plan a trip\nAI: hello"), // folded
+    chatBody("gpt-5-codex", "### Task:\nGenerate a concise title.\n<chat_history>\nUSER: plan a trip\n</chat_history>"), // a task prompt on the chat model
+  ];
+  for (const b of sides) expect(await send(b)).toBeNull(); // no context at all
+  for (const call of c.mock.calls.slice(1)) expect(JSON.stringify(call.body)).not.toContain("commons_memory");
+  const all = c.db.prepare("select * from requests order by at, rowid").all() as Obj[];
+  expect(all.map((r) => [r.conversation_id === chatId ? "chat" : r.conversation_id, r.purpose, r.turn_id === null])).toEqual([
+    ["chat", null, false], ["chat", "side", true], ["cv_side", "side", true], ["cv_side", "side", true],
+  ]);
+  expect((c.db.prepare("select id from conversations").all() as Obj[]).map((r) => r.id).sort()).toEqual([chatId, "cv_side"].sort());
+  expect(turns()).toHaveLength(1);
+  expect(all.every((r) => r.origin === "client")).toBe(true);
+  expect(all.filter((r) => r.purpose === "side").every((r) => JSON.parse(r.delta_json).kind === "side_call")).toBe(true);
+  expect(c.db.prepare("select conversation_id, profile, first_text_hash, project_source from conversation_meta order by conversation_id").all()).toEqual(
+    [
+      { conversation_id: chatId, profile: "librechat", first_text_hash: sha(c.store.mask("plan a trip")), project_source: "profile" },
+      { conversation_id: "cv_side", profile: "librechat", first_text_hash: null, project_source: "profile" },
+    ].sort((a, b) => (a.conversation_id < b.conversation_id ? -1 : 1)), // SQLite's binary order
+  );
+  expect(c.store.conversation(chatId)).toMatchObject({ project: "personal", turn_count: 1, request_count: 2 });
+  expect(meta(c.db).map((m) => [m.profile, m.identity_source])).toEqual(Array(4).fill(["librechat", "chat"]));
+  // Open WebUI with its chat-id header: a side call attaches to the chat once it exists, else cv_side
+  const head = { ...OW, "x-openwebui-chat-id": "72ad1633-0000-4000-8000-000000000001" };
+  await send(chatBody("gpt-5-codex", "### Task:\nGenerate a concise title."), head);
+  await send(chatBody("gpt-5-codex", "name a cat"), head);
+  await send(chatBody("gpt-5-codex", "### Task:\nGenerate 1-3 broad tags."), head);
+  const ow = (c.db.prepare("select * from requests order by at, rowid").all() as Obj[]).slice(4);
+  const owChat = ow[1]!.conversation_id;
+  expect(ow.map((r) => [r.conversation_id === owChat ? "ow" : r.conversation_id, r.purpose])).toEqual([["cv_side", "side"], ["ow", null], ["ow", "side"]]);
+  expect(meta(c.db).filter((m) => m.profile === "openwebui").map((m) => m.identity_source)).toEqual(["chat_header", "chat_header", "chat_header"]);
+});
+
+test("Open WebUI user headers are never stored or forwarded", async () => {
+  await c.close();
+  c = await startChat({ maskSecrets: false });
+  const personal = {
+    "x-openwebui-user-name": "Fake Person", "x-openwebui-user-email": "fake.person@example.invalid", "x-openwebui-user-id": "fake-user-id-77",
+    "x-openwebui-user-role": "admin", "x-openwebui-chat-id": "db3a9b0d-0000-4000-8000-000000000002",
+  };
+  script[0] = line({ response: { status: 500 } }); // so the log and the events have an entry
+  await (await post("/v1/chat/completions", JSON.stringify(chatBody("gpt-5-codex", "plan a trip")), { ...OW, ...personal })).text();
+  const everything = [
+    JSON.stringify(rows()), JSON.stringify(meta(c.db)), JSON.stringify(c.events()), JSON.stringify(c.logs),
+    JSON.stringify(c.db.prepare("select * from conversations").all()), JSON.stringify(c.db.prepare("select * from conversation_meta").all()),
+    ...readdirSync(c.trajectoriesDir).map((f) => readFileSync(join(c.trajectoriesDir, f), "utf8")),
+  ].join("\n");
+  expect(c.logs.length).toBeGreaterThan(0);
+  for (const v of ["Fake Person", "fake.person@example.invalid", "fake-user-id-77", "x-openwebui-user"]) expect(everything).not.toContain(v);
+  expect(Object.keys(c.mock.calls[0]!.headers as Obj).filter((h) => h.startsWith("x-openwebui"))).toEqual([]);
+});
+
+test("GET /v1/models: OpenAI list with aliases first; anthropic-version → Anthropic shape; only models the format can be served by", async () => {
+  await c.close();
+  c = await startChat();
+  const openai = await fetch(`${c.base}/v1/models`, { headers: { authorization: "Bearer lc-token-0001" } });
+  expect(openai.status).toBe(200);
+  expect(await openai.json()).toEqual({ object: "list", data: ["commons-task", "gpt-5-codex"].map((id) => ({ id, object: "model", owned_by: "commons" })) });
+  const anthropic = await fetch(`${c.base}/v1/models`, { headers: { "anthropic-version": "2023-06-01" } });
+  expect(await anthropic.json()).toEqual({
+    data: ["sonnet", "commons-task", "claude-sonnet-4-5", "claude-haiku-4-5", "gpt-5-codex"].map((id) => ({ id, type: "model", display_name: id })),
+    has_more: false,
+  });
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+  expect((await fetch(`${c.base}/v1/models`, { method: "POST" })).status).toBe(404);
+});
+
+test("ui_memory: a system prompt with the UI's memory block sets request_meta.ui_memory 1", async () => {
+  await c.close();
+  c = await startChat();
+  const memoryBlock = { role: "system", content: "<memory_context>\n[Relevant Context]\n- likes tea\n</memory_context>" };
+  const withMemory = (b: Obj) => ({ ...b, messages: [memoryBlock, ...b.messages] });
+  const cases: [Obj, Record<string, string>][] = [
+    [withMemory(chatBody("gpt-5-codex", "how should you answer me?")), OW],
+    [chatBody("gpt-5-codex", "plain chat"), OW],
+    [withMemory({ ...chatBody("gpt-5-codex", "agent"), tools: [{ type: "function", function: { name: "x" } }] }), JSON_HDR], // no profile: not chat mode
+  ];
+  for (const [b, headers] of cases) await (await post("/v1/chat/completions", JSON.stringify(b), headers)).text();
+  expect(meta(c.db).map((m) => `${m.profile}:${m.ui_memory}`).sort()).toEqual(["null:0", "openwebui:0", "openwebui:1"]);
 });

@@ -1,7 +1,8 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { startCommons } from "./helpers/mock-upstream.ts";
-import type { ModelEntry } from "../src/config.ts";
+import type { Config, ModelEntry } from "../src/config.ts";
+import { pickConversation } from "../src/memory/worker.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
 import { rebuildRequests, simulateCache, type FixtureLine } from "./helpers/replay.ts";
 
@@ -182,4 +183,97 @@ test("translated replay: cache_read identical with memory on and off except at t
     expect(b.cache_read).toBeGreaterThanOrEqual(a.cache_read);
   }
   for (const { rows } of [off, on]) expect(rows[2]!.cache_read).toBeGreaterThanOrEqual(0.9 * rows[2]!.usage_input);
+});
+
+// --- chat clients (M6 Task 9): the Stage 0 captures, posted in order with each profile's token ----------
+
+/** One captured inbound request (docs/notes/chat-clients.md): not the trajectory-line format above. */
+type ChatLine = { seq: number; url: "/v1/chat/completions" | "/v1/messages"; headers: Record<string, string>; body: Obj; note: string };
+const loadChat = (name: string): ChatLine[] => readFileSync(`test/fixtures/${name}`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+const CHAT_CLIENTS: Config["clients"] = {
+  librechat: { token: "lc-token-0001", mode: "chat", project: "personal", side_models: ["commons-task"] },
+  openwebui: { token: "ow-token-0002", mode: "chat", project: "personal", side_models: ["commons-task"], session_header: "x-openwebui-chat-id" },
+};
+const CHAT_MODELS: ModelEntry[] = [
+  { name: "mock-chat", provider: "openai", tier: "fast" },
+  { name: "mock-claude", provider: "anthropic", tier: "balanced" },
+];
+/** Every call answered with one end_turn text (the mock converts it to OpenAI shape for /chat/completions). */
+const ANSWER: FixtureLine = {
+  seq: 1, at: "2026-10-22T10:00:00Z", endpoint: "/v1/messages", client: { name: "other" }, model: { requested: "mock-chat", served: "mock-chat", provider: "openai" }, stream: false,
+  request: { toolCount: 0, messageCount: 1, new: { kind: "user_text", text: "x" } },
+  response: { status: 200, stopReason: "end_turn", content: [{ type: "text", text: "mock reply" }], usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 }, firstByteMs: 1, durationMs: 2 },
+};
+
+/** Posts each captured request with the profile's token (Bearer for OpenAI, x-api-key for Anthropic); `side` rewrites a side line's model (a configured title model). */
+async function replayChat(lines: ChatLine[], token: string, side?: string) {
+  const c = await startCommons([ANSWER], { clients: CHAT_CLIENTS, models: CHAT_MODELS, aliases: { "commons-task": { model: "mock-chat" } } });
+  try {
+    for (const l of lines) {
+      const auth: Record<string, string> = l.url === "/v1/messages" ? { "x-api-key": token } : { authorization: `Bearer ${token}` };
+      const body = side && l.note.startsWith("side") ? { ...l.body, model: side } : l.body;
+      const res = await fetch(c.base + l.url, { method: "POST", headers: { ...l.headers, ...auth }, body: JSON.stringify(body) });
+      expect(res.status, l.note).toBe(200);
+      await res.text();
+    }
+    const rows = c.db.prepare("select r.*, m.profile, m.identity_source, m.ui_memory from requests r join request_meta m on m.request_id = r.id order by r.at, r.rowid").all() as Obj[];
+    const turns = c.db.prepare("select * from turns").all() as Obj[];
+    const later = new Date(Date.now() + 86_400_000).toISOString();
+    const picked = pickConversation(c.db, later, 15);
+    const chats = [...new Set(rows.filter((r) => r.purpose === null).map((r) => r.conversation_id))];
+    return { rows, turns, picked, chats, pickedWithoutChats: pickConversation(c.db, later, 15, chats), conversations: c.db.prepare("select * from conversations").all() as Obj[] };
+  } finally {
+    await c.close();
+  }
+}
+
+/** Per row: "side" for cv_side, else the chat's letter in order of first appearance; plus purpose. */
+const shape = (rows: Obj[]) => {
+  const names = new Map<string, string>();
+  return rows.map((r) => {
+    if (r.conversation_id === "cv_side") return "side";
+    if (!names.has(r.conversation_id)) names.set(r.conversation_id, "ABCDEFG"[names.size]!);
+    return `${names.get(r.conversation_id)}${r.purpose === "side" ? ":side" : ""}`;
+  });
+};
+
+test("replay: chat-librechat and chat-openwebui fixtures → distinct conversations, turns formed, reflection picker takes the chat conversation", async () => {
+  // LibreChat with its titleModel set to the side name (README), Anthropic and OpenAI endpoints
+  const lc = await replayChat(loadChat("chat-librechat.jsonl"), "lc-token-0001", "commons-task");
+  expect(shape(lc.rows)).toEqual(["side", "A", "side", "A", "A", "A", "A", "side", "B", "side", "B"]);
+  expect(lc.rows.map((r) => r.turn_id !== null)).toEqual(lc.rows.map((r) => r.purpose === null));
+  const lcTurns = (id: string) => lc.turns.filter((t) => t.conversation_id === id).length;
+  expect(lc.chats.map(lcTurns)).toEqual([5, 2]); // regenerate and edit are turns of the same chat
+  expect(lc.turns.every((t) => t.status === "completed")).toBe(true);
+  expect(lc.rows.every((r) => r.profile === "librechat" && r.identity_source === "chat")).toBe(true); // metadata.user_id is not a session id
+  expect(lc.chats).toContain(lc.picked);
+  expect(lc.pickedWithoutChats).toBeNull(); // cv_side has no turns, never reflected
+
+  // Open WebUI as captured: task prompts on the chat model, the chat-id header on the later chats
+  const ow = await replayChat(loadChat("chat-openwebui.jsonl"), "ow-token-0002");
+  expect(shape(ow.rows)).toEqual([
+    "side", "A", "side", "side", "A", "side", "A", "side", "B", "side", // no header: folded side calls land in cv_side; the edited first message is a new chat
+    "side", "C", "C:side", "C:side", "side", "D", "D:side", "D:side", // header: a side call joins its chat once the chat exists
+  ]);
+  const owTurns = (id: string) => ow.turns.filter((t) => t.conversation_id === id).length;
+  expect(ow.chats.map(owTurns)).toEqual([3, 1, 1, 1]);
+  expect(ow.rows.map((r) => r.ui_memory)).toEqual(ow.rows.map((_, i) => (i === 15 ? 1 : 0))); // seq 16 carries the UI's memory block
+  expect(ow.rows.slice(10).every((r) => r.identity_source === "chat_header")).toBe(true);
+  expect(ow.conversations.map((c) => c.project).every((p) => p === "personal")).toBe(true);
+  expect(ow.chats).toContain(ow.picked);
+  expect(ow.pickedWithoutChats).toBeNull();
+});
+
+test("replay: claude-code fixture and the cache-share test unchanged with both chat profiles configured (Review Focus 1)", async () => {
+  const fixture = load("claude-code-loop.jsonl");
+  const seed: MemoryInput[] = [{ kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" }];
+  for (const memory of [undefined, { enabled: true, seed }]) {
+    const plain = await replay(fixture, { memory });
+    const withChat = await replay(fixture, { memory, clients: CHAT_CLIENTS, models: CHAT_MODELS });
+    expect(withChat.calls.map((c) => c.raw)).toEqual(plain.calls.map((c) => c.raw));
+    const keep = (rows: Obj[]) => rows.map((r) => [r.conversation_id, r.seq, r.purpose, r.turn_id !== null, r.usage_input, r.cache_read, r.cache_write, r.delta_json.replace(/mem_[0-9a-f]{16}/g, "mem_x")]); // memory ids are random per run
+    expect(keep(withChat.rows)).toEqual(keep(plain.rows));
+    expect(withChat.turns.map((t) => [t.idx, t.started_seq, t.ended_seq, t.status])).toEqual(plain.turns.map((t) => [t.idx, t.started_seq, t.ended_seq, t.status]));
+  }
 });

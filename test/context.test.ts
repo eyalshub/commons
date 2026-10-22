@@ -291,3 +291,19 @@ test("lost race: the winner's ids with rank only and lostRace true; cached and s
   const skipped = await call(deps, { messages: [user("deploy?")] }, userText("deploy?"));
   expect(skipped).toMatchObject({ status: "skipped", candidates: [], lostRace: false });
 });
+
+test("chat context: memory injected into a chat turn's newest user message; side calls get none; agent requests unchanged", async () => {
+  const { deps, store } = setup();
+  const a = store.insert(mem("Trip", "prefers trains over flights"), null);
+  const body = { messages: [user("plan a trip with trains")] }; // a chat UI: no tools
+  const chat = await call(deps, body, userText("plan a trip with trains"), { chat: true });
+  expect(chat.status).toBe("ok");
+  expect(chat.items).toEqual([a.id]);
+  expect(chat.body.messages[0].content.at(-1).text).toContain("prefers trains over flights");
+  const side = await call(deps, { messages: [user("### Task:\nGenerate a title for plan a trip with trains")] }, { kind: "side_call" }, { chat: true });
+  expect(side).toMatchObject({ status: "skipped", items: [] });
+  // the same toolless body without chat mode (a fresh database: nothing stored to re-insert): skipped, as before M6
+  const agent = setup();
+  agent.store.insert(mem("Trip", "prefers trains over flights"), null);
+  expect(await call(agent.deps, body, userText("plan a trip with trains"))).toEqual({ body, header: "memory=0; status=skipped", status: "skipped", items: [] });
+});

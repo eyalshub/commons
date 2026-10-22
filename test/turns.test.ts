@@ -246,3 +246,24 @@ test("apply masks prompt_text, tool-call arguments and result_text before storin
   }
   expect(call.result_text).toHaveLength(300);
 });
+
+test("chat deltaOf: no tools, model not a side model → user_text; side model → side_call; tool loops in chat keep tool_results", () => {
+  const chat = { model: "mock-chat", sideModels: ["commons-task"] };
+  const plain = { model: "mock-chat", messages: [{ role: "user", content: "hy" }, { role: "assistant", content: "hello" }, { role: "user", content: "plan a trip" }] };
+  expect(deltaOf(plain, "openai")).toEqual({ kind: "side_call" }); // without chat: unchanged
+  expect(deltaOf(plain, "openai", chat)).toEqual({ kind: "user_text", text: "plan a trip" });
+  expect(deltaOf({ ...plain, model: "commons-task" }, "openai", { ...chat, model: "commons-task" })).toEqual({ kind: "side_call" });
+  expect(deltaOf({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "name a cat" }] }] }, "anthropic", chat)).toEqual({ kind: "user_text", text: "name a cat" });
+  // an Open WebUI tool loop
+  const loop = { model: "mock-chat", tools: [{ type: "function", function: { name: "search_web" } }], messages: [
+    { role: "user", content: "news?" }, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_web", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "c1", content: "results" },
+  ] };
+  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2 }] });
+  // Open WebUI task prompts (titles, tags, follow-ups, the web-search answer, which carries tools) are side calls on any model
+  const task = (text: string, tools?: unknown[]) => ({ model: "mock-chat", ...(tools ? { tools } : {}), messages: [{ role: "user", content: text }] });
+  expect(deltaOf(task("### Task:\nGenerate a concise title"), "openai", chat)).toEqual({ kind: "side_call" });
+  expect(deltaOf(task("### Task:\nRespond to the user query using the provided context", loop.tools), "openai", chat)).toEqual({ kind: "side_call" });
+  expect(deltaOf(task("### Task:\nRespond to the user query", loop.tools), "openai")).toEqual({ kind: "user_text", text: "### Task:\nRespond to the user query" }); // agent: unchanged
+  expect(deltaOf(task("a ### Task: in the middle"), "openai", chat)).toEqual({ kind: "user_text", text: "a ### Task: in the middle" });
+});

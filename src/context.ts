@@ -58,7 +58,7 @@ export function withBlock(message: unknown, block: string, format: Format): unkn
 
 const result = (body: Record<string, unknown>, status: ContextStatus, items: string[] = []): Decided => ({ body, header: `memory=${items.length}; status=${status}`, status, items });
 
-type Args = { body: Record<string, unknown>; format: Format; conversationId: string; project: string | null; delta: Delta; endpoint: string };
+type Args = { body: Record<string, unknown>; format: Format; conversationId: string; project: string | null; delta: Delta; endpoint: string; chat?: boolean };
 
 /**
  * Re-inserts every stored block into its own user message, then retrieves one for the newest message when the request opens a turn (plan Task 6, behaviours 1-6).
@@ -100,8 +100,9 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
       }),
     };
 
-    // 2. retrieval only for a person's new text in a real (tool-carrying, non-counting) request
-    if (args.endpoint === "count_tokens" || !Array.isArray(body.tools) || body.tools.length === 0 || delta.kind !== "user_text") return result(body, "skipped");
+    // 2. retrieval only for a person's new text in a real (tool-carrying, non-counting) request; in chat mode "real" is "not a side call"
+    const real = args.chat ? delta.kind !== "side_call" : Array.isArray(body.tools) && body.tools.length > 0;
+    if (args.endpoint === "count_tokens" || !real || delta.kind !== "user_text") return result(body, "skipped");
 
     // 3. the newest user message: deltaOf found it after trailing system messages
     let end = messages.length;
