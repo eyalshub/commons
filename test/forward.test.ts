@@ -458,3 +458,30 @@ test("passthrough unchanged: the M1 prepareBody and byte-identity tests still pa
   const oa = { model: "x", messages: [{ role: "user", content: "hi" }], metadata: { keep: true } };
   expect(prepareBody(req({ kind: "openai", body: oa }))).toEqual({ ...oa, model: "served-model" });
 });
+
+// --- OpenRouter's Anthropic endpoint (M5 Task 5): frames shaped as the D5 capture shows them ----------
+
+test("Anthropic stream from an openrouter.ai url: cost_usd and served_provider from the frames that carry them", async () => {
+  const [start, ...rest] = anthropicScript;
+  const message = JSON.parse(start!.split("data: ")[1]!).message;
+  script = { contentType: "text/event-stream", frames: [
+    sse("message_start", { type: "message_start", message: { ...message, provider: "Claude Platform on AWS" } }),
+    ...rest.slice(0, -2),
+    sse("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 7, cost: 0.0000083, cost_details: { upstream_inference_cost: 0.0000083 }, is_byok: false } }),
+    rest.at(-1)!,
+  ] };
+  const cap = await forward(req({ url: `${base}/openrouter.ai`, body: { model: "x", stream: true, messages: [] } }), sink());
+  expect(received?.body).toMatchObject({ usage: { include: true } });
+  expect(cap.error).toBeNull();
+  expect(cap.costUsd).toBe(0.0000083);
+  expect(cap.servedProvider).toBe("Claude Platform on AWS");
+  expect(cap.usage).toEqual({ input: 10, output: 7, cache_read: 90, cache_write: 5 });
+});
+
+test("Anthropic stream without cost fields: costUsd null and servedProvider the configured name, as before", async () => {
+  script = { contentType: "text/event-stream", frames: anthropicScript };
+  const cap = await forward(req({ url: `${base}/openrouter.ai`, body: { model: "x", stream: true, messages: [] } }), sink());
+  expect(cap.error).toBeNull();
+  expect(cap.costUsd).toBeNull();
+  expect(cap.servedProvider).toBe("openrouter");
+});

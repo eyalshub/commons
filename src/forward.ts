@@ -106,14 +106,18 @@ function assembler(kind: Format) {
       feed(ev: Obj | "[DONE]") {
         if (ev === "[DONE]") return;
         switch (ev.type) {
-          case "message_start": Object.assign(body, ev.message, { content: [] }); fillUsage(usage, ev.message?.usage); break;
+          case "message_start":
+            Object.assign(body, ev.message, { content: [] });
+            fillUsage(usage, ev.message?.usage);
+            if (typeof ev.message?.provider === "string") provider = ev.message.provider; // OpenRouter puts it here only (D5 capture)
+            break;
           case "content_block_start": body.content[ev.index] = { ...ev.content_block }; partial[ev.index] = ""; break;
           case "content_block_delta":
             if (ev.delta?.type === "text_delta") body.content[ev.index].text += ev.delta.text;
             else if (ev.delta?.type === "input_json_delta") partial[ev.index] += ev.delta.partial_json;
             break;
           case "content_block_stop": if (body.content[ev.index]?.type === "tool_use" && partial[ev.index]) body.content[ev.index].input = parseArgs(partial[ev.index]); break;
-          case "message_delta": Object.assign(body, ev.delta); Object.assign((body.usage ??= {}), ev.usage); fillUsage(usage, ev.usage); break;
+          case "message_delta": Object.assign(body, ev.delta); Object.assign((body.usage ??= {}), ev.usage); fillUsage(usage, ev.usage); cost = num(ev.usage?.cost) ?? cost; break;
           case "message_stop": done = true; break;
         }
       },
