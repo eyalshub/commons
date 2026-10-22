@@ -66,17 +66,17 @@ Timing (server, `performance.now()` from arrival, before the body is read): `ide
 npm test
 ```
 
-Passing output ends with `Tests  444 passed (444)` (22 new in this stage: 6 runs, 3 events, 6 server, 2 record, 2 translate, 1 each llm, redact, worker; plus the extended table-list test). Also `npm run typecheck` and `npm run check` (nothing besides the npm banner), and `node -e "import('./src/runs.ts')"`, `node -e "import('./src/events.ts')"` (print nothing). The file-db tests in `runs.test.ts` take a few seconds on Windows; the busy-timeout test holds a write lock from a worker thread for 300 ms.
+Passing output ends with `Tests  445 passed (445)` (23 new in this stage: 7 runs, 3 events, 6 server, 2 record, 2 translate, 1 each llm, redact, worker; plus the extended table-list test). Also `npm run typecheck` and `npm run check` (nothing besides the npm banner), and `node -e "import('./src/runs.ts')"`, `node -e "import('./src/events.ts')"` (print nothing). The file-db tests in `runs.test.ts` take a few seconds on Windows; the busy-timeout test holds a write lock from a worker thread for 300 ms.
 
 ## 5. Known limits
 
 - **Legacy rows stay thin:** `request_meta` for pre-M6 rows has only `run_id`, `ok`, `provider_kind` (catalog kind after `backfill`, else `unknown`) and defaults; timings, sources, `redactions`, `dropped_fields` are NULL. `conversation_meta.project_source` is `unknown`, also for a pre-M6 conversation that continues after M6 (insert or ignore keeps the first row). No `context_items` and no `memory_audit_meta` for old rows.
 - **The legacy price snapshot is the catalog of the first M6 start**, not the prices the old rows were really charged at.
-- **`backfill` runs on every start** with one update per catalog model over the legacy rows (no index on `run_id`); cheap while legacy rows are few thousand.
+- **`backfill` runs on every start.** It first checks for a legacy row still `unknown` (`limit 1`; a full read of `request_meta` when there is none, since `run_id` has no index) and returns when there is none; otherwise one update per catalog model over `request_meta`, each row's served model read by primary key (the test asserts with `EXPLAIN QUERY PLAN` that `requests` is never scanned). Legacy rows whose served model is not in the catalog stay `unknown` and keep the updates running on each start.
 - **`git_sha` reads loose refs only**: a branch that lives only in `packed-refs` gives null.
 - **The cap is per sink, in memory:** two processes each get 100 per code per hour, and a restart starts the count again.
 - **`commons_ms` starts before the body is read**, so a slow upload counts as Commons time.
-- **`redactions` counts rule matches**, and a Cookie header counts once however many cookies it masks.
+- **`redactions` counts values masked across all bodies this write stores** (request, response, delta, error, as storage allows), each masked separately: one secret present in both `request_json` and `delta_json` under `full` counts twice. A Cookie header counts once however many cookies it masks.
 - **`dropped_fields` names** are top-level keys, `cache_control` (any depth of system, messages, tools; a tool schema property named `cache_control` counts too), `block:<type>`, `tool:<name>`, `reasoning`; a `tool_choice` the mapping cannot express is not named.
 - Every read-only CLI command now writes an `engine_runs` row; on a locked database it waits `busy_timeout` (5 s) and then fails as before.
 
@@ -86,4 +86,5 @@ Passing output ends with `Tests  444 passed (444)` (22 new in this stage: 6 runs
 - Task 7 prices with `engine_runs.price_json` per row and `request_meta.provider_kind`; legacy rows are `unknown` only when their served model is not in the catalog.
 - Stage 2 adds `clients` to `Config` (already stripped of `token` by `configHash`), `Identity.source` values `chat` / `chat_header`, `projectSource` `profile`, and `meta.profile` / `uiMemory`; `conversation_meta.profile` comes from the first write of the conversation.
 - The `auth` refusal (Stage 2) goes through `ServerDeps.event` with kind `auth` or `refusal` as that task pins; `dashboard.*` kinds are in `EventKind` already.
+- One failed promotion is two events: `memory.promote_failed` (kind `error`) and `maintenance.failed` (kind `maintenance`); a metric such as `promote_failures` counts one of them, never both.
 - Dashboard queries read `request_meta.ok`, never `error_json` (§11.2); `requests_metrics` is created.

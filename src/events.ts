@@ -63,7 +63,7 @@ export function eventSink(
       if (id) db.prepare("update events set json = ? where id = ?").run(json, id);
       else capped.set(code, insert(at, { kind: e.kind, code: "events.capped", json: { code, dropped: 1 } }));
     } catch (err) {
-      stderr(JSON.stringify({ code: "events.write_failed", owner: "commons", retry: "unknown", message: err instanceof Error ? err.message : String(err) }));
+      stderr(JSON.stringify({ code: "events.write_failed", owner: "commons", retry: "unknown", message: err instanceof Error ? err.message : String(err), event: { kind: e.kind, code: e.code } }));
     }
   };
   return {

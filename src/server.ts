@@ -137,13 +137,14 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
   let ctx: ContextResult | undefined;
   if (deps.config.memory.enabled && deps.context) {
+    const contextStart = performance.now();
     try {
       const project = deps.store.ensureConversation(identity, new Date(t0).toISOString());
       ctx = await applyContext(deps.context, { body, format, conversationId: identity.conversationId, project, delta, endpoint });
     } catch (e) {
       // fail open like applyContext itself: a busy database must not cost the client its request
       log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
-      ctx = { body, header: "memory=0; status=error", status: "error", items: [], contextMs: Math.round(since(arrival)), embedMs: null };
+      ctx = { body, header: "memory=0; status=error", status: "error", items: [], contextMs: Math.round(since(contextStart)), embedMs: null };
     }
     res.setHeader("x-commons-context", ctx.header); // merged into forward's writeHead
   }

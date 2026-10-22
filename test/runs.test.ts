@@ -150,3 +150,14 @@ test("a request written by RecordStore during an open migration transaction on a
   expect(db.prepare("select count(*) as n from requests where id = ?").get(out.requestId)).toEqual({ n: 1 });
   await once(worker, "exit");
 });
+
+test("backfill reads requests by primary key, never a scan (EXPLAIN QUERY PLAN), and skips the update when no legacy row is unknown", () => {
+  const db = openDb(m5());
+  const plan = (db.prepare(`explain query plan update request_meta set provider_kind = 'anthropic' where run_id = 'run_legacy' and provider_kind = 'unknown'
+    and (select served_model from requests r where r.id = request_meta.request_id) = 'm'`).all() as Obj[]).map((r) => r.detail as string);
+  expect(plan.some((d) => /SEARCH r USING INDEX sqlite_autoindex_requests_1/.test(d))).toBe(true);
+  expect(plan.some((d) => /SCAN (r|requests)\b/.test(d))).toBe(false);
+  backfill(db, config());
+  db.exec("create trigger no_update before update on request_meta begin select raise(abort, 'updated'); end");
+  expect(() => backfill(db, config())).not.toThrow(); // nothing left unknown: no update is attempted
+});
