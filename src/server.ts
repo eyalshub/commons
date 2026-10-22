@@ -7,6 +7,7 @@ import { errorBody } from "./errors.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
 import { identify } from "./identity.ts";
+import { matchProfile } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
@@ -78,6 +79,13 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (req.method === "GET" && url === "/health") {
     res.writeHead(200, JSON_HDR);
     return void res.end('{"ok":true}');
+  }
+  // the token only picks a profile; it is never forwarded, stored or logged
+  const matched = matchProfile(deps.config, req.headers);
+  if (deps.config.require_token && !matched) {
+    const format: Format = ROUTES[url]?.format ?? (req.headers["anthropic-version"] ? "anthropic" : "openai");
+    deps.event?.({ kind: "auth", code: "auth", owner: "client", message: `no client profile matches the token of ${req.method} ${url}` });
+    return reply(res, format, 401, "auth", "a client profile token is required (require_token)");
   }
   const route = req.method === "POST" ? ROUTES[url] : undefined;
   if (!route) return refuse("anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
@@ -168,7 +176,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
     meta: {
-      identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
+      profile: matched?.name ?? null, identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
       translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
       commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null, lostRace: ctx?.lostRace ?? false,
     },

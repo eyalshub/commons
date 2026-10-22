@@ -163,3 +163,31 @@ test("quiet_minutes, max_memories_per_pass and inject_limit must be positive int
   expect(() => loadConfig(write(base + "memory: { quiet_minutes: -1 }\n"), { A: "k" })).toThrow(/^memory\.quiet_minutes: /);
   expect(() => loadConfig(write(base + "memory: { max_memories_per_pass: 1.5 }\n"), { A: "k" })).toThrow(/^memory\.max_memories_per_pass: /);
 });
+
+test("config: clients with $ENV tokens, mode, side_models defaults; require_token false; timezone default and invalid zone refused", () => {
+  const plain = loadConfig(write(base), { A: "k" });
+  expect(plain.clients).toEqual({});
+  expect(plain.require_token).toBe(false);
+  expect(plain.timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  expect(plain.listen_extra).toEqual([]);
+  expect(plain.dashboard).toEqual({ thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 });
+
+  const clients = `${base}clients:
+  librechat: { token: $LC, mode: chat, side_models: [commons-task] }
+  openwebui: { token: $OW, mode: chat, project: home, session_header: X-OpenWebUI-Chat-Id }
+  claude: { token: $CC }
+require_token: true
+timezone: Asia/Jerusalem
+`;
+  const c = loadConfig(write(clients), { A: "k", LC: "lc-tok", OW: "ow-tok", CC: "cc-tok" });
+  expect(c.clients).toEqual({
+    librechat: { token: "lc-tok", mode: "chat", project: "personal", side_models: ["commons-task"] },
+    openwebui: { token: "ow-tok", mode: "chat", project: "home", side_models: [], session_header: "x-openwebui-chat-id" },
+    claude: { token: "cc-tok", mode: "agent", side_models: [] },
+  });
+  expect(c.require_token).toBe(true);
+  expect(c.timezone).toBe("Asia/Jerusalem");
+  expect(() => loadConfig(write(clients), { A: "k", LC: "lc-tok", OW: "ow-tok" })).toThrow(/clients\.claude\.token: \$CC is not set/);
+  expect(() => loadConfig(write(`${base}timezone: Mars/Olympus\n`), { A: "k" })).toThrow(/timezone: Mars\/Olympus is not an IANA time zone/);
+  expect(() => loadConfig(write(`${base}clients: { x: { token: t, mode: robot } }\n`), { A: "k" })).toThrow(ConfigError);
+});

@@ -538,3 +538,49 @@ test("a failed context_items write fails open: 200, the row, its request_meta an
   expect(c.db.prepare("select count(*) as n from context_items").get()).toEqual({ n: 0 });
   expect(c.events().filter((e) => e.code === "record.context_items_failed")).toEqual([expect.objectContaining({ kind: "error", owner: "commons", request_id: row!.id })]);
 });
+
+const CHAT_CLIENTS: Config["clients"] = {
+  librechat: { token: "lc-token-0001", mode: "chat", project: "personal", side_models: ["commons-task"] },
+  openwebui: { token: "ow-token-0002", mode: "chat", project: "personal", side_models: ["commons-task"], session_header: "x-openwebui-chat-id" },
+};
+
+test("require_token false: a Claude Code request with no token is served unchanged while a chat profile exists (Review Focus 1)", async () => {
+  const sentText = JSON.stringify(body());
+  await (await post("/v1/messages", sentText)).text();
+  const plain = { raw: c.mock.calls[0]!.raw, row: rows()[0]!, meta: meta(c.db)[0]! };
+  await c.close();
+  c = await startCommons(script, { clients: CHAT_CLIENTS });
+  const res = await post("/v1/messages", sentText);
+  expect(res.status).toBe(200);
+  await res.text();
+  expect(c.mock.calls[0]!.raw).toBe(plain.raw);
+  const [row] = rows();
+  expect(row).toMatchObject({ conversation_id: plain.row.conversation_id, seq: 1, purpose: null, request_json: plain.row.request_json });
+  expect(turns()).toHaveLength(1);
+  expect(meta(c.db)[0]).toMatchObject({ profile: null, identity_source: plain.meta.identity_source, ui_memory: 0 });
+  expect(c.db.prepare("select profile, first_text_hash, project_source from conversation_meta").all()).toEqual([{ profile: null, first_text_hash: null, project_source: "none" }]);
+});
+
+test("require_token true: unmatched → 401 in the client's format, auth event, no row; matched agent profile served", async () => {
+  await c.close();
+  c = await startCommons(script, { clients: { ...CHAT_CLIENTS, claude: { token: "cc-token-0003", mode: "agent", side_models: [] } }, requireToken: true });
+  const anthropic = await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, "x-api-key": "wrong-token" });
+  expect(anthropic.status).toBe(401);
+  expect(await anthropic.json()).toEqual({ type: "error", error: { type: "auth", message: expect.any(String) } });
+  const openai = await post("/v1/chat/completions", JSON.stringify({ model: "gpt-5-codex", messages: [{ role: "user", content: "hi" }] }));
+  expect(openai.status).toBe(401);
+  expect(await openai.json()).toEqual({ error: { message: expect.any(String), type: "invalid_request_error", code: "auth" } });
+  expect((await fetch(`${c.base}/v1/models`)).status).toBe(401);
+  expect((await fetch(`${c.base}/health`)).status).toBe(200);
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+  expect(c.events().map((e) => [e.kind, e.code, e.request_id])).toEqual([["auth", "auth", null], ["auth", "auth", null], ["auth", "auth", null]]);
+  expect(JSON.stringify(c.events())).not.toContain("wrong-token");
+
+  const ok = await post("/v1/messages", JSON.stringify(body()), { ...JSON_HDR, authorization: "Bearer cc-token-0003" });
+  expect(ok.status).toBe(200);
+  await ok.text();
+  expect((c.mock.calls[0]!.headers as Obj).authorization).toBeUndefined();
+  expect(meta(c.db)[0]).toMatchObject({ profile: "claude", identity_source: "metadata" });
+  expect(turns()).toHaveLength(1); // agent mode: the M1 path
+});

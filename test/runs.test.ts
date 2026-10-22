@@ -30,6 +30,7 @@ const config = (over: Partial<Config> = {}): Config => ({
   defaults: {},
   memory: { enabled: false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
   trajectory: { store_bodies: "full", mask_secrets: true },
+  clients: {}, require_token: false, timezone: "UTC", listen_extra: [], dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
   ...over,
 });
 
@@ -97,7 +98,7 @@ test("startRun writes engine_runs with version, config_hash without keys or toke
   expect(row.config_hash).toMatch(/^[0-9a-f]{64}$/);
 
   const rekeyed = config({ providers: { anthropic: { kind: "anthropic", key: "sk-ant-two" }, openai: { kind: "openai", key: "sk-oa-two", url: "http://x/v1" } } });
-  const withToken = (token: string) => ({ ...config(), clients: { chat: { token, mode: "chat" } } }) as Config;
+  const withToken = (token: string) => ({ ...config(), clients: { chat: { token, mode: "chat", side_models: [] } } }) as Config;
   expect(configHash(rekeyed)).toBe(configHash(c));
   expect(configHash(withToken("tok-a"))).toBe(configHash(withToken("tok-b")));
   expect(configHash(withToken("tok-a"))).not.toBe(configHash(c));

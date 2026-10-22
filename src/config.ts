@@ -26,7 +26,14 @@ export type Config = {
   defaults: { anthropic?: string; openai?: string };
   memory: MemoryConfig;
   trajectory: { store_bodies: "full" | "delta" | "none"; mask_secrets: boolean };
+  clients: Record<string, ClientProfile>; // default {}
+  require_token: boolean; // default false (D4)
+  timezone: string; // IANA; default the system zone
+  listen_extra: string[]; // default []; not read (Stage 0: a container reaches 127.0.0.1)
+  dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
 };
+/** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
+export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
 
 export class ConfigError extends Error {
   override name = "ConfigError";
@@ -76,6 +83,25 @@ const schema = z
     trajectory: z
       .object({ store_bodies: z.enum(["full", "delta", "none"]).default("full"), mask_secrets: z.boolean().default(true) })
       .default({}),
+    clients: z
+      .record(
+        z
+          .object({
+            token: z.string(),
+            mode: z.enum(["chat", "agent"]).default("agent"),
+            project: z.string().optional(),
+            side_models: z.array(z.string()).default([]),
+            session_header: z.string().transform((h) => h.toLowerCase()).optional(), // node:http lower-cases header names
+          })
+          .transform((p) => (p.mode === "chat" ? { ...p, project: p.project ?? "personal" } : p)),
+      )
+      .default({}),
+    require_token: z.boolean().default(false),
+    timezone: z.string().default(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+    listen_extra: z.array(z.string()).default([]),
+    dashboard: z
+      .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
+      .default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>
@@ -98,6 +124,11 @@ const schema = z
       ctx.addIssue({ code: "custom", path: ["memory", "judge_model"], message: "no catalog model with tier fast; set it or disable memory" });
     memory.judge_model ??= fast ?? "";
     memory.reflection_model ??= fast ?? memory.judge_model;
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: c.timezone });
+    } catch {
+      ctx.addIssue({ code: "custom", path: ["timezone"], message: `${c.timezone} is not an IANA time zone` });
+    }
     const e = memory.embedding?.provider;
     if (e && !(e in c.providers)) bad(["memory", "embedding", "provider"], e);
     else if (e && c.providers[e]!.kind !== "openai")

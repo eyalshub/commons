@@ -80,12 +80,14 @@ export class MemoryStore {
   readonly db: DatabaseSync;
   readonly mask: (text: string) => string;
   private now: () => string;
+  private today: () => string; // the configured zone's date, for a default valid_from (M6 §9.1)
   private source: AuditSource | undefined; // the running public call's source, read by writeAudit
 
-  constructor(db: DatabaseSync, mask: (text: string) => string, now: () => string = () => new Date().toISOString()) {
+  constructor(db: DatabaseSync, mask: (text: string) => string, now: () => string = () => new Date().toISOString(), today: () => string = () => now().slice(0, 10)) {
     this.db = db;
     this.mask = mask;
     this.now = now;
+    this.today = today;
   }
 
   /** Runs `fn` in one transaction; joins the outer one when already inside (promoteDue → supersede; saveMemory's write + idempotency pair). */
@@ -140,7 +142,7 @@ export class MemoryStore {
       this.db
         .prepare(`insert into memories(${COLS}) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null)`)
         .run(
-          id, input.kind, input.project, mask(input.title), mask(input.content), state, input.valid_from ?? at.slice(0, 10), supersededBy,
+          id, input.kind, input.project, mask(input.title), mask(input.content), state, input.valid_from ?? this.today(), supersededBy,
           input.confidence ?? DEFAULT_CONFIDENCE, input.source_conversation_id ?? null, input.recorded_by ?? null, toBlob(embedding), at, at,
         );
       const row = this.must(id);
@@ -228,7 +230,7 @@ export class MemoryStore {
     return this.as(source, () => this.replace(
       activeId,
       {
-        kind: incoming.kind, title: this.mask(incoming.title), content: this.mask(incoming.content), valid_from: incoming.valid_from ?? this.now().slice(0, 10),
+        kind: incoming.kind, title: this.mask(incoming.title), content: this.mask(incoming.content), valid_from: incoming.valid_from ?? this.today(),
         confidence: DEFAULT_CONFIDENCE, source_conversation_id: incoming.source_conversation_id ?? null, recorded_by: incoming.recorded_by ?? null, embedding,
       },
       reason,

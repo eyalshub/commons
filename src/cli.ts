@@ -19,9 +19,11 @@ import { makeJudge, saveMemory, writeDecision, type DecisionRecord, type Judge }
 import { searchMemories } from "./memory/search.ts";
 import { type MemoryKind, type MemoryRow, type MemoryState, MemoryStore, UNASSIGNED } from "./memory/store.ts";
 import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from "./memory/worker.ts";
+import { ownSecrets } from "./profiles.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { startRun } from "./runs.ts";
 import { createServer } from "./server.ts";
+import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
 
 const USAGE = `usage: commons init | serve [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
@@ -77,12 +79,14 @@ function load(opts?: { allowMissingKeys: boolean }): Config {
   }
 }
 
+/** Every "today" the engine uses: the date in config.timezone (M6 §9.1). */
+const today = (config: Config) => () => todayIn(config.timezone);
+
 /** data_dir resolved against cwd; returns the db path and the store's options (nothing is created here). */
 function storage(config: Config) {
   const dataDir = resolve(config.data_dir);
   const trajectoriesDir = join(dataDir, "trajectories");
-  const ownSecrets = Object.values(config.providers).map((p) => p.key).filter((k): k is string => !!k);
-  return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets } };
+  return { dbPath: join(dataDir, "commons.db"), opts: { trajectoriesDir, storeBodies: config.trajectory.store_bodies, maskSecrets: config.trajectory.mask_secrets, ownSecrets: ownSecrets(config) } };
 }
 
 /** Opens the database, records this process's engine run (serve, or the cli command with its subcommand for memory), and the store and event sink under it. */
@@ -123,9 +127,9 @@ function serve(): void {
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
   const embedding = config.memory.embedding;
   const context = {
-    db, store: new MemoryStore(db, (t: string) => store.mask(t)), limit: config.memory.inject_limit, timeoutMs: 300, log,
+    db, store: new MemoryStore(db, (t: string) => store.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log,
     embedOf: embedding ? requestEmbedOf(own, embedding) : null,
-    today: () => new Date().toISOString().slice(0, 10),
+    today: today(config),
   };
   const server = createServer({
     config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event,
@@ -201,12 +205,11 @@ function ownCalls(config: Config, store: RecordStore, sink: EventSink, conversat
 function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId: string): WorkerDeps {
   const { db } = records;
   const log = lineLog(sink);
-  const today = () => new Date().toISOString().slice(0, 10);
-  const store = new MemoryStore(db, (t) => records.mask(t));
+  const store = new MemoryStore(db, (t) => records.mask(t), undefined, today(config));
   const onDecision = (d: DecisionRecord) => writeDecision(db, runId, d);
   const save = (conversationId: string, reflectionRunId?: string) => {
     const { embedOf, judge } = ownCalls(config, records, sink, conversationId, reflectionRunId);
-    return { embedOf, judge, today, log, onDecision };
+    return { embedOf, judge, today: today(config), log, onDecision };
   };
   return {
     reflect: {
@@ -216,7 +219,7 @@ function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId
       saveDeps: (conversationId, runId) => ({ store, ...save(conversationId, runId), source: "reflection", reflectionRunId: runId }),
       model: config.memory.reflection_model,
       maxMemories: config.memory.max_memories_per_pass,
-      today,
+      today: today(config),
       now: () => new Date().toISOString(),
       mask: (t) => records.mask(t),
       failuresDir: join(resolve(config.data_dir), "reflection-failures"),
@@ -296,7 +299,7 @@ async function memory(): Promise<void> {
   const print = (rows: MemoryRow[]) => rows.forEach((r) => console.log(line(r)));
   try {
     const { store: records, runId, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
-    const store = new MemoryStore(records.db, (t) => records.mask(t));
+    const store = new MemoryStore(records.db, (t) => records.mask(t), undefined, today(config));
     switch (sub) {
       case "list": {
         if ([!!flags.project, flags.global, flags.unassigned].filter(Boolean).length > 1) return fail(USAGE, 2);
@@ -320,7 +323,7 @@ async function memory(): Promise<void> {
         if (!KINDS.includes(kind)) return fail(`--kind: ${kind} is not one of ${KINDS.join(", ")}`);
         if (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from)) || new Date(from).toISOString().slice(0, 10) !== from)) return fail(`--from: ${from} is not a YYYY-MM-DD date`);
         const d = await saveMemory(
-          { store, ...ownCalls(config, records, sink), today: () => new Date().toISOString().slice(0, 10), log: () => {}, source: "cli", onDecision: (d) => writeDecision(records.db, runId, d) },
+          { store, ...ownCalls(config, records, sink), today: today(config), log: () => {}, source: "cli", onDecision: (d) => writeDecision(records.db, runId, d) },
           { kind: kind as MemoryKind, title, content, project, ...(from ? { valid_from: from } : {}) },
         );
         return console.log(`${d.outcome} ${d.memoryId}  judge: ${d.judge}`);

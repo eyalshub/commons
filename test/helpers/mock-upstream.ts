@@ -11,6 +11,7 @@ import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
 import { MemoryStore, type MemoryInput } from "../../src/memory/store.ts";
+import { ownSecrets } from "../../src/profiles.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
 import { startRun } from "../../src/runs.ts";
 import { createServer, type ServerDeps } from "../../src/server.ts";
@@ -149,6 +150,8 @@ export async function startCommons(
     aliases?: Config["aliases"];
     models?: ModelEntry[]; // appended to the catalog
     db?: DatabaseSync; // a restart: reuse the previous run's database
+    clients?: Config["clients"]; // M6 client profiles
+    requireToken?: boolean;
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -167,11 +170,16 @@ export async function startCommons(
     defaults: { anthropic: "anthropic", openai: "openai" },
     memory: { enabled: opts.memory?.enabled ?? false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
     trajectory: { store_bodies: "full", mask_secrets: true },
+    clients: opts.clients ?? {},
+    require_token: opts.requireToken ?? false,
+    timezone: "UTC",
+    listen_extra: [],
+    dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
   const run = startRun(db, config, "serve", null);
-  const store = new RecordStore(db, { runId: run.id, trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: Object.values(PROVIDER_KEYS) });
+  const store = new RecordStore(db, { runId: run.id, trajectoriesDir, storeBodies: "full", maskSecrets: opts.maskSecrets ?? true, ownSecrets: ownSecrets(config) });
   const logs: TypedError[] = [];
   const sink = eventSink(db, run.id, (t) => store.mask(t), { stderr: () => {} }); // the logs array is the stderr
   const memories = new MemoryStore(db, (t) => store.mask(t));
