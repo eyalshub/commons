@@ -29,7 +29,7 @@ From `src/events.ts`:
 
 `WorkerDeps.event?` and `maintain(..., event?)`: each maintenance pass emits `maintenance.done` (kind `maintenance`, `json` = the `Maintenance` counts, also still printed to stderr); a failed promotion emits `maintenance.failed` with `refId` = the scheduled row, beside its `memory.promote_failed` error event.
 
-Request meta (`src/record.ts`): `RequestMeta`, `RequestRecord.meta?`, `Opts.runId?` (default `LEGACY_RUN`). `write` inserts the request row, then `request_meta`, then `conversation_meta` (insert or ignore: the first write of a conversation wins), then the JSONL line, then commits; any failure rolls back all of it as `record.write_failed`. Columns and who fills them:
+Request meta (`src/record.ts`): `RequestMeta`, `RequestRecord.meta?`, `Opts.runId?` (default `LEGACY_RUN`). `write` inserts the request row, then `request_meta`, then, for a client row, `conversation_meta` (insert or ignore: the first client write of a conversation wins; an own call such as a request-path embedding written first writes none), then the JSONL line, then commits; any failure rolls back all of it as `record.write_failed`. Columns and who fills them:
 
 | column | filled by |
 |---|---|
@@ -119,7 +119,7 @@ Stage 1b: `npm test` ends with `Tests  473 passed (473)` (28 new: 4 memory-store
 
 - Stage 3's dashboard writes pass `source: "dashboard"` to the store and `saveMemory` and `onDecision: (d) => writeDecision(db, runId, d)`; a correction is `correctMemory` (source `correction`), whose `MemoryConflictError.liveId` is the 409's live memory.
 - Metrics price with `pricedRows`-shaped rows (`provider_kind`, `price_json`) through `priceRequests`; `CostResult.side` is the client's side calls, left out of `agent`.
-- Stage 2 adds `clients` to `Config` (already stripped of `token` by `configHash`), `Identity.source` values `chat` / `chat_header`, `projectSource` `profile`, and `meta.profile` / `uiMemory`; `conversation_meta.profile` comes from the first write of the conversation.
+- Stage 2 adds `clients` to `Config` (already stripped of `token` by `configHash`), `Identity.source` values `chat` / `chat_header`, `projectSource` `profile`, and `meta.profile` / `uiMemory`; `conversation_meta.profile` comes from the first client write of the conversation.
 - The `auth` refusal (Stage 2) goes through `ServerDeps.event` with kind `auth` or `refusal` as that task pins; `dashboard.*` kinds are in `EventKind` already.
 - One failed promotion is two events: `memory.promote_failed` (kind `error`) and `maintenance.failed` (kind `maintenance`); a metric such as `promote_failures` counts one of them, never both.
 - Dashboard queries read `request_meta.ok`, never `error_json` (§11.2); `requests_metrics` is created.

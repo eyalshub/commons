@@ -203,9 +203,11 @@ export class RecordStore {
         m?.lostRace ? 1 : 0, m?.commonsMs ?? null, m?.identityMs ?? null, m?.routeMs ?? null, m?.contextMs ?? null, m?.embedMs ?? null,
         redactions, m?.uiMemory ? 1 : 0, m?.reflectionRunId ?? null,
       );
-      db.prepare("insert or ignore into conversation_meta(conversation_id, profile, project_source) values (?, ?, ?)").run(
-        id.conversationId, m?.profile ?? null, id.projectSource ?? "none",
-      );
+      // the client's first row wins; an own call (a request-path embedding written first) knows neither project source nor profile
+      if (rec.origin === "client")
+        db.prepare("insert or ignore into conversation_meta(conversation_id, profile, project_source) values (?, ?, ?)").run(
+          id.conversationId, m?.profile ?? null, id.projectSource ?? "none",
+        );
       line.seq = seq;
       mkdirSync(opts.trajectoriesDir, { recursive: true });
       appendFileSync(join(opts.trajectoriesDir, `${id.conversationId}.jsonl`), JSON.stringify(line) + "\n");
@@ -238,7 +240,6 @@ export class RecordStore {
     return this.db.prepare("select * from conversations where id = ?").get(id) as ConversationRow | undefined;
   }
 
-  /** Ordered by seq. */
   /** `requests` with each row's request_meta provider kind and its engine run's price snapshot (null for a row without request_meta); ordered by seq. */
   pricedRows(conversationId: string): PricedRow[] {
     return this.db
@@ -249,6 +250,7 @@ export class RecordStore {
       .all(conversationId) as PricedRow[];
   }
 
+  /** Ordered by seq. */
   requests(conversationId: string): RequestRow[] {
     return this.db.prepare("select * from requests where conversation_id = ? order by seq").all(conversationId) as RequestRow[];
   }

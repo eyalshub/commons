@@ -4,7 +4,7 @@ import type { RequestRow, Usage } from "./record.ts";
 
 export type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>;
 export type CostLine = { seq: number; model: string; usage: Usage; reported: number | null; computed: number | null; unknown: boolean };
-/** `agent` is client rows that are not side calls; `side` the client's side calls (purpose "side"); `overhead` Commons's own calls. */
+/** `agent` is client rows with no purpose (spec §8); `side` the client's rows with one (side calls); `overhead` Commons's own calls. */
 export type CostResult = { lines: CostLine[]; agent: number; side: number; overhead: number; unknownModels: string[]; cacheRead: number; prompt: number };
 /** A request row with its request_meta provider kind and its engine run's price snapshot (`RecordStore.pricedRows`); both absent on a bare row. */
 export type PricedRow = RequestRow & { provider_kind?: string | null; price_json?: string | null };
@@ -64,9 +64,10 @@ export function priceRequests(rows: PricedRow[], catalog: Catalog, override?: Pr
     const cost = reported ?? computed;
     if (reported === null && priceGap(pricedUsage(r, format, true), merged) && !result.unknownModels.includes(r.served_model)) result.unknownModels.push(r.served_model);
     result.lines.push({ seq: r.seq, model: r.served_model, usage, reported, computed, unknown: cost === null });
-    const side = r.origin !== "commons" && r.purpose === "side";
-    if (cost !== null) result[r.origin === "commons" ? "overhead" : side ? "side" : "agent"] += cost;
-    if (r.origin !== "commons" && !side && priced.input !== null) {
+    // spec §8: agent = client rows with no purpose; side = the client's side calls
+    const bucket = r.origin === "commons" ? "overhead" : r.purpose == null ? "agent" : "side";
+    if (cost !== null) result[bucket] += cost;
+    if (bucket === "agent" && priced.input !== null) {
       // priced input is the uncached part in both formats (F1), so prompt tokens = input + cache_read + cache_write
       result.cacheRead += priced.cache_read ?? 0;
       result.prompt += priced.input + (priced.cache_read ?? 0) + (priced.cache_write ?? 0);

@@ -270,7 +270,8 @@ export class MemoryStore {
     return this.as(source, () =>
       this.tx(() => {
         const row = this.must(id);
-        if (row.state !== "active") throw new MemoryConflictError(`memory ${id} is ${row.state}; correct its live memory ${row.superseded_by}`, row.superseded_by);
+        if (row.state !== "active")
+          throw new MemoryConflictError(`memory ${id} is ${row.state}; ${row.superseded_by ? `correct its live memory ${row.superseded_by}` : "it has no live memory to correct"}`, row.superseded_by);
         // the stored title is masked already: masking it again degrades it
         const title = input.title === undefined ? row.title : this.mask(input.title);
         const content = this.mask(input.content);

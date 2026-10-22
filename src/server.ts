@@ -183,7 +183,8 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       try {
         deps.store.writeContextItems(requestId, ctx.candidates);
       } catch (e) {
-        log(typed(e, "record.context_items_failed"), ids); // evidence never costs the turn its tracking
+        // evidence never costs the turn its tracking; the code is forced so the event says what failed
+        log({ code: "record.context_items_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) }, ids);
       }
     }
     if (endpoint !== "count_tokens" && !captured.error && delta.kind !== "side_call") deps.turns.apply(conversationId, requestId, seq, delta, captured.summary);

@@ -509,7 +509,7 @@ test("request-path embedding row: origin commons, purpose embedding, in the clie
     c = await startCommons(script, { memory: { enabled: true, embedOf: (text, conversationId) => bound(text, conversationId) } });
     bound = requestEmbedOf({ catalog, store: c.store, conversationId: COMMONS_CONVERSATION, log: () => {} }, { provider: "emb", model: "e" })!;
     const sent = body();
-    await (await post("/v1/messages", JSON.stringify(sent))).text();
+    await (await post("/v1/messages", JSON.stringify(sent), { ...JSON_HDR, "x-commons-project": "shop" })).text();
     const all = rows();
     expect(all.map((r) => [r.origin, r.purpose, r.endpoint, r.seq])).toEqual([["commons", "embedding", "embeddings", 1], ["client", null, "messages", 2]]);
     expect(new Set(all.map((r) => r.conversation_id)).size).toBe(1);
@@ -517,8 +517,24 @@ test("request-path embedding row: origin commons, purpose embedding, in the clie
     expect(c.db.prepare("select request_count from conversations where id = ?").get(all[1]!.conversation_id)).toEqual({ request_count: 2 });
     expect(JSON.parse(all[1]!.request_json)).toEqual(sent);
     expect((c.mock.calls[0]!.body as Obj).messages).toEqual(sent.messages);
+    // the embedding row is written first; the client's row still decides conversation_meta
+    expect(c.db.prepare("select project_source from conversation_meta where conversation_id = ?").get(all[1]!.conversation_id)).toEqual({ project_source: "header" });
   } finally {
     emb.closeAllConnections();
     await new Promise((r) => emb.close(r));
   }
+});
+
+test("a failed context_items write fails open: 200, the row, its request_meta and its turn exist, one record.context_items_failed event", async () => {
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: true, seed: [{ kind: "fact", title: "hi", content: "hi there", project: null }] } });
+  c.db.exec("create trigger boom before insert on context_items begin select raise(abort, 'boom'); end");
+  const res = await post("/v1/messages", JSON.stringify(body()));
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain("hello");
+  const [row] = rows();
+  expect(c.db.prepare("select ok from request_meta where request_id = ?").get(row!.id)).toEqual({ ok: 1 });
+  expect(turns()).toHaveLength(1);
+  expect(c.db.prepare("select count(*) as n from context_items").get()).toEqual({ n: 0 });
+  expect(c.events().filter((e) => e.code === "record.context_items_failed")).toEqual([expect.objectContaining({ kind: "error", owner: "commons", request_id: row!.id })]);
 });
