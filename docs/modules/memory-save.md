@@ -34,6 +34,14 @@ From `src/memory/save.ts`:
 
 Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMemory`; the worker's maintenance (M3 Task 4) also promotes parentless scheduled rows through it; the server wiring (Task 6) builds `SaveDeps` with `makeJudge(own, config.memory.judge_model)` and `embedOf` bound from `embed`.
 
+M6 stage 1b (Task 4):
+
+- `type DecisionRecord = { source; reflectionRunId?; memoryId?; outcome: SaveDecision["outcome"] | "invalid" | "failed"; relationship?; judge?; judgeMs?; candidates?; best?; errorCode? }`.
+- `writeDecision(db, runId, d)`: one `save_decisions` row (`sd_` + 16 hex, `at` now, `best_json` masked); never throws.
+- `SaveDeps` gains `source?`, `reflectionRunId?`, `onDecision?`. `saveMemory` calls `onDecision` once per call: every outcome (rule 0's included) with its relationship, judge, judge ms, candidates and best; a throw gives `outcome: "failed"`, `errorCode` = the error's `code` (`ERR_SQLITE_ERROR` for a store failure) or `save.failed`, then rethrows. Every store call passes `deps.source`.
+- `correctMemory(deps, id, { title?, content, valid_from? })`: embeds the new title + content (masked) with `deps.embedOf`, then `store.correct(…, deps.today(), "correction")`, then `onDecision({ source: "correction", outcome: "superseded" | "scheduled", relationship: "conflict", judge: "not_asked", memoryId })`. Never asks the judge. A missing or non-active row goes straight to the store's refusal, with no embedding paid for and no decision.
+- Callers: `commons memory add` (`source: "cli"`, the command's run), the reflection worker (`"reflection"`, with the run id), maintenance (`"maintenance"`).
+
 ## 3. Decisions not in the plan, and why
 
 - **`MemoryStore.mask` is now `readonly` instead of `private`** (one word in `store.ts`). The plan's rule 1 embeds "the incoming input", but the Global Constraints say text is masked before embedding, and `SaveDeps` carries no mask of its own. The save masks the text once for the embedding, the comparisons and the judge, and passes the unmasked input to the store, which masks once at write (`redactSecrets` is not idempotent, so pre-masking what the store writes would mask twice).
@@ -48,6 +56,9 @@ Users: `commons memory add` (Task 7) and the reflection worker (M3) call `saveMe
 - **The store write and the pair insert share one transaction** (review round 1): `MemoryStore.tx` is public for this, and the store's own operations join it. The decision is logged after the commit, so a rolled-back save logs nothing.
 - **The `promote` probe step runs as the worker will** (M3 Task 1): `store.promoteDue(date)`, then for each `store.dueUnlinked(date)` a `saveMemory` built field by field from the row with `today` = the promote date, then `store.dropPromoted(id)`. The plan names the probe `future_dated_new_memory_scheduled`, but that probe has no `promote` step; the probe that promotes a parentless row is `global_protected_from_future_conflict` (its future-dated project row lands parentless because the conflicting row is global), and it passes unchanged through the new runner. The fixture was not edited.
 - **Probe fixture shape.** `fixtures/memory-probes.json` is a list of `{ id, type, judge?, steps, expect }`; a step is `{ save, vector?, expect? }`, `{ search, expect }`, `{ restore }`, `{ remove }`, `{ move }` or `{ promote }`, rows are named by title (and state for restore). `judge` maps `"<incoming title> -> <existing title>"` to a relationship; a missing pair is silence. The fake `embedOf` maps `title + "\n" + content` of a `save` step to its `vector`. Vectors are 3-dimensional and not normalised (cosine does not care).
+
+- **`best_json` is masked with `redactSecrets`**, not the store's mask (`writeDecision` has no store; the best row's id and numbers hold no configured key).
+- **`onDecision` without `source` records `cli`** (a shortcut comment in the code); every M6 caller passes its source.
 
 ## 4. How to test
 
@@ -74,6 +85,8 @@ node -e "import('./src/memory/save.ts')"
 - **A project conflict with a global fact leaves both standing.** The global row keeps its value and the project row carries the new one; search from that project then returns both, and the model sees two tellings until the user moves or removes one. The alternative, the judge rewriting a global row from one project, would leak that project's value everywhere.
 - **`judgeMs` counts the whole concurrent batch**, not a per-candidate time, and is 0 when nothing was asked.
 - **Overlap uses words of three letters or more**, so two-letter and CJK-run differences are invisible to the askable rule and to the merge rule (`normalizeText` splits on non-alphanumerics only).
+
+- **A decision is written after the save commits, outside its transaction**: a crash between the two leaves a saved memory with no decision row.
 
 ## 6. What the next stage needs to know
 

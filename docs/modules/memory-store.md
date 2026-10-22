@@ -41,6 +41,12 @@ From `src/memory/search.ts`:
 
 Users: the save state machine (Task 5) writes only through `insert`, `supersede`, `schedule`, `merge`; context injection (Task 6) reads through `searchMemories`; the CLI (Task 7) uses `list`, `get`, `restore`, `remove`, `move`, `audit` and `searchMemories`; the hourly worker (M3) calls `promoteDue`, `dueUnlinked` + `saveMemory` + `dropPromoted`, and `expireSuperseded`.
 
+M6 stage 1b (Task 4):
+
+- `type AuditSource = "cli" | "dashboard" | "correction" | "reflection" | "maintenance"`; `class MemoryConflictError extends Error { readonly liveId: string | null }`.
+- Every audit-writing method takes a trailing `source?: AuditSource`: `insert(input, embedding, state?, supersededBy?, source?)`, `supersede(…, reason, source?)`, `schedule(…, reason, source?)`, `merge(…, reason, source?)`, `remove(id, reason, source?)`, `restore(id, source?)`, `undelete(id, source?)`, `move(id, project, source?)`, `promoteDue(today, source?)`, `dropPromoted(id, source?)`, `expireSuperseded(today, days?, source?)`. Each audit row the call writes gets one `memory_audit_meta(audit_id, source)` row; no source, no meta row. `memory_audit.reason` keeps its values.
+- `correct(id, { title?, content, valid_from? }, embedding, today, source = "correction"): { live, superseded } | { scheduled }` — active rows only, else `MemoryConflictError` with `liveId` = the row's `superseded_by` (the live row of a superseded copy, the parent of a scheduled one); a missing id throws `not found`. `valid_from` (default `today`) after `today` inserts a scheduled row under the active one (audit `schedule`, reason `correction`), else supersedes now (reason `correction`). Kind, project, confidence, source conversation and `recorded_by` stay the row's; the title defaults to its own.
+
 ## 3. Decisions not in the plan, and why
 
 - **Audit `before_json` / `after_json` carry the whole row, with the vector as a plain JSON array** (spec §10.1: the whole row, so a wrong change is restorable). A 1,536-float vector is about 15 KB per audit row, twice for a change; see §5.
@@ -56,6 +62,10 @@ Users: the save state machine (Task 5) writes only through `insert`, `supersede`
 - **Masking happens once, where text comes in.** `redactSecrets` is not idempotent (`TOKEN=abcdef…uvwx` masks again to `TOKEN=***`), so `move`, `restore`, `promoteDue` and a `merge` without text write stored text back unchanged; `supersede` and `promoteDue` share a private `replace` that takes already-masked values (review round 1).
 - **Keyword-only scores are `1 − position/N`** over the FTS hits (`N` = number of hits), so the best hit is 1 and no hit is 0; the plan's `rank` reads as the position, since raw `bm25` values are negative and unbounded.
 - **`AuditEntry` is exported** as a named type; the plan inlined it in `audit`'s signature.
+
+- **The source rides a private field set for the duration of the public call** (`as(source, fn)`, restored in `finally`), read by `writeAudit`, instead of threading a parameter through every private helper. The store is synchronous, so no other call can interleave.
+- **`correct` does not mask the stored title again**: a correction without a title keeps the stored (already masked) one, and the schedule path inserts with an identity mask; only the given title and content are masked.
+- **`correct` keeps the row's confidence** where a `conflict` save resets it to 55: the plan pins it kept.
 
 ## 4. How to test
 
@@ -84,6 +94,8 @@ node -e "import('./src/memory/search.ts')"
 - **`VACUUM` desynchronises `memories_fts`** (external-content table on an implicit rowid): any code that runs it must follow with `insert into memories_fts(memories_fts) values('rebuild')`. Nothing here runs `VACUUM`.
 - **With a query vector, `searchMemories` asks `keyword` for `rows.length` hits**, so a vector search is a full FTS pass over the visible rows in addition to the vector pass; the `limit` only cuts the final list.
 - **Masking is the caller's `mask`.** With `trajectory.mask_secrets: false` the store writes text as given, and a vector embedded from the unmasked text is stored beside it: masking happens at write, and the embedding passed in is whatever the caller computed. Callers must embed the masked text (Task 5).
+
+- **`MemoryConflictError.liveId` is the refused row's `superseded_by` as stored**; it is not re-read, so a caller that acts on it later (the dashboard's 409) may find that row changed meanwhile.
 
 ## 6. What the next stage needs to know
 

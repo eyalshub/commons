@@ -21,6 +21,12 @@ From `src/cost.ts` (the four names the plan lists, nothing else):
 - M5 (Task 9, D3): `serve` builds the request-path `embedOf` with `timeoutMs: REQUEST_EMBED_MS` (200, exported by `context.ts`, see context.md) inside the 300 ms context budget; CLI and worker embeddings keep 5000 ms.
 - `keyMissing(config, providerName): string | null` (internal to `cli.ts`, M4): `null` when the provider has a key or is a local server (kind `openai`, a `url`, no key written in the YAML), else the name to set: the `$VAR` as written, or `providers.<p>.key`. `reflectionKeyMissing` prefixes it with `memory.reflection_model <name>: ` (message unchanged); `compare` with `compare <model>: `.
 
+M6 stage 1b (Task 7):
+
+- `type PricedRow = RequestRow & { provider_kind?: string | null; price_json?: string | null }`; `type CostResult` (now exported) gains `side`.
+- `priceRequests(rows: PricedRow[], catalog, override?)`: price = override over the row's run snapshot entry for its served model when `price_json` is present, else `catalog.price`; usage format from `provider_kind` (`openai` on a `messages` row = translated, OpenAI usage; `anthropic` = Anthropic usage; anything else = M5's catalog lookup); F1 and the NULL rule unchanged. Client rows with `purpose = 'side'` sum into `side` (and a `side` line on the table), not `agent`, and stay out of the cache-hit share.
+- `RecordStore.pricedRows(conversationId)`: requests left join `request_meta` and `engine_runs`, ordered by seq. `commons cost` prices from it.
+
 ## 3. Decisions not in the plan, and why
 
 - **Prices are looked up by `served_model`**, not `requested_model`: it is the model that was billed, and it is what an alias or a later `commons-auto` re-pick resolves to.
@@ -66,12 +72,13 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 - **A `chat_completions` row from a provider that bills cache writes** but never reports them (none known) would be under-priced by the cache-write share instead of printing `unknown`; a reported `cost_usd` (OpenRouter, since M4 own calls too) still wins.
 - **A remote embedder on the request path usually misses its 200 ms** (D3): search falls back to keywords and each miss is an error row under `cv_commons` (context.md §5).
 - **The M1 fixture total (`0.0237506`) covers Anthropic rows only**; the D1 rule and F1 are covered by hand-built `RequestRow`s.
-- **A translated row is recognised through today's config.** A `messages` row is read as translated when its served model resolves to an openai-kind provider now: a model that has since left the catalog resolves through today's `defaults.anthropic`, and with no `defaults.anthropic` it is priced as Anthropic usage (input not reduced by `cache_read`, a NULL `cache_write` makes it `unknown`; a reported cost still wins). A changed config can therefore re-read old rows.
+- **A translated row is recognised by its recorded provider kind** (M6); only rows of kind `unknown` (pre-M6 rows whose served model was not in the catalog at the first M6 start) are still read through today's config: a model that has since left the catalog resolves through today's `defaults.anthropic`, and with no `defaults.anthropic` it is priced as Anthropic usage.
+- **Prices are frozen per engine run** (M6): a price added or changed in `commons.yaml` reaches only rows of later runs; earlier rows of a model the run had no price for stay `unknown` unless `--input/--output/…` is passed. The legacy run's snapshot is the catalog of the first M6 start, not what pre-M6 rows were really charged.
 
 ## 6. What the next stage needs to know
 
 - `origin = 'commons'` rows now exist (M2: the judge and embedding calls, recorded under `cv_commons` by `serve` and by `memory add`/`search`, so `cost cv_commons` is where they sum into `overhead`; see llm.md); reflection and compare rows will too; set `origin` and `purpose` on the `RequestRecord` and the report needs no change. Rows priced from a provider's `cost_usd` (OpenRouter's `usage.cost`) print ` (reported)`.
-- `priceRequests` is pure and takes any `RequestRow[]`; a future `cost --project` or `--since` only needs a different query in `cli.ts`.
+- `priceRequests` is pure and takes any `PricedRow[]` (a plain `RequestRow` prices at today's catalog); a future `cost --project` or `--since` only needs a different query, joined like `pricedRows`.
 - `compare` rows (M4) are `origin = 'commons'`, `purpose = 'compare'` in the replayed request's conversation (or `cv_commons`), so `cost <conversation>` puts them in `overhead` and `--last` ignores them; a new command that needs a provider key checks it with `keyMissing` before any call.
 - `cli.ts` runs its command at import time, so nothing in `src/` may import it; tests spawn it.
 - Observed from Claude Code 2.1.302 through the gateway: path `/v1/messages?beta=true`; headers `authorization` (dropped at the edge), `x-claude-code-session-id`, `anthropic-version`, `x-app`, `user-agent: claude-cli/2.1.302 (external, claude-desktop, agent-sdk/0.3.299)`, and `x-commons-project` when `ANTHROPIC_CUSTOM_HEADERS` is set; `metadata.user_id` is `{"device_id", "account_uuid", "session_id"}` as a JSON string; a `GET /api/hello` probe (404 from Commons, harmless); and nine retries within two minutes when the upstream answers 401, so a wrong key looks like a hang to the user. `identify` now parses the JSON `user_id`; consider having `serve` print a one-line hint on repeated `upstream.http_401`.

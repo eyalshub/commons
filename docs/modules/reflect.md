@@ -28,6 +28,15 @@ From `src/memory/prompts.ts`:
 - `reflectionPrompt(transcript: string, today: string, max: number): { system: string; user: string }`. `user` is exactly `Today is <today>.\n<transcript>\n<escaped transcript>\n</transcript>`.
 - `JSON_ONLY_NUDGE: string`: the retry sentence; the caller appends it as `user + "\n\n" + JSON_ONLY_NUDGE` (no leading newline in the constant).
 
+M6 stage 1b (Tasks 4, 6):
+
+- `buildTranscript(db, conversationId, afterTurn, toTurn?)` — through `toTurn` when given (dry runs over a fixed range); unchanged without it.
+- `promptHash(system): string` — sha256 hex of the reflection system prompt.
+- `ReflectDeps.ask(conversationId, system, user, runId)` and `saveDeps(conversationId, runId)`: `cli.ts` binds the run id into the own-call deps (`request_meta.reflection_run_id` on the reflection, judge and embedding rows) and the save deps (`source: "reflection"`, `reflectionRunId`, `onDecision` writing `save_decisions`).
+- `Parsed` ok gains `invalidItems: { item, reason }[]` (non-enumerable; `invalid` is its length; the reason is zod's issues, `path: message`, joined by `; `). Each invalid item is a decision `invalid` with `reflection.invalid_item` and the run id, written before the saves.
+- Each run writes `reflection_run_meta(reflection_run_id, prompt_hash, raw_reply_path)` in the run row's transaction.
+- See `evidence.md` §3 for the two pinned names kept at M3's (`ref_` ids, the first raw reply file's name).
+
 ## 3. Decisions not in the plan, and why
 
 - **`valid_from: null` is read as absent**, not as an invalid item. Models often write `null` for an optional field; dropping the whole memory for it would lose a durable fact. Any other non-date value still makes the item invalid.
@@ -56,7 +65,7 @@ Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memo
 - **Parking needs the same `from_turn`.** Consecutive `save` runs are counted per `(conversation_id, from_turn)` in insertion order (`call` runs skipped); a `parse` run or a success moves the watermark, so `from_turn` changes and the count starts over. A parked conversation keeps its watermark; un-parking is stage 4's (`commons reflect --now`).
 - **The idempotency key protects a retry only when the model repeats a memory word for word.** A retried pass whose reply rewords a memory gets a new key, so the save reconciles it against the copy saved the first time: usually a `same` merge (confidence +5), not a second row.
 - **A crash between the saves and the run row** leaves the saved memories and no run row; the rerun finds them through their idempotency keys, so nothing is saved twice, but they count as `unchanged` then.
-- **The raw reply file is overwritten** when the same `<conversationId>-<from_turn>` fails to parse again (only possible after a manual watermark reset).
+- **A repeated parse failure on the same `from_turn`** (only after a manual watermark reset) is kept as `<conversationId>-<from_turn>-<runId>.txt`; the first keeps the M3 name. Raw reply files are never pruned.
 - **Turns are the M1 turn rows**: a failed first request opens no turn (record-and-turns §5), so its prompt never reaches reflection until the client's retry opens the turn.
 
 ## 6. What the next stage needs to know

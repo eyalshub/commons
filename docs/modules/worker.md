@@ -28,6 +28,8 @@ From `src/cli.ts` (not exported):
 - `reflectionKeyMissing(config): string | null`: the refusal above, shared by `reflect` and `serve`. A provider with no key is allowed only when it is kind `openai` with a `url` and no `key` written in the YAML (a local server such as Ollama); an unset `$VAR` is always refused.
 - `serve`: when `memory.enabled`, exits 1 with `reflectionKeyMissing`'s line before opening anything, then `startWorker(workerDeps(…))` inside the `listen` callback.
 
+M6 stage 1b (Task 4): `maintain` passes source `maintenance` to `promoteDue`, `dropPromoted`, `expireSuperseded` and the promotion's `saveMemory`; its decisions go to `save.onDecision` (the worker's deps write them under the process's engine run). Reflection's saves are source `reflection` with the run id (`reflect.md`).
+
 ## 3. Decisions not in the plan, and why
 
 - **The park count restarts after `reflect --now` (carried from stage 3).** `reflect.ts` now parks when the unbroken streak of `save` runs on the same `from_turn`, ending with this one, is a multiple of `PARK_AFTER` (was: the latest three all failed). Without it, un-parking only cleared `last_failure` and the next failure re-parked at once. No new column: the streak is read from `reflection_runs`.
@@ -65,5 +67,5 @@ Passes with `Tests  50 passed (50)` (16 + 34). The full gate, `npm test`, prints
 ## 6. What the next stage needs to know
 
 - M3's milestone end: the live smoke runs `commons reflect --now <id>` after one real Claude Code task through `serve`; the run line and `commons cost <id>` (reflection calls show as overhead in that conversation) are the evidence.
-- The request-path query embedding is still recorded under `cv_commons` (`context.md` §5).
+- The request-path query embedding is recorded in the conversation it served since M6 (`context.md` §5); maintenance's own calls stay under `cv_commons`.
 - `reflection_runs` is append-only and never pruned; the park check reads every run of the current `from_turn`.

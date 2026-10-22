@@ -1,4 +1,4 @@
-# Module notes: evidence (stage 1a)
+# Module notes: evidence (stages 1a, 1b)
 
 Files: `src/db.ts` (migration 1), `src/runs.ts`, `src/events.ts`; changes in `src/record.ts`, `src/server.ts`, `src/cli.ts`, `src/llm.ts`, `src/identity.ts`, `src/context.ts`, `src/forward.ts`, `src/redact.ts`, `src/translate/*.ts`, `src/memory/worker.ts`, `test/helpers/mock-upstream.ts`. Tests: `test/runs.test.ts` (6), `test/events.test.ts` (3), appended to `server.test.ts` (6), `record.test.ts` (2), `llm.test.ts`, `redact.test.ts`, `worker.test.ts` (1 each), `translate.test.ts` (2). Fixture: `test/fixtures/m5-db.sql`. Plan: Tasks 1–3 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §4, §5, §9.1, §11.2, §12.
 
@@ -49,6 +49,23 @@ Timing (server, `performance.now()` from arrival, before the body is read): `ide
 
 `Identity.source?` and `Identity.projectSource?` (`header` / `cwd` / `none`) are set by `identify`; `conversation_meta.project_source` is `projectSource ?? "none"`. `redactCount(text, own)` returns the masked text and the count (`redactSecrets` is its `.text`). `toOpenAIRequest(body, dropped?)`, `toAnthropicMessage(body, model, dropped?)`, `anthropicStream(model, dropped?)`, `prepareBody(req, dropped?)` push unique names; output bytes do not change. `ContextResult.contextMs` and `embedMs` (see §3).
 
+### Stage 1b: memory, retrieval, reflection, pricing
+
+Files: `src/memory/store.ts`, `save.ts`, `search.ts`, `reflect.ts`, `worker.ts`, `src/context.ts`, `src/server.ts`, `src/record.ts`, `src/cost.ts`, `src/cli.ts`, `src/runs.ts` (shared SQL only). Plan: Tasks 4–7.
+
+| table | written by | when |
+|---|---|---|
+| `memory_audit_meta` | `MemoryStore` (each audit row of a call given a `source`) | `cli` (memory add/delete/restore/move), `reflection` (reflection saves), `maintenance` (promotion, drop, expiry, the promotion's save), `correction` (`correct`, default), `dashboard` (Stage 3) |
+| `save_decisions` | `writeDecision(db, runId, d)` from `SaveDeps.onDecision` | every `saveMemory` call (its outcome, or `failed` with the error's code), every `correctMemory`, every invalid reflected item (`invalid`, `reflection.invalid_item`); `run_id` is the process's engine run, `reflection_run_id` the reflection run |
+| `context_items` | server, `RecordStore.writeContextItems` after `write` (fail-open, `record.context_items_failed`) | the request whose retrieval produced the block: every hit and up to 8 below-floor rows with rank, score, cosine, keyword, injected; on a lost race the winner's ids with rank only |
+| `request_meta.lost_race` | server from `ContextResult.lostRace` | 1 when this request's `context_blocks` insert lost |
+| `request_meta.reflection_run_id` | own calls of a run (reflection, judge, embedding) through `OwnCallDeps.reflectionRunId` | `cli.ts` binds it in `ask` and `saveDeps` |
+| `reflection_run_meta` | `reflectConversation`, in the run row's transaction | every run: `promptHash(system)`, `raw_reply_path` (relative to `data_dir`) when a parse failure kept the reply |
+
+Request-path embeddings are `origin = 'commons'`, `purpose = 'embedding'` rows **in the client's conversation** (review point 3): `requestEmbedOf(own, embedding)` (`src/context.ts`) binds each call to the id `applyContext` passes; such a row takes a `seq` before the client's row of that request and counts in `request_count`. `saveMemory`'s embeddings with no id stay under the own deps' conversation (`cv_commons` for the CLI and maintenance).
+
+Pricing: `RecordStore.pricedRows(conversationId)` joins each row's `request_meta.provider_kind` and its run's `engine_runs.price_json`; `priceRequests` prices a row with the snapshot's entry for its served model (the catalog only for a row with no `request_meta`), and reads the usage format from the provider kind (the catalog lookup only for kind `unknown`). `commons cost` uses it; `compare` still passes plain rows (catalog prices of now).
+
 ## 3. Decisions not in the plan, and why
 
 - **`Identity.source` is optional** (`source?:`), not required as pinned: five M1–M5 test files build `Identity` literals without it and must type-check unchanged. `identify` always sets it; own calls leave it unset (their meta has no identity source).
@@ -60,6 +77,17 @@ Timing (server, `performance.now()` from arrival, before the body is read): `ide
 - **Mock upstream gains `frames`** (rewrite a streamed answer's frames) so a server test can inject an unparseable frame; `startCommons` creates an engine run and a real sink (stderr off) and returns `run` and `events()`.
 - **`maintenance.failed`** is emitted beside the existing `memory.promote_failed` error event (the log line stays for stderr), so one failed promotion is two events of two kinds.
 
+Stage 1b:
+
+- **`MemoryHit.keyword` is optional** in the type (pinned `keyword: number`): `test/context.test.ts` builds `MemoryHit` literals without it and must type-check unchanged. `searchMemories` always sets it (1 for an FTS hit, else 0; keyword-only hits 1).
+- **`ContextResult.candidates` / `lostRace` and `Parsed.invalidItems` are non-enumerable**, as `contextMs` was: M2's context tests and M3's parse tests compare whole results with `toEqual`.
+- **The reflection run id keeps M3's `ref_` prefix** (pinned `rr_`): `reflect.test.ts` pins `^ref_[0-9a-f]{16}$`. It is made before the first call and is the `reflection_runs` id, as pinned.
+- **The kept raw reply keeps M3's name `<conversation>-<from_turn>.txt` the first time**; a repeat on the same `from_turn` (the file exists) is written as `<conversation>-<from_turn>-<runId>.txt` instead of overwriting (pinned: always the run-id name). Two M3 tests read the old name (`reflect.test.ts`, `cli.test.ts`). `raw_reply_path` always names the file written.
+- **`writeDecision` never throws** (one `decision.write_failed` JSON line on stderr): a lost decision must not turn a committed save into a failure the caller counts.
+- **The test for own-call rows carrying `reflection_run_id` is in `cli.test.ts`**, not `reflect.test.ts`: the binding lives in `cli.ts`'s worker deps; `reflect.test.ts` checks that `ask` and `saveDeps` get the run id and the meta row.
+- **`CostResult.side` is printed** as a `side` line by `renderCostTable` when non-zero (otherwise side spend would vanish from the table); side rows are left out of the cache-hit share too, which reads agent prompt tokens.
+- **`test/runs.test.ts`'s EXPLAIN test** now checks `BACKFILL_KIND_SQL`, the statement `backfill` runs (carried nit from 1a).
+
 ## 4. How to test
 
 ```bash
@@ -67,6 +95,8 @@ npm test
 ```
 
 Passing output ends with `Tests  445 passed (445)` (23 new in this stage: 7 runs, 3 events, 6 server, 2 record, 2 translate, 1 each llm, redact, worker; plus the extended table-list test). Also `npm run typecheck` and `npm run check` (nothing besides the npm banner), and `node -e "import('./src/runs.ts')"`, `node -e "import('./src/events.ts')"` (print nothing). The file-db tests in `runs.test.ts` take a few seconds on Windows; the busy-timeout test holds a write lock from a worker thread for 300 ms.
+
+Stage 1b: `npm test` ends with `Tests  473 passed (473)` (28 new: 4 memory-store, 4 memory-save, 1 parse, 3 reflect, 1 worker, 2 memory-search, 2 context, 2 server, 4 cost, 3 cli; one context test updated on purpose, see `context.md` §3).
 
 ## 5. Known limits
 
@@ -80,10 +110,15 @@ Passing output ends with `Tests  445 passed (445)` (23 new in this stage: 7 runs
 - **`dropped_fields` names** are top-level keys, `cache_control` (any depth of system, messages, tools; a tool schema property named `cache_control` counts too), `block:<type>`, `tool:<name>`, `reasoning`; a `tool_choice` the mapping cannot express is not named.
 - Every read-only CLI command now writes an `engine_runs` row; on a locked database it waits `busy_timeout` (5 s) and then fails as before.
 
+- **A row's price is frozen with its run.** A model priced after a run started stays `unknown` for that run's rows (the snapshot has no entry); `--input/--output` overrides still apply. Rows without `request_meta` (inserted by hand) price at today's catalog.
+- **`save_decisions` keeps the outcome, not the item**: an invalid reflected item records only `reflection.invalid_item`, not its text or the zod reason (`Parsed.invalidItems` has both, in memory only).
+- **Context items are written after the response**, with the request row; a request that fails to record writes none, and a below-floor list is cut at 8 rows.
+- **A lost race's items have score 0 and null cosine/keyword**: the winner's scores were never seen by this request.
+
 ## 6. What the next stage needs to know
 
-- Stage 1b passes `source` / `onDecision` to the store and `saveMemory`, writes `memory_audit_meta`, `save_decisions`, `context_items`, `reflection_run_meta`; the tables exist. Pass `reflectionRunId` on `OwnCallDeps` for reflection's own calls and `meta.lostRace` from the server when a `context_blocks` insert loses.
-- Task 7 prices with `engine_runs.price_json` per row and `request_meta.provider_kind`; legacy rows are `unknown` only when their served model is not in the catalog.
+- Stage 3's dashboard writes pass `source: "dashboard"` to the store and `saveMemory` and `onDecision: (d) => writeDecision(db, runId, d)`; a correction is `correctMemory` (source `correction`), whose `MemoryConflictError.liveId` is the 409's live memory.
+- Metrics price with `pricedRows`-shaped rows (`provider_kind`, `price_json`) through `priceRequests`; `CostResult.side` is the client's side calls, left out of `agent`.
 - Stage 2 adds `clients` to `Config` (already stripped of `token` by `configHash`), `Identity.source` values `chat` / `chat_header`, `projectSource` `profile`, and `meta.profile` / `uiMemory`; `conversation_meta.profile` comes from the first write of the conversation.
 - The `auth` refusal (Stage 2) goes through `ServerDeps.event` with kind `auth` or `refusal` as that task pins; `dashboard.*` kinds are in `EventKind` already.
 - One failed promotion is two events: `memory.promote_failed` (kind `error`) and `maintenance.failed` (kind `maintenance`); a metric such as `promote_failures` counts one of them, never both.
