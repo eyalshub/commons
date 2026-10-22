@@ -248,3 +248,15 @@ test("a translated passthrough row (uncatalogued model on an openai-kind default
   expect(r.lines[0]!.computed).toBeCloseTo(0.00047, 9);
   expect(priceRequests([row(1, { served_model: "llama-x", cache_write: null })], new Catalog({ ...config, defaults: {} }), { in: 1, out: 1, cache_read: 1, cache_write: 1 }).lines[0]!.unknown).toBe(true); // unresolvable: Anthropic usage
 });
+
+test("cache hit counts agent prompt tokens only, with OpenAI's prompt_tokens not double-counting the cached part", () => {
+  const r = priceRequests([
+    row(1), // 9000 read of 1000 + 9000 + 500
+    row(2, { endpoint: "chat_completions", served_model: "gpt-5-mini", usage_input: 1000, cache_read: 400, cache_write: null }), // 400 of 1000
+    row(3, { origin: "commons" }),
+    row(4, { usage_input: null, usage_output: null, cache_read: null, cache_write: null }),
+  ], catalog);
+  expect([r.cacheRead, r.prompt]).toEqual([9400, 11500]);
+  expect(renderCostTable(r)).toMatch(/^cache hit 81\.7% of agent prompt tokens \(9400 of 11500\)$/m);
+  expect(renderCostTable(priceRequests([row(1, { origin: "commons" })], catalog))).not.toMatch(/cache hit/);
+});
