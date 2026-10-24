@@ -14,11 +14,14 @@ type Answer = { id: number } & (
   | { value: unknown } | { download: { body: string; contentType: string; filename?: string } } | { status: number; message: string } | { failure: string }
 );
 
+/** The worker's heap cap: the kept hours are ~260 MB at §11.1 scale; over the cap the worker dies (503, a new one next read), never serve. */
+export const READER_HEAP_MB = 512;
+
 /**
  * A worker_threads worker with its own read-only connection (WAL: it reads while serve writes) runs `readRoutes`. A refusal comes back as the
  * same ApiError, any other throw as an Error with its message; a worker that dies fails what it held with 503, and the next read starts a new one.
  */
-export function startReader(dbPath: string, deps: { config: Config; catalog: Catalog }): Reader {
+export function startReader(dbPath: string, deps: { config: Config; catalog: Catalog }, heapMb = READER_HEAP_MB): Reader {
   const pending = new Map<number, { ok(v: unknown): void; fail(e: Error): void }>();
   let worker: Worker | null = null;
   let next = 0;
@@ -31,7 +34,7 @@ export function startReader(dbPath: string, deps: { config: Config; catalog: Cat
   };
   const spawn = () => {
     // the Catalog is rebuilt from the config there: a class instance does not cross postMessage
-    const w = new Worker(new URL(import.meta.url), { workerData: { commonsReader: dbPath, config: deps.config } });
+    const w = new Worker(new URL(import.meta.url), { workerData: { commonsReader: dbPath, config: deps.config }, resourceLimits: { maxOldGenerationSizeMb: heapMb } });
     w.unref(); // a pending HTTP request keeps serve alive, never the reader
     w.on("message", (a: Answer) => {
       const p = pending.get(a.id);
@@ -63,6 +66,11 @@ export function startReader(dbPath: string, deps: { config: Config; catalog: Cat
       await w?.terminate();
     },
   };
+}
+
+/** At serve start: the routes a dashboard opens on, read once on the worker, so their cold first call (seconds on a large database) is not the user's. */
+export function warmUp(reader: Reader): void {
+  for (const [route, query] of [["/overview", "range=30d"], ["/inbox", ""]] as const) reader.read(route, {}, query).catch(() => {}); // a failure shows on the real call
 }
 
 if (!isMainThread && workerData?.commonsReader) {

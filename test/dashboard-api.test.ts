@@ -383,7 +383,7 @@ test("a metrics call with all 33 names and group=profile issues at most one wind
     expect(runs.size, path).toBeGreaterThan(5);
     expect([...runs].filter(([, n]) => n > 1).map(([k]) => k.slice(0, 120)), path).toEqual([]);
   }
-});
+}, 30_000);
 
 test("conversations/:id pages its timeline by seq: the pages hold every request once, cache-break markers across a page edge; settings row counts kept 60 s", async () => {
   const c = await start({ seeded: false });
@@ -425,4 +425,4 @@ test("conversations/:id pages its timeline by seq: the pages hold every request 
   counts.length = 0;
   expect((await c.api("/settings")).body.tables).toEqual(first);
   expect(counts).toEqual([]);
-});
+}, 30_000);

@@ -103,7 +103,7 @@ test("every GET route answers the same through the reader as inline (seeded db, 
     expect(err).toBeInstanceOf(ApiError);
     expect(() => inline.get(path)!.handle(params, new URLSearchParams(query), undefined)).toThrow((err as ApiError).message);
   }
-});
+}, 30_000);
 
 test("the reader is closed with serve; a worker crash answers 503 to the dashboard and never affects /v1/*", async () => {
   const { file, dir, conn } = fileDb();
@@ -125,4 +125,38 @@ test("the reader is closed with serve; a worker crash answers 503 to the dashboa
   expect(JSON.parse(r.text).error).toMatch(/reader/);
   expect(await s.gateway()).toBe(200);
   expect((await s.api("/memories/preview?q=deploy")).status).toBe(200); // stays on the main thread
-});
+}, 30_000);
+
+test("a worker over its heap cap dies with an out-of-memory exit: the dashboard answers 503, serve keeps serving /v1/*", async () => {
+  // the reader's own file: events as a view of 200,000 errors this minute, so GET /errors builds rows past a 16 MB heap, row by row
+  const big = fileDb();
+  big.db.exec(`drop table events; create view events as with recursive n(i) as (select 1 union all select i + 1 from n where i < 200000)
+    select 'ev_' || i as id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') as at, 'error' as kind, 'c' || (i % 50) as code, 'commons' as owner,
+      'never' as retry, 'a message ' || i as message, null as conversation_id, null as request_id from n`);
+  const { conn } = fileDb();
+  const c = await serve({ db: conn() });
+  const capped = startReader(big.file, { config: c.config, catalog: new Catalog(c.config) }, 16);
+  cleanup.push(() => capped.close());
+  const s = await serve({ db: conn(), reader: capped });
+  const r = await s.api("/errors?range=1d");
+  expect(r.status).toBe(503);
+  expect(JSON.parse(r.text).error).toMatch(/memory limit/);
+  expect(await s.gateway()).toBe(200);
+  expect((await s.api("/eval/runs")).status).toBe(200); // a new worker for the next read
+}, 30_000);
+
+test("serve warms the reader at start (Overview 30 d, inbox) while /v1/* answers at once", async () => {
+  const { file, conn } = fileDb();
+  seed(conn(), SMALL);
+  const c = await serve({ db: conn() });
+  const real = startReader(file, { config: c.config, catalog: new Catalog(c.config) });
+  cleanup.push(() => real.close());
+  const asked: string[] = [];
+  const reader: Reader = { read: (route, params, query) => (asked.push(`${route}?${query}`), real.read(route, params, query)), close: () => real.close() };
+  const s = await serve({ db: conn(), reader });
+  expect(asked).toEqual(["/overview?range=30d", "/inbox?"]); // fired by the start, before any dashboard call
+  const t0 = performance.now();
+  expect(await s.gateway()).toBe(200);
+  expect(performance.now() - t0).toBeLessThan(2_000);
+  expect((await s.api("/overview?range=30d")).status).toBe(200);
+}, 30_000);

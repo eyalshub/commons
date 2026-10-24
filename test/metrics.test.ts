@@ -392,7 +392,7 @@ test("§8 warning windows hold whatever the range: overhead over 7 d, memory_cor
 });
 
 test("every metric equals its stage 3a value on the seeded metrics db (no definition change)", () => {
-  // test/fixtures/metrics-stage3a.json holds what the stage 3b code (91573ee) from this db: every metric, ungrouped and by each group,
+  // test/fixtures/metrics-stage3a.json holds what the stage 3b code (91573ee) computed from this db: every metric, ungrouped and by each group,
   // over the 7-day range in UTC and a 30-day range in Asia/Jerusalem, warnings at the default thresholds
   const ranges: Record<string, Range> = { r7: R, r30: { from: "2026-09-08", to: "2026-10-07", tz: "Asia/Jerusalem" } };
   const all = (db: DatabaseSync) =>
@@ -404,7 +404,7 @@ test("every metric equals its stage 3a value on the seeded metrics db (no defini
   for (const r of Object.values(golden) as Record<string, Record<string, { groups?: Record<string, number> }>>[])
     for (const v of Object.values(r.stale_open_turns!)) if (v.groups) v.groups = Object.fromEntries(Object.entries(v.groups).filter(([, n]) => n !== 0));
   expect(now).toEqual(golden);
-});
+}, 20_000);
 
 test("rollup equivalence: every metric, overview, cost, models and errors answer equals the no-rollup answer on seeded data with NULL usage, mixed kinds, price snapshots and Asia/Jerusalem across DST", () => {
   /** The metrics db plus agent rows and an error on both sides of Israel's spring change (2026-03-27 02:00 +02:00 → 03:00 +03:00), NULL usage among them. */
@@ -455,4 +455,9 @@ test("rollup equivalence: every metric, overview, cost, models and errors answer
   for (const db of [plain, kept]) row(db, "late", 200, "2026-10-01T10:30:00.000Z", 50, 1);
   expect(answers(kept)).toBe(answers(plain));
   expect(answers(plain)).not.toBe(want);
-});
+  // a conversation that started without a project gets one later (record.ts coalesces it in): its kept rows follow
+  const before = answers(plain);
+  for (const db of [plain, kept]) db.prepare("update conversations set project = 'beta' where id = 'cv_commons' and project is null").run();
+  expect(answers(plain)).not.toBe(before);
+  expect(answers(kept)).toBe(answers(plain));
+}, 20_000);

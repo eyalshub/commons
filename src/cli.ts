@@ -11,7 +11,7 @@ import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf, type ContextDeps } from "./context.ts";
 import { createDashboard } from "./dashboard/http.ts";
-import { startReader } from "./dashboard/reader.ts";
+import { startReader, warmUp } from "./dashboard/reader.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
 import { runEval } from "./eval.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
@@ -148,9 +148,10 @@ function serve(): void {
   };
   const server = createServer(deps);
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
-  // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (ง4)
+  // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (ยง4)
   const reader = startReader(dbPath, { config, catalog });
   server.on("close", () => void reader.close());
+  warmUp(reader);
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     if (worker) startWorker(worker);
     const port = (server.address() as AddressInfo).port;

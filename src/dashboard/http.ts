@@ -40,7 +40,7 @@ const TYPES: Record<string, string> = {
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 /** A route path ("/conversations/:id") as a matcher; routes without parameters are tried first, so "memories/preview" wins over "memories/:id". */
-function compile(routes: Route[]) {
+export function compile(routes: Route[]) {
   return routes
     .map((r) => {
       const names: string[] = [];

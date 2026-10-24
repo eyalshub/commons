@@ -295,7 +295,7 @@ const DEFS: Record<string, Def> = {
   },
   below_floor_share: {
     rows: (db, w) => {
-      const stmt = db.prepare(`select ci.injected, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
+      const stmt = db.prepare(`select ci.injected, r.conversation_id, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
         where r.at >= ? and r.at < ?`);
       // a request's context items are written with it: an hour with the same requests has the same items (queries.ts, keepHours)
       return byHour(db, "context_items", REQUESTS_PER_HOUR, (a, b) => stmt.all(a, b) as Row[], w);

@@ -113,37 +113,55 @@ function spendOf(costs: Iterable<RowCost>): Spend {
 const HOUR = 3_600_000;
 const SETTLED_MS = HOUR; // a request row is written when the request ends: an hour is kept only once it closed an hour ago
 const IDLE_MS = 10 * 60_000; // an hour no call has read for 10 minutes is dropped
-const hourly = new WeakMap<DatabaseSync, Map<string, Map<number, { n: number; rows: unknown[]; used: number }>>>();
-const interned = new Map<string, string>(); // a run's price snapshot, once in memory however many rows carry it
+type Kept = { n: number; rows: Record<string, any>[]; used: number };
+/** Per connection: each source's kept hours, and the conversations whose kept rows have no project yet. */
+const hourly = new WeakMap<DatabaseSync, { sources: Map<string, Map<number, Kept>>; unprojected: Set<string> }>();
+const interned = new Map<string, string>(); // a run's price snapshot, once in memory however many rows carry it; cleared with an eviction
 
 /**
  * The reader's connection keeps the rows of window reads per closed UTC hour (the open hours and a window's partial first and last hours are
  * read live), so a later call reads only what is new. Exact: each hour is the same query over [hour, hour + 1), concatenated in time order
  * as the one query over the window returns them; every call compares each kept hour's row count with the database's and reads a changed
- * hour again. Rows never change once written (the columns read here are written with the request). Other connections read the database.
+ * hour again. The columns read here are written with the request, but one: a conversation that starts without a project gets one later
+ * (record.ts: `project = coalesce(project, excluded.project)`), so each call patches the kept rows of conversations that got one since.
+ * Other connections read the database.
  */
 export function keepHours(db: DatabaseSync): void {
-  hourly.set(db, new Map());
+  hourly.set(db, { sources: new Map(), unprojected: new Set() });
 }
 
 /** `read` over [fromIso, toIso) through the hours `db` keeps (keepHours); `countSql` counts the source's rows per hour ("YYYY-MM-DDTHH", n). */
 export function byHour<T>(db: DatabaseSync, source: string, countSql: string, read: (fromIso: string, toIso: string) => T[], w: { fromIso: string; toIso: string }): T[] {
-  const sources = hourly.get(db);
+  const state = hourly.get(db);
   const now = Date.now();
   const from = Date.parse(w.fromIso);
   const to = Date.parse(w.toIso);
   const first = Math.ceil(from / HOUR) * HOUR;
   const last = Math.min(Math.floor(to / HOUR) * HOUR, Math.floor((now - SETTLED_MS) / HOUR) * HOUR); // [first, last): whole closed hours
-  if (!sources || last <= first) return read(w.fromIso, w.toIso);
+  if (!state || last <= first) return read(w.fromIso, w.toIso);
+  const { sources } = state;
   const hours = sources.get(source) ?? sources.set(source, new Map()).get(source)!;
-  for (const [h, kept] of hours) if (kept.used < now - IDLE_MS) hours.delete(h);
+  for (const [h, kept] of hours)
+    if (kept.used < now - IDLE_MS) {
+      hours.delete(h);
+      interned.clear();
+    }
+  if (state.unprojected.size) {
+    const got = new Map((db.prepare("select id, project from conversations where project is not null and id in (select value from json_each(?))")
+      .all(JSON.stringify([...state.unprojected])) as { id: string; project: string }[]).map((c) => [c.id, c.project]));
+    if (got.size) for (const kept of [...sources.values()].flatMap((s) => [...s.values()])) for (const r of kept.rows) if (got.has(r.conversation_id) && "project" in r) r.project = got.get(r.conversation_id);
+    for (const id of got.keys()) state.unprojected.delete(id);
+  }
   const iso = (ms: number) => new Date(ms).toISOString();
   const counts = new Map((db.prepare(countSql).all(iso(first), iso(last)) as { h: string; n: number }[]).map((r) => [Date.parse(`${r.h}:00:00Z`), r.n]));
   const out: T[] = from < first ? read(w.fromIso, iso(first)) : [];
   for (let h = first; h < last; h += HOUR) {
     const n = counts.get(h) ?? 0;
     let kept = hours.get(h);
-    if (!kept || kept.n !== n) hours.set(h, (kept = { n, rows: n ? read(iso(h), iso(h + HOUR)) : [], used: now }));
+    if (!kept || kept.n !== n) {
+      hours.set(h, (kept = { n, rows: n ? (read(iso(h), iso(h + HOUR)) as Record<string, any>[]) : [], used: now }));
+      for (const r of kept.rows) if (r.project === null && r.conversation_id) state.unprojected.add(r.conversation_id);
+    }
     kept.used = now;
     for (const r of kept.rows as T[]) out.push(r);
   }

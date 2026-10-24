@@ -8,7 +8,7 @@ import { Catalog } from "../../src/catalog.ts";
 import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
-import { startReader, type Reader } from "../../src/dashboard/reader.ts";
+import { startReader, warmUp, type Reader } from "../../src/dashboard/reader.ts";
 import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
@@ -200,6 +200,7 @@ ${m.content}`) : null);
   let dashboard: Dashboard | undefined;
   const file = (db.prepare("select file from pragma_database_list where name = 'main'").get() as { file: string }).file;
   const reader = opts.reader ?? (opts.uiDir && file ? startReader(file, { config, catalog: deps.catalog }) : undefined);
+  if (reader && opts.uiDir) warmUp(reader); // as serve does
   if (opts.uiDir)
     deps.dashboard = dashboard = createDashboard({
       config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id, ...(opts.worker ? { worker: opts.worker } : {}), ...(reader ? { reader } : {}),

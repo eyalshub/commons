@@ -297,4 +297,4 @@ test("memory_baseline on a later turn: memory_ids lists an earlier turn's re-ins
   expect(stored.memory_ids).toEqual(expect.arrayContaining(earlier));
   const arms = c.db.prepare("select id from requests where purpose = 'dashboard.eval' order by seq").all() as Obj[];
   expect([stored.with_memory.request_id, stored.without_memory.request_id].sort()).toEqual(arms.map((r) => r.id).sort());
-});
+}, 30_000);

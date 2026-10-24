@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Catalog } from "../src/catalog.ts";
 import { openDb } from "../src/db.ts";
 import { readRoutes } from "../src/dashboard/api.ts";
-import type { DashboardDeps } from "../src/dashboard/http.ts";
+import { compile, type DashboardDeps } from "../src/dashboard/http.ts";
 import { METRICS } from "../src/dashboard/metrics.ts";
 import { spentToday } from "../src/dashboard/spend.ts";
 import { startCommons } from "../test/helpers/mock-upstream.ts";
@@ -91,9 +91,7 @@ console.log(lines.join("\n"));
 
 // every list and metric query: no body column, requests read through a covering index. The routes run inline here: over HTTP they run on the
 // reader's own connection, whose statements this connection does not see
-const inline = readRoutes({ config: c.config, catalog: new Catalog(c.config), db } as DashboardDeps).map((r) => ({
-  r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, "(?<$1>[^/]+)")}$`),
-}));
+const inline = compile(readRoutes({ config: c.config, catalog: new Catalog(c.config), db } as DashboardDeps));
 const sqls = await capture(db, async () => {
   for (const path of ROUTES.filter((p) => !BODY_ROUTES(p))) {
     if (path.startsWith("/memories/preview")) { // on the main thread, as serve runs it
@@ -101,8 +99,9 @@ const sqls = await capture(db, async () => {
       continue;
     }
     const [p, qs = ""] = path.split("?");
-    const hit = inline.map(({ r, re }) => ({ r, m: re.exec(p!) })).sort((a, b) => a.r.path.split(":").length - b.r.path.split(":").length).find((x) => x.m);
-    await hit!.r.handle({ ...hit!.m!.groups }, new URLSearchParams(qs), undefined);
+    const hit = inline.find(({ re }) => re.test(p!))!; // http.ts's matcher: routes without parameters first
+    const m = hit.re.exec(p!)!;
+    await hit.route.handle(Object.fromEntries(hit.names.map((n, i) => [n, decodeURIComponent(m[i + 1]!)])), new URLSearchParams(qs), undefined);
   }
   for (const f of Object.values(METRICS)) f(db, { from: "2000-01-01", to: "2100-01-01", tz: "UTC" });
   spentToday(db, "UTC");

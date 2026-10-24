@@ -21,10 +21,14 @@ export function addDays(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+const formats = new Map<string, Intl.DateTimeFormat>(); // one per zone, as time.ts keeps them: building one costs more than using it
+
 /** The UTC instant (ISO) at which local `date` begins in `timeZone`; DST-correct (the offset is read at the instant itself). */
 export function dayStart(date: string, timeZone: string): string {
   const wall = Date.parse(`${date}T00:00:00Z`);
-  const fmt = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  let fmt = formats.get(timeZone);
+  if (!fmt)
+    formats.set(timeZone, (fmt = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })));
   const offset = (t: number) => {
     const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
     return Date.UTC(+p.year!, +p.month! - 1, +p.day!, +p.hour!, +p.minute!, +p.second!) - Math.floor(t / 1000) * 1000;
