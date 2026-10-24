@@ -149,6 +149,15 @@ alter table annotations_v3 rename to annotations;
 create index if not exists annotations_target on annotations(target_kind, target_id);
 `;
 
+// Stage 3c: the dashboard's scans that are not by request time, bounded (conversation_splits, stale_open_turns, the baseline pool). Indexes only,
+// so no schema version: created on every open when missing (a first open of a large database builds them once)
+const DASHBOARD_INDEXES = `
+create index if not exists conversations_first_at on conversations(first_at);
+create index if not exists conversations_last_at on conversations(last_at);
+create index if not exists turns_open on turns(conversation_id, started_seq) where status = 'open';
+create index if not exists context_items_injected on context_items(request_id) where injected = 1;
+`;
+
 /** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */
 function migrate(db: DatabaseSync): void {
   db.exec("create table if not exists schema_version(version integer primary key, applied_at text not null)");
@@ -182,5 +191,6 @@ export function openDb(path: string): DatabaseSync {
   if (path !== ":memory:") db.exec("pragma journal_mode = wal"); // dashboard reads do not wait for the worker's writes (§11.2)
   db.exec(SCHEMA);
   migrate(db);
+  db.exec(DASHBOARD_INDEXES);
   return db;
 }

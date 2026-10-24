@@ -12,7 +12,25 @@ type Row = Record<string, any>;
 /** What a metric computes from its rows; `check` is the number its warning compares with the threshold (warn when check > threshold). */
 type Out = { value: number | null; reason?: string; groups?: Record<string, number | null>; check?: number | null };
 /** `warnDays`: §8 fixes the warning's window (7 or 30 days ending with the range); the value still follows the range asked for. */
-type Def = { rows(db: DatabaseSync, w: Window): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window }): Out; warnDays?: number };
+type Def = { rows(db: DatabaseSync, w: Window, read: Read): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window; read: Read }): Out; warnDays?: number };
+/** A row source read through `read`: once per (source, window) for every metric of one call. */
+type Source<W, T> = (db: DatabaseSync, w: W, read: Read) => T;
+export type Read = <W extends { fromIso: string; toIso: string }, T>(f: Source<W, T>, w: W) => T;
+
+/**
+ * Stage 3c: one read per (source, window) for a whole dashboard call: every metric of a `metrics` or `inbox` call, their group keys and their
+ * warning windows share the rows (sources never change the rows they return; the metrics only filter them).
+ */
+export function share(db: DatabaseSync): Read {
+  const seen = new Map<unknown, Map<string, unknown>>();
+  const read: Read = (f, w) => {
+    const byWindow = seen.get(f) ?? seen.set(f, new Map()).get(f)!;
+    const k = `${w.fromIso}|${w.toIso}`;
+    if (!byWindow.has(k)) byWindow.set(k, f(db, w, read));
+    return byWindow.get(k) as ReturnType<typeof f>;
+  };
+  return read;
+}
 
 const DAY = 86_400_000;
 const na = (reason: string): Out => ({ value: null, reason });
@@ -85,9 +103,10 @@ export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "re
  * (its first turn's prompt is not its first person text: the history rode on under a new key, as a date-variable system prompt makes it).
  */
 export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string }): { b: string; a: string; kind: "trimmed" | "key_change"; profile: string; project: string | null }[] {
-  const bs = db.prepare(`select c.id, c.first_at, c.project, cm.profile, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
-      where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[];
-  const before = db.prepare(`select c.id, cm.first_text_hash from conversations c join conversation_meta cm on cm.conversation_id = c.id
+  // both conversation reads are bounded by time (conversations_first_at, conversations_last_at), never a scan of every conversation per B
+  const bs = db.prepare(`select c.id, c.first_at, c.project, cm.profile, cm.first_text_hash from conversations c indexed by conversations_first_at
+      join conversation_meta cm on cm.conversation_id = c.id where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[];
+  const before = db.prepare(`select c.id, cm.first_text_hash from conversations c indexed by conversations_last_at join conversation_meta cm on cm.conversation_id = c.id
       where cm.profile = ? and c.id != ? and c.last_at <= ? and c.last_at >= ?`);
   const prompts = db.prepare("select idx, prompt_text from turns where conversation_id = ? and prompt_text is not null order by idx");
   const out: ReturnType<typeof splitPairs> = [];
@@ -154,13 +173,13 @@ const DEFS: Record<string, Def> = {
   cache_read_share: {
     warnDays: 7, // week over week
     rows: requestRows,
-    reduce: (rows, { db, w }) => {
+    reduce: (rows, { w, read }) => {
       const mine = cacheRows(rows);
       if (!mine.length) return na("no agent rows with usage in range");
       const groups = perModel(mine);
       const value = cacheShare(mine);
       // week over week: the same length of time just before the window
-      const prev = perModel(cacheRows(requestRows(db, { ...w, fromIso: new Date(Date.parse(w.fromIso) - w.days * DAY).toISOString(), toIso: w.fromIso })));
+      const prev = perModel(cacheRows(read(requestRows, { ...w, fromIso: new Date(Date.parse(w.fromIso) - w.days * DAY).toISOString(), toIso: w.fromIso })));
       const drops = Object.keys(groups).filter((m) => groups[m] !== null && prev[m] != null).map((m) => (prev[m]! - groups[m]!) * 100);
       return { value, groups, check: drops.length ? Math.max(...drops) : null, ...(value === null ? { reason: "mixed provider kinds are never averaged: see the per-model groups" } : {}) };
     },
@@ -184,10 +203,10 @@ const DEFS: Record<string, Def> = {
   upstream_ttfb_ms_p50: { rows: requestRows, reduce: (rows) => p(ttfbRows(rows), (r) => r.first_byte_ms, 0.5, "no successful streamed client rows in range") },
   upstream_ttfb_ms_p95: {
     rows: requestRows,
-    reduce: (rows, { db, w }) => {
+    reduce: (rows, { w, read }) => {
       const out = p(ttfbRows(rows), (r) => r.first_byte_ms, 0.95, "no successful streamed client rows in range");
       if (out.value === null) return out;
-      const month = ttfbRows(requestRows(db, { ...w, fromIso: new Date(Date.parse(w.toIso) - 30 * DAY).toISOString() }));
+      const month = ttfbRows(read(requestRows, { ...w, fromIso: new Date(Date.parse(w.toIso) - 30 * DAY).toISOString() }));
       const median = percentile(month.map((r) => r.first_byte_ms), 0.5);
       return { ...out, check: median ? out.value / median : null };
     },
@@ -215,8 +234,8 @@ const DEFS: Record<string, Def> = {
     },
   },
   error_rate: {
-    rows: (db, w) => [
-      ...requestRows(db, w).filter((r) => r.origin === "client").map((r) => ({ ...r, src: "row" })),
+    rows: (db, w, read) => [
+      ...read(requestRows, w).filter((r) => r.origin === "client").map((r) => ({ ...r, src: "row" })),
       ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, coalesce(cm.profile, 'agent') as profile, c.project
           from events ev left join engine_runs e on e.id = ev.run_id left join conversation_meta cm on cm.conversation_id = ev.conversation_id left join conversations c on c.id = ev.conversation_id
           where ev.at >= ? and ev.at < ? and (ev.kind in ('refusal', 'auth') or (ev.kind = 'error' and ev.owner = 'commons' and ev.code in (select value from json_each(?))) or (ev.kind = 'error' and ev.request_id is not null))`)
@@ -238,7 +257,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   context_status_split: {
-    rows: (db, w) => turnStarts(db, w).filter((r) => r.status !== null),
+    rows: (_, w, read) => read(turnStarts, w).filter((r) => r.status !== null),
     reduce: (rows) => {
       if (!rows.length) return na("no turn-starting request with a context status in range (memory off, or no turns)");
       const value = count(rows, (r) => r.status === "timeout" || r.status === "error") / rows.length;
@@ -246,7 +265,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   injected_per_turn: {
-    rows: (db, w) => turnStarts(db, w).filter((r) => r.status === "ok" || r.status === "empty"),
+    rows: (_, w, read) => read(turnStarts, w).filter((r) => r.status === "ok" || r.status === "empty"),
     reduce: (rows) => (rows.length ? { value: mean(rows.map((r) => r.injected)) } : na("no fresh retrieval in range")),
   },
   below_floor_share: {
@@ -303,14 +322,14 @@ const DEFS: Record<string, Def> = {
   },
   memory_correction_rate: {
     warnDays: 30,
-    rows: (db, w) => [
+    rows: (db, w, read) => [
       ...(db.prepare(`select 'audit' as src, a.action, a.reason, a.at, json_extract(a.before_json, '$.project') as before_project,
             json_extract(a.after_json, '$.state') as after_state, coalesce(json_extract(a.after_json, '$.project'), json_extract(a.before_json, '$.project')) as project,
             coalesce(json_extract(a.before_json, '$.source_conversation_id'), json_extract(a.after_json, '$.source_conversation_id')) as reflected,
             null as version, null as model, null as profile
           from memory_audit a join memory_audit_meta am on am.audit_id = a.id where am.source in ('cli', 'dashboard', 'correction') and a.at >= ? and a.at < ?`)
         .all(w.fromIso, w.toIso) as Row[]),
-      ...runRows(db, w).map((r) => ({ ...r, src: "run" })),
+      ...read(runRows, w).map((r) => ({ ...r, src: "run" })),
     ],
     reduce: (rows) => {
       const saved = sum(rows.filter((r) => r.src === "run").map((r) => r.saved));
@@ -339,11 +358,13 @@ const DEFS: Record<string, Def> = {
   },
   abandoned_turn_share: { rows: turnRows, reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.status === "abandoned") / rows.length } : na("no turns started in range")) },
   stale_open_turns: {
-    // the state now, not the window: every turn; with no window to seek, the start request is found through the covering index by conversation
+    // the state now, not the window: the open turns (partial index turns_open), each start request found through the covering index by conversation.
+    // Stage 3c: closed turns are no longer read, so a group key with no open turn is absent where it showed 0
     rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
-        from turns t join requests r indexed by requests_conversation on r.conversation_id = t.conversation_id and r.seq = t.started_seq ${ROW_JOINS}`).all() as Row[],
-    reduce: (rows) => {
-      if (!rows.length) return na("no turns");
+        from turns t indexed by turns_open join requests r indexed by requests_conversation on r.conversation_id = t.conversation_id and r.seq = t.started_seq ${ROW_JOINS}
+        where t.status = 'open'`).all() as Row[],
+    reduce: (rows, { db }) => {
+      if (!rows.length && !db.prepare("select 1 from turns limit 1").get()) return na("no turns");
       const cutoff = new Date(Date.now() - DAY).toISOString();
       const value = count(rows, (r) => r.status === "open" && r.at < cutoff);
       return { value, check: value };
@@ -375,8 +396,8 @@ const DEFS: Record<string, Def> = {
     },
   },
   conversation_splits: {
-    rows: (db, w) => {
-      const pairs = splitPairs(db, w);
+    rows: (db, w, read) => {
+      const pairs = read(splitPairs, w);
       return (db.prepare(`select c.id, c.project, cm.profile, null as version, null as model from conversations c join conversation_meta cm on cm.conversation_id = c.id
           where cm.profile is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[]).map((r) => ({ ...r, splits: count(pairs, (x) => x.b === r.id) }));
     },
@@ -390,8 +411,8 @@ const DEFS: Record<string, Def> = {
     reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.collides === 1) } : na("no chat conversation started in range")),
   },
   flag_rate: {
-    rows: (db, w) => [
-      ...turnRows(db, w).map((r) => ({ ...r, src: "turn" })),
+    rows: (db, w, read) => [
+      ...read(turnRows, w).map((r) => ({ ...r, src: "turn" })),
       ...(db.prepare(`select 'flag' as src, a.label, null as version, null as model, coalesce(cm.profile, 'agent') as profile, c.project from annotations a
           left join conversations c on c.id = case a.target_kind when 'conversation' then a.target_id when 'request' then (select conversation_id from requests where id = a.target_id)
             when 'turn' then (select conversation_id from turns where id = a.target_id) end
@@ -417,16 +438,16 @@ const DEFS: Record<string, Def> = {
   },
 };
 
-function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefined, thresholds: Record<string, number>): MetricValue {
+function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefined, thresholds: Record<string, number>, read: Read): MetricValue {
   const def = DEFS[name];
   if (!def) throw new Error(`unknown metric ${name}`);
   const w = windowOf(r.from, r.to, r.tz);
-  const rows = def.rows(db, w);
-  const out = def.reduce(rows, { db, w });
+  const rows = read(def.rows, w);
+  const out = def.reduce(rows, { db, w, read });
   const result: MetricValue = { value: out.value };
   if (out.reason) result.reason = out.reason;
   if (group) {
-    // grouped: the same reduction over each key's rows (a row without the key is "(none)")
+    // grouped: the same reduction over each key's rows (a row without the key is "(none)"), the keys bucketed in one pass
     const keys = new Map<string, Row[]>();
     for (const row of rows) {
       if (row[group] === undefined) continue; // a row with no such key at all (error_rate's events have no model) stays out of the groups
@@ -435,30 +456,33 @@ function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefi
       if (list) list.push(row);
       else keys.set(k, [row]);
     }
-    result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w }).value]));
+    result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w, read }).value]));
   } else if (out.groups) result.groups = out.groups;
   const threshold = thresholds[name];
   const ww = def.warnDays ? windowOf(addDays(r.to, 1 - def.warnDays), r.to, r.tz) : w;
-  const check = ww.from === w.from ? out.check : def.reduce(def.rows(db, ww), { db, w: ww }).check;
+  const check = ww.from === w.from ? out.check : def.reduce(read(def.rows, ww), { db, w: ww, read }).check;
   if (threshold !== undefined) result.warn = check != null && check > threshold; // nothing to check (n/a) is no warning
   return result;
 }
 
 /** Every §8 metric, by name: one function of (db, range, group) each, warnings at DEFAULT_THRESHOLDS. */
 export const METRICS: Record<string, (db: DatabaseSync, r: Range, group?: Group) => MetricValue> = Object.fromEntries(
-  Object.keys(DEFS).map((name) => [name, (db: DatabaseSync, r: Range, group?: Group) => compute(name, db, r, group, DEFAULT_THRESHOLDS)]),
+  Object.keys(DEFS).map((name) => [name, (db: DatabaseSync, r: Range, group?: Group) => compute(name, db, r, group, DEFAULT_THRESHOLDS, share(db))]),
 );
 
 const CACHE_MS = 60_000;
 const cache = new WeakMap<DatabaseSync, Map<string, { at: number; value: MetricValue }>>();
 
-/** A metric with `thresholds` over the defaults, cached 60 s per (name, range, tz, group, thresholds) and database (§11.2). */
-export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, thresholds?: Record<string, number>): MetricValue {
+/**
+ * A metric with `thresholds` over the defaults, cached 60 s per (name, range, tz, group, thresholds) and database (§11.2). `read` (`share(db)`)
+ * is the call's: every metric of one dashboard call given the same one reads each row source once.
+ */
+export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, thresholds?: Record<string, number>, read: Read = share(db)): MetricValue {
   const key = JSON.stringify([name, r.from, r.to, r.tz, group ?? null, thresholds ?? null]);
   const byDb = cache.get(db) ?? cache.set(db, new Map()).get(db)!;
   const hit = byDb.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  const value = compute(name, db, r, group, { ...DEFAULT_THRESHOLDS, ...thresholds });
+  const value = compute(name, db, r, group, { ...DEFAULT_THRESHOLDS, ...thresholds }, read);
   byDb.set(key, { at: Date.now(), value });
   return value;
 }

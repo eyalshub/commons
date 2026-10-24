@@ -1,0 +1,2607 @@
+{
+ "r7": {
+  "agent_spend_usd": {
+   "none": {
+    "value": 0.03102
+   },
+   "version": {
+    "value": 0.03102,
+    "groups": {
+     "1.0": 0.01464,
+     "2.0": 0.01638
+    }
+   },
+   "profile": {
+    "value": 0.03102,
+    "groups": {
+     "agent": 0.02838,
+     "commons": null,
+     "librechat": 0.00264,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 0.03102,
+    "groups": {
+     "gpt": 0.00264,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 0.02838
+    }
+   },
+   "project": {
+    "value": 0.03102,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.02838,
+     "personal": 0.00264
+    }
+   }
+  },
+  "side_spend_usd": {
+   "none": {
+    "value": 0.0002
+   },
+   "version": {
+    "value": 0.0002,
+    "groups": {
+     "1.0": 0.0002,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.0002,
+    "groups": {
+     "agent": null,
+     "commons": null,
+     "librechat": 0.0002,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.0002,
+    "groups": {
+     "gpt": 0.0002,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.0002,
+    "groups": {
+     "(none)": null,
+     "alpha": null,
+     "personal": 0.0002
+    }
+   }
+  },
+  "overhead_spend_usd": {
+   "none": {
+    "value": 0.012,
+    "groups": {
+     "reflection": 0.0015,
+     "embedding": 0.0005,
+     "judge": 0.01
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.012,
+    "groups": {
+     "1.0": 0.0005,
+     "2.0": 0.0115
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.012,
+    "groups": {
+     "agent": 0.0015,
+     "commons": 0.01,
+     "librechat": 0.0005,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.012,
+    "groups": {
+     "gpt": 0.0005,
+     "haiku": 0.0115,
+     "mystery": null,
+     "sonnet": null
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.012,
+    "groups": {
+     "(none)": 0.01,
+     "alpha": 0.0015,
+     "personal": 0.0005
+    },
+    "warn": true
+   }
+  },
+  "unknown_cost_rows": {
+   "none": {
+    "value": 2,
+    "groups": {
+     "no_price": 1,
+     "null_usage": 1,
+     "error": 2
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 2,
+    "groups": {
+     "1.0": 0,
+     "2.0": 2
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 2,
+    "groups": {
+     "agent": 1,
+     "commons": 0,
+     "librechat": 0,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 2,
+    "groups": {
+     "gpt": 0,
+     "haiku": 0,
+     "mystery": 1,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 2,
+    "groups": {
+     "(none)": 0,
+     "alpha": 1,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "cache_read_share": {
+   "none": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "sonnet": 0.25,
+     "gpt": 0.4,
+     "mystery": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "1.0": null,
+     "2.0": 0.38817005545286504
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "agent": 0.25,
+     "commons": null,
+     "librechat": 0.4,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "gpt": 0.4,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 0.25
+    },
+    "warn": true
+   },
+   "project": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "(none)": null,
+     "alpha": 0.25,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "cache_breaks": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 0,
+     "2.0": 1
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "commons": null,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 0,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "(none)": null,
+     "alpha": 1,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "upstream_ttfb_ms_p50": {
+   "none": {
+    "value": 300
+   },
+   "version": {
+    "value": 300,
+    "groups": {
+     "1.0": 400,
+     "2.0": 200
+    }
+   },
+   "profile": {
+    "value": 300,
+    "groups": {
+     "agent": 200,
+     "commons": null,
+     "librechat": 400,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 300,
+    "groups": {
+     "gpt": 400,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 200
+    }
+   },
+   "project": {
+    "value": 300,
+    "groups": {
+     "(none)": null,
+     "alpha": 200,
+     "personal": 400
+    }
+   }
+  },
+  "upstream_ttfb_ms_p95": {
+   "none": {
+    "value": 1000,
+    "warn": true
+   },
+   "version": {
+    "value": 1000,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 300
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1000,
+    "groups": {
+     "agent": 300,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 300
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1000,
+    "groups": {
+     "(none)": null,
+     "alpha": 300,
+     "personal": 1000
+    },
+    "warn": true
+   }
+  },
+  "client_ttfb_ms_p95": {
+   "none": {
+    "value": 440
+   },
+   "version": {
+    "value": 440,
+    "groups": {
+     "1.0": 440,
+     "2.0": 320
+    }
+   },
+   "profile": {
+    "value": 440,
+    "groups": {
+     "agent": 320,
+     "commons": null,
+     "librechat": 440,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 440,
+    "groups": {
+     "gpt": 440,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 320
+    }
+   },
+   "project": {
+    "value": 440,
+    "groups": {
+     "(none)": null,
+     "alpha": 320,
+     "personal": 440
+    }
+   }
+  },
+  "commons_added_ms_p95": {
+   "none": {
+    "value": 350,
+    "groups": {
+     "identity": 4,
+     "route": 3,
+     "context": 300
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 350,
+    "groups": {
+     "1.0": 40,
+     "2.0": 350
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 350,
+    "groups": {
+     "agent": 30,
+     "commons": null,
+     "librechat": 40,
+     "openwebui": 350
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 350,
+    "groups": {
+     "gpt": 40,
+     "haiku": null,
+     "mystery": 350,
+     "sonnet": 30
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 350,
+    "groups": {
+     "(none)": null,
+     "alpha": 30,
+     "personal": 350
+    },
+    "warn": true
+   }
+  },
+  "context_ms_p95": {
+   "none": {
+    "value": 300
+   },
+   "version": {
+    "value": 300,
+    "groups": {
+     "1.0": 5,
+     "2.0": 300
+    }
+   },
+   "profile": {
+    "value": 300,
+    "groups": {
+     "agent": 7,
+     "commons": null,
+     "librechat": 3,
+     "openwebui": 300
+    }
+   },
+   "model": {
+    "value": 300,
+    "groups": {
+     "gpt": 3,
+     "haiku": null,
+     "mystery": 300,
+     "sonnet": 7
+    }
+   },
+   "project": {
+    "value": 300,
+    "groups": {
+     "(none)": null,
+     "alpha": 7,
+     "personal": 300
+    }
+   }
+  },
+  "embed_timeout_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": 0.5,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": null,
+     "commons": null,
+     "librechat": 0.5,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": 0.5,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": null,
+     "personal": 0.5
+    },
+    "warn": true
+   }
+  },
+  "error_rate": {
+   "none": {
+    "value": 0.5,
+    "groups": {
+     "client": 0.2,
+     "provider": 0.1,
+     "commons": 0.2,
+     "unknown": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.7142857142857143
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0.7142857142857143,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.2
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": 2,
+     "alpha": 0.2,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "context_status_split": {
+   "none": {
+    "value": 0.25,
+    "groups": {
+     "ok": 0.25,
+     "cached": 0.25,
+     "empty": 0.25,
+     "timeout": 0.25,
+     "error": 0,
+     "skipped": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "injected_per_turn": {
+   "none": {
+    "value": 1
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 2,
+     "2.0": 0
+    }
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 2,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": 0,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 2,
+     "personal": 0
+    }
+   }
+  },
+  "below_floor_share": {
+   "none": {
+    "value": 0.3333333333333333
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 0.3333333333333333
+    }
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "agent": 0.3333333333333333
+    }
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "sonnet": 0.3333333333333333
+    }
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "alpha": 0.3333333333333333
+    }
+   }
+  },
+  "judge_silent_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0.5
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "(none)": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": 0.5
+    },
+    "warn": true
+   }
+  },
+  "judge_ms_p95": {
+   "none": {
+    "value": 5000
+   },
+   "version": {
+    "value": 5000,
+    "groups": {
+     "2.0": 5000
+    }
+   },
+   "profile": {
+    "value": 5000,
+    "groups": {
+     "agent": 5000
+    }
+   },
+   "model": {
+    "value": 5000,
+    "groups": {
+     "(none)": 5000
+    }
+   },
+   "project": {
+    "value": 5000,
+    "groups": {
+     "(none)": 5000
+    }
+   }
+  },
+  "save_outcome_mix": {
+   "none": {
+    "value": 6,
+    "groups": {
+     "created": 0.16666666666666666,
+     "updated": 0.16666666666666666,
+     "unchanged": 0.16666666666666666,
+     "superseded": 0.16666666666666666,
+     "scheduled": 0,
+     "invalid": 0.16666666666666666,
+     "failed": 0.16666666666666666
+    }
+   },
+   "version": {
+    "value": 6,
+    "groups": {
+     "2.0": 6
+    }
+   },
+   "profile": {
+    "value": 6,
+    "groups": {
+     "agent": 6
+    }
+   },
+   "model": {
+    "value": 6,
+    "groups": {
+     "(none)": 6
+    }
+   },
+   "project": {
+    "value": 6,
+    "groups": {
+     "(none)": 6
+    }
+   }
+  },
+  "reflection_failure_rate": {
+   "none": {
+    "value": 0.8,
+    "groups": {
+     "parse": 0.2,
+     "save": 0.2,
+     "call": 0.2,
+     "partial": 0.2
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.8,
+    "groups": {
+     "(none)": 0.8
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.8,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 1,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.8,
+    "groups": {
+     "haiku": 0.8
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.8,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "memory_yield": {
+   "none": {
+    "value": 1.5
+   },
+   "version": {
+    "value": 1.5,
+    "groups": {
+     "(none)": 1.5
+    }
+   },
+   "profile": {
+    "value": 1.5,
+    "groups": {
+     "agent": 2,
+     "librechat": 1,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 1.5,
+    "groups": {
+     "haiku": 1.5
+    }
+   },
+   "project": {
+    "value": 1.5,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "memory_baseline_win_rate": {
+   "none": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "better": 0.3333333333333333,
+     "worse": 0.6666666666666666,
+     "extra_input_tokens": 275
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   }
+  },
+  "memory_correction_rate": {
+   "none": {
+    "value": 1.6666666666666667,
+    "warn": true
+   },
+   "version": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": 1.6666666666666667
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": null,
+     "agent": 0,
+     "librechat": 0,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": null,
+     "haiku": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "_unassigned": null,
+     "alpha": 2,
+     "beta": null,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "unassigned_queue": {
+   "none": {
+    "value": 1,
+    "warn": false
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "_unassigned": 1,
+     "alpha": 0,
+     "beta": 0
+    },
+    "warn": false
+   }
+  },
+  "abandoned_turn_share": {
+   "none": {
+    "value": 0.25
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    }
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 0,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.5
+    }
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    }
+   }
+  },
+  "stale_open_turns": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 0,
+     "librechat": 1,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 1,
+     "mystery": 0,
+     "sonnet": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 0,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "unjoined_tool_call_share": {
+   "none": {
+    "value": 0.3333333333333333,
+    "warn": true
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "agent": 0.5,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "mystery": 0,
+     "sonnet": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "switch_rate": {
+   "none": {
+    "value": 0.5
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": null,
+     "2.0": 0.5
+    }
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0.5,
+     "commons": null,
+     "librechat": null,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": null,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.5
+    }
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.5,
+     "personal": null
+    }
+   }
+  },
+  "translation_fault_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": null,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0,
+     "commons": null,
+     "librechat": null,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": null,
+     "haiku": null,
+     "mystery": 1,
+     "sonnet": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": 0,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "conversation_splits": {
+   "none": {
+    "value": 2,
+    "warn": true
+   },
+   "version": {
+    "value": 2,
+    "groups": {
+     "(none)": 2
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 2,
+    "groups": {
+     "librechat": 2,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 2,
+    "groups": {
+     "(none)": 2
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 2,
+    "groups": {
+     "personal": 2
+    },
+    "warn": true
+   }
+  },
+  "first_message_collisions": {
+   "none": {
+    "value": 4
+   },
+   "version": {
+    "value": 4,
+    "groups": {
+     "(none)": 4
+    }
+   },
+   "profile": {
+    "value": 4,
+    "groups": {
+     "librechat": 2,
+     "openwebui": 2
+    }
+   },
+   "model": {
+    "value": 4,
+    "groups": {
+     "(none)": 4
+    }
+   },
+   "project": {
+    "value": 4,
+    "groups": {
+     "personal": 4
+    }
+   }
+  },
+  "flag_rate": {
+   "none": {
+    "value": 50,
+    "groups": {
+     "bad_answer": 25,
+     "slow": 25
+    }
+   },
+   "version": {
+    "value": 50,
+    "groups": {
+     "(none)": null,
+     "1.0": 0,
+     "2.0": 0
+    }
+   },
+   "profile": {
+    "value": 50,
+    "groups": {
+     "agent": 50,
+     "librechat": 100,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 50,
+    "groups": {
+     "(none)": null,
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0
+    }
+   },
+   "project": {
+    "value": 50,
+    "groups": {
+     "alpha": 50,
+     "personal": 50
+    }
+   }
+  },
+  "dashboard_api_ms_p95": {
+   "none": {
+    "value": 400,
+    "warn": true
+   },
+   "version": {
+    "value": 400,
+    "groups": {
+     "2.0": 400
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   }
+  }
+ },
+ "r30": {
+  "agent_spend_usd": {
+   "none": {
+    "value": 0.03174
+   },
+   "version": {
+    "value": 0.03174,
+    "groups": {
+     "1.0": 0.01536,
+     "2.0": 0.01638
+    }
+   },
+   "profile": {
+    "value": 0.03174,
+    "groups": {
+     "agent": 0.0291,
+     "commons": null,
+     "librechat": 0.00264,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 0.03174,
+    "groups": {
+     "gpt": 0.00264,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 0.0291
+    }
+   },
+   "project": {
+    "value": 0.03174,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.0291,
+     "personal": 0.00264
+    }
+   }
+  },
+  "side_spend_usd": {
+   "none": {
+    "value": 0.0002
+   },
+   "version": {
+    "value": 0.0002,
+    "groups": {
+     "1.0": 0.0002,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.0002,
+    "groups": {
+     "agent": null,
+     "commons": null,
+     "librechat": 0.0002,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.0002,
+    "groups": {
+     "gpt": 0.0002,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.0002,
+    "groups": {
+     "(none)": null,
+     "alpha": null,
+     "personal": 0.0002
+    }
+   }
+  },
+  "overhead_spend_usd": {
+   "none": {
+    "value": 0.012,
+    "groups": {
+     "reflection": 0.0015,
+     "embedding": 0.0005,
+     "judge": 0.01
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.012,
+    "groups": {
+     "1.0": 0.0005,
+     "2.0": 0.0115
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.012,
+    "groups": {
+     "agent": 0.0015,
+     "commons": 0.01,
+     "librechat": 0.0005,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.012,
+    "groups": {
+     "gpt": 0.0005,
+     "haiku": 0.0115,
+     "mystery": null,
+     "sonnet": null
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.012,
+    "groups": {
+     "(none)": 0.01,
+     "alpha": 0.0015,
+     "personal": 0.0005
+    },
+    "warn": true
+   }
+  },
+  "unknown_cost_rows": {
+   "none": {
+    "value": 2,
+    "groups": {
+     "no_price": 1,
+     "null_usage": 1,
+     "error": 2
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 2,
+    "groups": {
+     "1.0": 0,
+     "2.0": 2
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 2,
+    "groups": {
+     "agent": 1,
+     "commons": 0,
+     "librechat": 0,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 2,
+    "groups": {
+     "gpt": 0,
+     "haiku": 0,
+     "mystery": 1,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 2,
+    "groups": {
+     "(none)": 0,
+     "alpha": 1,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "cache_read_share": {
+   "none": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "sonnet": 0.3191489361702128,
+     "gpt": 0.4,
+     "mystery": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "1.0": null,
+     "2.0": 0.38817005545286504
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "agent": 0.3191489361702128,
+     "commons": null,
+     "librechat": 0.4,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "gpt": 0.4,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 0.3191489361702128
+    },
+    "warn": true
+   },
+   "project": {
+    "value": null,
+    "reason": "mixed provider kinds are never averaged: see the per-model groups",
+    "groups": {
+     "(none)": null,
+     "alpha": 0.3191489361702128,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "cache_breaks": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 0,
+     "2.0": 1
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "commons": null,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 0,
+     "haiku": null,
+     "mystery": 0,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "(none)": null,
+     "alpha": 1,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "upstream_ttfb_ms_p50": {
+   "none": {
+    "value": 200
+   },
+   "version": {
+    "value": 200,
+    "groups": {
+     "1.0": 100,
+     "2.0": 200
+    }
+   },
+   "profile": {
+    "value": 200,
+    "groups": {
+     "agent": 100,
+     "commons": null,
+     "librechat": 400,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 200,
+    "groups": {
+     "gpt": 400,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 100
+    }
+   },
+   "project": {
+    "value": 200,
+    "groups": {
+     "(none)": null,
+     "alpha": 100,
+     "personal": 400
+    }
+   }
+  },
+  "upstream_ttfb_ms_p95": {
+   "none": {
+    "value": 1000,
+    "warn": true
+   },
+   "version": {
+    "value": 1000,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 300
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1000,
+    "groups": {
+     "agent": 300,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 300
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1000,
+    "groups": {
+     "(none)": null,
+     "alpha": 300,
+     "personal": 1000
+    },
+    "warn": true
+   }
+  },
+  "client_ttfb_ms_p95": {
+   "none": {
+    "value": 440
+   },
+   "version": {
+    "value": 440,
+    "groups": {
+     "1.0": 440,
+     "2.0": 320
+    }
+   },
+   "profile": {
+    "value": 440,
+    "groups": {
+     "agent": 320,
+     "commons": null,
+     "librechat": 440,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 440,
+    "groups": {
+     "gpt": 440,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 320
+    }
+   },
+   "project": {
+    "value": 440,
+    "groups": {
+     "(none)": null,
+     "alpha": 320,
+     "personal": 440
+    }
+   }
+  },
+  "commons_added_ms_p95": {
+   "none": {
+    "value": 350,
+    "groups": {
+     "identity": 4,
+     "route": 3,
+     "context": 300
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 350,
+    "groups": {
+     "1.0": 40,
+     "2.0": 350
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 350,
+    "groups": {
+     "agent": 30,
+     "commons": null,
+     "librechat": 40,
+     "openwebui": 350
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 350,
+    "groups": {
+     "gpt": 40,
+     "haiku": null,
+     "mystery": 350,
+     "sonnet": 30
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 350,
+    "groups": {
+     "(none)": null,
+     "alpha": 30,
+     "personal": 350
+    },
+    "warn": true
+   }
+  },
+  "context_ms_p95": {
+   "none": {
+    "value": 300
+   },
+   "version": {
+    "value": 300,
+    "groups": {
+     "1.0": 5,
+     "2.0": 300
+    }
+   },
+   "profile": {
+    "value": 300,
+    "groups": {
+     "agent": 7,
+     "commons": null,
+     "librechat": 3,
+     "openwebui": 300
+    }
+   },
+   "model": {
+    "value": 300,
+    "groups": {
+     "gpt": 3,
+     "haiku": null,
+     "mystery": 300,
+     "sonnet": 7
+    }
+   },
+   "project": {
+    "value": 300,
+    "groups": {
+     "(none)": null,
+     "alpha": 7,
+     "personal": 300
+    }
+   }
+  },
+  "embed_timeout_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": 0.5,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": null,
+     "commons": null,
+     "librechat": 0.5,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": 0.5,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": null,
+     "personal": 0.5
+    },
+    "warn": true
+   }
+  },
+  "error_rate": {
+   "none": {
+    "value": 0.45454545454545453,
+    "groups": {
+     "client": 0.18181818181818182,
+     "provider": 0.09090909090909091,
+     "commons": 0.18181818181818182,
+     "unknown": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.45454545454545453,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.7142857142857143
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.45454545454545453,
+    "groups": {
+     "agent": 0.625,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.45454545454545453,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.16666666666666666
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.45454545454545453,
+    "groups": {
+     "(none)": 2,
+     "alpha": 0.16666666666666666,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "context_status_split": {
+   "none": {
+    "value": 0.25,
+    "groups": {
+     "ok": 0.25,
+     "cached": 0.25,
+     "empty": 0.25,
+     "timeout": 0.25,
+     "error": 0,
+     "skipped": 0
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "injected_per_turn": {
+   "none": {
+    "value": 1
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 2,
+     "2.0": 0
+    }
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 2,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": 0,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 2,
+     "personal": 0
+    }
+   }
+  },
+  "below_floor_share": {
+   "none": {
+    "value": 0.3333333333333333
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 0.3333333333333333
+    }
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "agent": 0.3333333333333333
+    }
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "sonnet": 0.3333333333333333
+    }
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "alpha": 0.3333333333333333
+    }
+   }
+  },
+  "judge_silent_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0.5
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "(none)": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": 0.5
+    },
+    "warn": true
+   }
+  },
+  "judge_ms_p95": {
+   "none": {
+    "value": 5000
+   },
+   "version": {
+    "value": 5000,
+    "groups": {
+     "2.0": 5000
+    }
+   },
+   "profile": {
+    "value": 5000,
+    "groups": {
+     "agent": 5000
+    }
+   },
+   "model": {
+    "value": 5000,
+    "groups": {
+     "(none)": 5000
+    }
+   },
+   "project": {
+    "value": 5000,
+    "groups": {
+     "(none)": 5000
+    }
+   }
+  },
+  "save_outcome_mix": {
+   "none": {
+    "value": 6,
+    "groups": {
+     "created": 0.16666666666666666,
+     "updated": 0.16666666666666666,
+     "unchanged": 0.16666666666666666,
+     "superseded": 0.16666666666666666,
+     "scheduled": 0,
+     "invalid": 0.16666666666666666,
+     "failed": 0.16666666666666666
+    }
+   },
+   "version": {
+    "value": 6,
+    "groups": {
+     "2.0": 6
+    }
+   },
+   "profile": {
+    "value": 6,
+    "groups": {
+     "agent": 6
+    }
+   },
+   "model": {
+    "value": 6,
+    "groups": {
+     "(none)": 6
+    }
+   },
+   "project": {
+    "value": 6,
+    "groups": {
+     "(none)": 6
+    }
+   }
+  },
+  "reflection_failure_rate": {
+   "none": {
+    "value": 0.8,
+    "groups": {
+     "parse": 0.2,
+     "save": 0.2,
+     "call": 0.2,
+     "partial": 0.2
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.8,
+    "groups": {
+     "(none)": 0.8
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.8,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 1,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.8,
+    "groups": {
+     "haiku": 0.8
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.8,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "memory_yield": {
+   "none": {
+    "value": 1.5
+   },
+   "version": {
+    "value": 1.5,
+    "groups": {
+     "(none)": 1.5
+    }
+   },
+   "profile": {
+    "value": 1.5,
+    "groups": {
+     "agent": 2,
+     "librechat": 1,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 1.5,
+    "groups": {
+     "haiku": 1.5
+    }
+   },
+   "project": {
+    "value": 1.5,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "memory_baseline_win_rate": {
+   "none": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "better": 0.3333333333333333,
+     "worse": 0.6666666666666666,
+     "extra_input_tokens": 275
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "(none)": 0.3333333333333333
+    },
+    "warn": true
+   }
+  },
+  "memory_correction_rate": {
+   "none": {
+    "value": 1.6666666666666667,
+    "warn": true
+   },
+   "version": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": 1.6666666666666667
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": null,
+     "agent": 0,
+     "librechat": 0,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "(none)": null,
+     "haiku": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1.6666666666666667,
+    "groups": {
+     "_unassigned": null,
+     "alpha": 2,
+     "beta": null,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "unassigned_queue": {
+   "none": {
+    "value": 1,
+    "warn": false
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "(none)": 1
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "_unassigned": 1,
+     "alpha": 0,
+     "beta": 0
+    },
+    "warn": false
+   }
+  },
+  "abandoned_turn_share": {
+   "none": {
+    "value": 0.25
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    }
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "agent": 0.5,
+     "librechat": 0,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0.5
+    }
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    }
+   }
+  },
+  "stale_open_turns": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 0,
+     "librechat": 1,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 1,
+     "mystery": 0,
+     "sonnet": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 0,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "unjoined_tool_call_share": {
+   "none": {
+    "value": 0.3333333333333333,
+    "warn": true
+   },
+   "version": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "1.0": 0,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "agent": 0.5,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "mystery": 0,
+     "sonnet": 0.5
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.3333333333333333,
+    "groups": {
+     "alpha": 0.5,
+     "personal": 0
+    },
+    "warn": true
+   }
+  },
+  "switch_rate": {
+   "none": {
+    "value": 0.5
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": null,
+     "2.0": 0.5
+    }
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0.5,
+     "commons": null,
+     "librechat": null,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": null,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.5
+    }
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.5,
+     "personal": null
+    }
+   }
+  },
+  "translation_fault_rate": {
+   "none": {
+    "value": 0.5,
+    "warn": true
+   },
+   "version": {
+    "value": 0.5,
+    "groups": {
+     "1.0": null,
+     "2.0": 0.5
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 0.5,
+    "groups": {
+     "agent": 0,
+     "commons": null,
+     "librechat": null,
+     "openwebui": 1
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 0.5,
+    "groups": {
+     "gpt": null,
+     "haiku": null,
+     "mystery": 1,
+     "sonnet": 0
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 0.5,
+    "groups": {
+     "(none)": null,
+     "alpha": 0,
+     "personal": 1
+    },
+    "warn": true
+   }
+  },
+  "conversation_splits": {
+   "none": {
+    "value": 2,
+    "warn": true
+   },
+   "version": {
+    "value": 2,
+    "groups": {
+     "(none)": 2
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 2,
+    "groups": {
+     "librechat": 2,
+     "openwebui": 0
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 2,
+    "groups": {
+     "(none)": 2
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 2,
+    "groups": {
+     "personal": 2
+    },
+    "warn": true
+   }
+  },
+  "first_message_collisions": {
+   "none": {
+    "value": 4
+   },
+   "version": {
+    "value": 4,
+    "groups": {
+     "(none)": 4
+    }
+   },
+   "profile": {
+    "value": 4,
+    "groups": {
+     "librechat": 2,
+     "openwebui": 2
+    }
+   },
+   "model": {
+    "value": 4,
+    "groups": {
+     "(none)": 4
+    }
+   },
+   "project": {
+    "value": 4,
+    "groups": {
+     "personal": 4
+    }
+   }
+  },
+  "flag_rate": {
+   "none": {
+    "value": 75,
+    "groups": {
+     "bad_answer": 25,
+     "slow": 25,
+     "other": 25
+    }
+   },
+   "version": {
+    "value": 75,
+    "groups": {
+     "(none)": null,
+     "1.0": 0,
+     "2.0": 0
+    }
+   },
+   "profile": {
+    "value": 75,
+    "groups": {
+     "agent": 100,
+     "librechat": 100,
+     "openwebui": 0
+    }
+   },
+   "model": {
+    "value": 75,
+    "groups": {
+     "(none)": null,
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 0
+    }
+   },
+   "project": {
+    "value": 75,
+    "groups": {
+     "alpha": 100,
+     "personal": 50
+    }
+   }
+  },
+  "dashboard_api_ms_p95": {
+   "none": {
+    "value": 400,
+    "warn": true
+   },
+   "version": {
+    "value": 400,
+    "groups": {
+     "2.0": 400
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 400,
+    "groups": {
+     "(none)": 400
+    },
+    "warn": true
+   }
+  }
+ }
+}

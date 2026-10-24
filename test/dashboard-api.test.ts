@@ -360,3 +360,27 @@ test("every metric and list query plan uses an index and no body column (small s
   expect(plain.tables.every((t: Obj) => t.bytes === null)).toBe(true);
   expect((await c.api("/settings?sizes=1")).body.tables.find((t: Obj) => t.name === "requests").rows).toBeGreaterThan(0);
 });
+
+test("a metrics call with all 33 names and group=profile issues at most one window read per window (query counter)", async () => {
+  const c = await start();
+  const runs = new Map<string, number>();
+  const prepare = c.db.prepare.bind(c.db);
+  c.db.prepare = ((sql: string) => {
+    const st = prepare(sql);
+    for (const m of ["all", "get"] as const) {
+      const f = st[m].bind(st) as (...a: unknown[]) => unknown;
+      (st as unknown as Record<string, unknown>)[m] = (...a: unknown[]) => {
+        // a window read: a statement given two or more instants; the same statement with the same window must not run twice in one call
+        if (a.filter((x) => typeof x === "string" && /^\d{4}-\d\d-\d\dT/.test(x)).length >= 2) runs.set(`${sql}|${JSON.stringify(a)}`, (runs.get(`${sql}|${JSON.stringify(a)}`) ?? 0) + 1);
+        return f(...a);
+      };
+    }
+    return st;
+  }) as typeof c.db.prepare;
+  for (const path of ["/metrics?group=profile&range=30d", "/inbox"]) {
+    runs.clear();
+    expect((await c.api(path)).status, path).toBe(200);
+    expect(runs.size, path).toBeGreaterThan(5);
+    expect([...runs].filter(([, n]) => n > 1).map(([k]) => k.slice(0, 120)), path).toEqual([]);
+  }
+});

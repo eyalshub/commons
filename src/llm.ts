@@ -8,6 +8,8 @@ export type OwnCallDeps = {
   purposePrefix?: string; // M6: "dashboard." on a dashboard action's calls, so the daily spend cap counts them (dashboard-api.md §3)
 };
 export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string };
+/** send's answer also names the row it wrote (an eval arm hides exactly that row); a thrown failure carries it as `requestId` too. */
+export type Sent = Completion & { requestId?: string };
 /** Conversation row for own calls not tied to a client conversation; the first write creates it with client "commons". */
 export const COMMONS_CONVERSATION = "cv_commons";
 
@@ -26,7 +28,7 @@ type Call = {
   compareGroup?: string;
   check: (body: Obj) => boolean; // false: a 2xx without the expected shape, recorded as upstream.bad_response
 };
-type Outcome = { body: unknown; usage: Usage; error: TypedError | null; ms: number; costUsd: number | null; servedProvider: string };
+type Outcome = { body: unknown; usage: Usage; error: TypedError | null; ms: number; costUsd: number | null; servedProvider: string; requestId?: string };
 
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 const nullUsage = (): Usage => ({ input: null, output: null, cache_read: null, cache_write: null });
@@ -79,7 +81,7 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
   }
   out.ms = Date.now() - t0;
   if (out.error) out.usage = nullUsage();
-  deps.store.write({
+  out.requestId = deps.store.write({
     identity: { conversationId: deps.conversationId, conversationKey: "commons", client: "commons" },
     at,
     endpoint: c.endpoint,
@@ -100,14 +102,14 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
     error: out.error,
     compareGroup: c.compareGroup,
     meta: { providerKind: kind, reflectionRunId: deps.reflectionRunId ?? null },
-  });
+  }).requestId;
   return out;
 }
 
 type Run = { requested: string; body: Obj; purpose: string; timeoutMs: number; signal?: AbortSignal; compareGroup?: string };
 
 /** Posts a built body to the resolved provider in its own format and returns the text; throws the TypedError fields on any failure. */
-async function run(deps: OwnCallDeps, r: Resolved, req: Run): Promise<Completion> {
+async function run(deps: OwnCallDeps, r: Resolved, req: Run): Promise<Sent> {
   const anthropic = r.provider.kind === "anthropic";
   const { url } = r.provider;
   const out = await call(deps, {
@@ -124,12 +126,12 @@ async function run(deps: OwnCallDeps, r: Resolved, req: Run): Promise<Completion
     compareGroup: req.compareGroup,
     check: (b) => (anthropic ? Array.isArray(b.content) : Array.isArray(b.choices)),
   });
-  if (out.error) throw Object.assign(new Error(out.error.message ?? out.error.code), out.error);
+  if (out.error) throw Object.assign(new Error(out.error.message ?? out.error.code), out.error, { requestId: out.requestId });
   const body = out.body as Obj;
   const text: string = anthropic
     ? (Array.isArray(body.content) ? body.content : []).filter((b: Obj) => b.type === "text").map((b: Obj) => b.text ?? "").join("")
     : typeof body.choices?.[0]?.message?.content === "string" ? body.choices[0].message.content : "";
-  return { text, usage: out.usage, model: r.model, ms: out.ms, costUsd: out.costUsd, servedProvider: out.servedProvider };
+  return { text, usage: out.usage, model: r.model, ms: out.ms, costUsd: out.costUsd, servedProvider: out.servedProvider, requestId: out.requestId };
 }
 
 /** One non-streamed completion on a catalog model; `system: ""` sends no system prompt. Throws an Error carrying the TypedError fields on any failure; a row is written either way. */
@@ -143,7 +145,8 @@ export async function complete(
     r.provider.kind === "anthropic"
       ? { model: r.model, max_tokens: req.maxTokens, ...(req.system ? { system: req.system } : {}), messages: [user] }
       : { model: r.model, max_tokens: req.maxTokens, messages: req.system ? [{ role: "system", content: req.system }, user] : [user] };
-  return run(deps, r, { requested: req.model, body, purpose: req.purpose, timeoutMs: req.timeoutMs, signal: req.signal, compareGroup: req.compareGroup });
+  const { requestId: _, ...out } = await run(deps, r, { requested: req.model, body, purpose: req.purpose, timeoutMs: req.timeoutMs, signal: req.signal, compareGroup: req.compareGroup });
+  return out;
 }
 
 /**
@@ -153,7 +156,7 @@ export async function complete(
 export async function send(
   deps: OwnCallDeps,
   req: { model: string; format: Format; body: Record<string, unknown>; purpose: "compare" | "eval"; timeoutMs: number; compareGroup?: string },
-): Promise<Completion> {
+): Promise<Sent> {
   const r = deps.catalog.resolve(req.model, req.format);
   if (req.format === "openai" && r.provider.kind === "anthropic") {
     const message = `${req.model} is served by an anthropic provider; OpenAI bodies are not translated`;

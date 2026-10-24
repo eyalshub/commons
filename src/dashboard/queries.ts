@@ -72,21 +72,23 @@ const parseJson = (s: string | null) => (s === null ? null : JSON.parse(s));
 
 export type CostedRow = PricedRow & { ok?: number | null };
 export type RowCost = { cost: number | null; reported: boolean; reason: "no_price" | "null_usage" | "error" | null; bucket: "agent" | "side" | "overhead" };
+// a row's price depends on that row alone: rows shared by the metrics of one call are priced once
+const priced = new WeakMap<CostedRow, RowCost>();
 /** One priced figure per row, from its engine run's snapshot (§8); count_tokens rows are never spend and get none. */
 export function costOf(rows: CostedRow[]): Map<CostedRow, RowCost> {
   const billable = rows.filter((r) => r.endpoint !== "count_tokens");
-  const { lines } = priceRequests(billable, SNAPSHOT_ONLY);
-  const out = new Map<CostedRow, RowCost>();
-  billable.forEach((r, i) => {
+  const fresh = billable.filter((r) => !priced.has(r));
+  const { lines } = priceRequests(fresh, SNAPSHOT_ONLY);
+  fresh.forEach((r, i) => {
     const l = lines[i]!;
     const cost = l.reported ?? l.computed;
     const nullUsage = r.usage_input === null || r.usage_output === null;
-    out.set(r, {
+    priced.set(r, {
       cost, reported: l.reported !== null, bucket: r.origin === "commons" ? "overhead" : r.purpose == null ? "agent" : "side",
       reason: cost !== null ? null : r.ok === 0 ? "error" : nullUsage ? "null_usage" : "no_price",
     });
   });
-  return out;
+  return new Map(billable.map((r) => [r, priced.get(r)!]));
 }
 const round = (n: number) => Math.round(n * 1e9) / 1e9;
 type Spend = { agent: number; side: number; overhead: number; unknown_rows: number };
@@ -178,9 +180,10 @@ export function isoWeek(now = new Date()): { start: string; label: string } {
  */
 export function baselineSample(db: DatabaseSync, now = new Date()): { request_id: string; conversation_id: string; at: string; memory_ids: string[] }[] {
   const week = isoWeek(now);
+  // the pool starts from the requests with an injected item (partial index context_items_injected), not from every request before the week
   const pool = db
-    .prepare(`select r.id, r.conversation_id, r.at from requests r ${TURN_START_JOIN}
-      where r.at < ? and exists (select 1 from context_items ci where ci.request_id = r.id and ci.injected = 1)`)
+    .prepare(`select r.id, r.conversation_id, r.at from (select distinct request_id from context_items indexed by context_items_injected where injected = 1) x
+      join requests r on r.id = x.request_id ${TURN_START_JOIN} where r.at < ?`)
     .all(week.start) as { id: string; conversation_id: string; at: string }[];
   const rank = (id: string) => createHash("sha256").update(`${week.label}|${id}`).digest("hex");
   const items = db.prepare("select memory_id from context_items where request_id = ? and injected = 1 order by rank");
@@ -203,10 +206,12 @@ export function inbox(db: DatabaseSync, now = new Date()) {
     week: week.label,
     unassigned: db.prepare("select id, kind, title, content, updated_at from memories where project = ? and state = 'active' order by updated_at desc, id desc limit 200").all(UNASSIGNED),
     open_annotations: db.prepare("select id, target_kind, target_id, label, ref_id, note, created_at from annotations where status = 'open' order by created_at desc, id desc limit 200").all(),
+    // first seen this week: this week's events of a (code, owner, kind) with none before (events_kind_at, events_code_at), not every event grouped
     new_error_codes: db
-      .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events where kind in ('error', 'refusal', 'auth') and code is not null
-        group by code, owner, kind having min(at) >= ? order by first_at desc`)
-      .all(week.start),
+      .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events e where kind in ('error', 'refusal', 'auth') and code is not null
+        and at >= ? and not exists (select 1 from events o where o.code = e.code and o.at < ? and o.kind = e.kind and o.owner is e.owner)
+        group by code, owner, kind order by first_at desc`)
+      .all(week.start, week.start),
     ui_memory: db
       .prepare(`select r.conversation_id, m.profile, count(*) as requests, max(r.at) as last_at from request_meta m join requests r on r.id = m.request_id
         where m.ui_memory = 1 and r.at >= ? group by r.conversation_id, m.profile order by last_at desc limit 200`)

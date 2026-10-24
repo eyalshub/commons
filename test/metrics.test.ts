@@ -1,5 +1,6 @@
 import { test, expect } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.ts";
 import { DEFAULT_THRESHOLDS, METRICS, metric, type Range } from "../src/dashboard/metrics.ts";
@@ -383,4 +384,19 @@ test("§8 warning windows hold whatever the range: overhead over 7 d, memory_cor
   const month = METRICS.cache_read_share!(db, at("2026-09-08", "2026-10-07"));
   expect(month.groups!.sonnet).toBeCloseTo(3000 / 9400, 12); // p1 is inside this range: (2100 + 900) / (8400 + 1000)
   expect(month.warn).toBe(true);
+});
+
+test("every metric equals its stage 3a value on the seeded metrics db (no definition change)", () => {
+  // test/fixtures/metrics-stage3a.json holds what the stage 3b code (91573ee) from this db: every metric, ungrouped and by each group,
+  // over the 7-day range in UTC and a 30-day range in Asia/Jerusalem, warnings at the default thresholds
+  const ranges: Record<string, Range> = { r7: R, r30: { from: "2026-09-08", to: "2026-10-07", tz: "Asia/Jerusalem" } };
+  const all = (db: DatabaseSync) =>
+    Object.fromEntries(Object.entries(ranges).map(([k, r]) => [k, Object.fromEntries(Object.keys(METRICS).map((n) => [n,
+      Object.fromEntries((["none", "version", "profile", "model", "project"] as const).map((g) => [g, metric(db, n, r, g === "none" ? undefined : g)]))]))]));
+  const now = JSON.parse(JSON.stringify(all(build())));
+  const golden = JSON.parse(readFileSync("test/fixtures/metrics-stage3a.json", "utf8"));
+  // the one change: stale_open_turns reads open turns only (stage 3c), so a group key with no open turn is absent where it showed 0
+  for (const r of Object.values(golden) as Record<string, Record<string, { groups?: Record<string, number> }>>[])
+    for (const v of Object.values(r.stale_open_turns!)) if (v.groups) v.groups = Object.fromEntries(Object.entries(v.groups).filter(([, n]) => n !== 0));
+  expect(now).toEqual(golden);
 });

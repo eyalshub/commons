@@ -280,3 +280,21 @@ test("memory_baseline: two calls with identical parameters, one body with the me
   expect(same.body.passed).toBeNull();
   expect(c.db.prepare("select passed from eval_runs").get()).toEqual({ passed: 0 });
 });
+
+test("memory_baseline on a later turn: memory_ids lists an earlier turn's re-inserted block; each arm's request_id is the row its own call wrote", async () => {
+  const c = await start({ memory: [{ kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null }] });
+  const rows = await c.replay(9);
+  const starts = c.db.prepare("select r.id, r.at from turns t join requests r on r.conversation_id = t.conversation_id and r.seq = t.started_seq order by t.idx").all() as Obj[];
+  const later = starts[starts.length - 1]!;
+  expect(starts.length).toBeGreaterThan(1);
+  // the blocks of earlier turns stored before the later turn arrived, re-inserted into its body
+  const earlier = (c.db.prepare("select item_ids from context_blocks where conversation_id = ? and created_at < ? and block != ''").all(rows[0]!.conversation_id, later.at) as Obj[])
+    .flatMap((b) => JSON.parse(b.item_ids) as string[]);
+  expect(earlier.length).toBeGreaterThan(0);
+  const ann = await c.post("/annotations", { target_kind: "request", target_id: later.id, label: "memory_baseline" });
+  expect((await c.post("/eval", { annotation_ids: [ann.body.id] })).status).toBe(200);
+  const stored = JSON.parse((c.db.prepare("select detail_json from eval_results").get() as Obj).detail_json);
+  expect(stored.memory_ids).toEqual(expect.arrayContaining(earlier));
+  const arms = c.db.prepare("select id from requests where purpose = 'dashboard.eval' order by seq").all() as Obj[];
+  expect([stored.with_memory.request_id, stored.without_memory.request_id].sort()).toEqual(arms.map((r) => r.id).sort());
+});

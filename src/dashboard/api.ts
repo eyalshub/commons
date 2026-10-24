@@ -2,7 +2,7 @@ import { z } from "zod";
 import { previewSearch } from "../context.ts";
 import { exportAnnotations } from "../eval.ts";
 import type { DashboardDeps } from "./http.ts";
-import { metric, METRICS, splitPairs } from "./metrics.ts";
+import { metric, METRICS, share, splitPairs } from "./metrics.ts";
 import { contextDeps, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
@@ -81,13 +81,14 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     get("/inbox", () => {
       const w = q.rangeWindow("7d", deps.config.timezone);
       const r = { from: w.from, to: w.to, tz: w.tz };
+      const read = share(db()); // the warnings and the split pairs from the same rows
       return {
         ...q.inbox(db()),
         threshold_breaches: Object.keys(METRICS).flatMap((name) => {
-          const v = metric(db(), name, r, undefined, deps.config.dashboard.thresholds);
+          const v = metric(db(), name, r, undefined, deps.config.dashboard.thresholds, read);
           return v.warn ? [{ name, ...v }] : [];
         }),
-        conversation_splits: splitPairs(db(), w),
+        conversation_splits: read(splitPairs, w),
       };
     }),
     get("/conversations", (_, query) => {
@@ -181,7 +182,8 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       );
       const w = q.rangeWindow(p.range, p.tz);
       const r = { from: w.from, to: w.to, tz: w.tz };
-      return { range: r, group: p.group ?? null, metrics: Object.fromEntries(p.names.map((n) => [n, metric(db(), n, r, p.group, deps.config.dashboard.thresholds)])) };
+      const read = share(db()); // one read per row source and window for all the names
+      return { range: r, group: p.group ?? null, metrics: Object.fromEntries(p.names.map((n) => [n, metric(db(), n, r, p.group, deps.config.dashboard.thresholds, read)])) };
     }),
   ];
 }

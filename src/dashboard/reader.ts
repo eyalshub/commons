@@ -66,7 +66,8 @@ export function startReader(dbPath: string, deps: { config: Config; catalog: Cat
 
 if (!isMainThread && workerData?.commonsReader) {
   const db = new DatabaseSync(workerData.commonsReader as string, { readOnly: true });
-  db.exec("pragma busy_timeout = 5000");
+  // a 64 MB page cache (SQLite's default is 2 MB): the joins of a window read (request_meta, conversations) then stay in memory between calls
+  db.exec("pragma busy_timeout = 5000; pragma cache_size = -65536");
   const config = workerData.config as Config;
   // only db, config and catalog are read by the GET routes the reader answers (memories/preview stays on the main thread)
   const routes = new Map(readRoutes({ config, catalog: new Catalog(config), db } as DashboardDeps).map((r) => [r.path, r]));
