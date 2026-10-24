@@ -8,6 +8,7 @@ import { Catalog } from "../../src/catalog.ts";
 import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
+import { startReader, type Reader } from "../../src/dashboard/reader.ts";
 import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
@@ -156,6 +157,7 @@ export async function startCommons(
     requireToken?: boolean;
     uiDir?: string; // M6: mount the dashboard as serve does, serving this directory
     worker?: WorkerDeps; // M6 stage 3b: the dashboard's reflection deps
+    reader?: Reader; // M6 stage 3c: the dashboard's reader; by default a file db gets one, as serve does, and :memory: reads inline
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -196,7 +198,12 @@ ${m.content}`) : null);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
   let dashboard: Dashboard | undefined;
-  if (opts.uiDir) deps.dashboard = dashboard = createDashboard({ config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id, ...(opts.worker ? { worker: opts.worker } : {}) });
+  const file = (db.prepare("select file from pragma_database_list where name = 'main'").get() as { file: string }).file;
+  const reader = opts.reader ?? (opts.uiDir && file ? startReader(file, { config, catalog: deps.catalog }) : undefined);
+  if (opts.uiDir)
+    deps.dashboard = dashboard = createDashboard({
+      config, catalog: deps.catalog, db, store, memory: memories, event: sink.event, port, uiDir: opts.uiDir, runId: run.id, ...(opts.worker ? { worker: opts.worker } : {}), ...(reader ? { reader } : {}),
+    });
   return {
     base: `http://127.0.0.1:${port}`,
     port,
@@ -213,6 +220,7 @@ ${m.content}`) : null);
     async close() {
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
+      await reader?.close();
       await mock.close();
       rmSync(dir, { recursive: true, force: true });
     },

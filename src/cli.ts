@@ -11,6 +11,7 @@ import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf, type ContextDeps } from "./context.ts";
 import { createDashboard } from "./dashboard/http.ts";
+import { startReader } from "./dashboard/reader.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
 import { runEval } from "./eval.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
@@ -147,12 +148,15 @@ function serve(): void {
   };
   const server = createServer(deps);
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
+  // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (ง4)
+  const reader = startReader(dbPath, { config, catalog });
+  server.on("close", () => void reader.close());
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     if (worker) startWorker(worker);
     const port = (server.address() as AddressInfo).port;
     // the dashboard lives on this listener only (ยง10.1); its Host check needs the bound port
     deps.dashboard = createDashboard({
-      config, catalog, db, store, memory: context.store, event: sink.event, port, runId, ...(dashboardWorker ? { worker: dashboardWorker } : {}),
+      config, catalog, db, store, memory: context.store, event: sink.event, port, runId, reader, ...(dashboardWorker ? { worker: dashboardWorker } : {}),
       uiDir: fileURLToPath(new URL("../ui", import.meta.url)),
     });
     console.log(

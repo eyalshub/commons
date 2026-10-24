@@ -11,10 +11,12 @@ import type { WorkerDeps } from "../memory/worker.ts";
 import type { RecordStore } from "../record.ts";
 import { writeRoutes } from "./actions.ts";
 import { ApiError, Download, readRoutes, type Route } from "./api.ts";
+import type { Reader } from "./reader.ts";
 
 export type DashboardDeps = {
   config: Config; catalog: Catalog; db: DatabaseSync; store: RecordStore; memory: MemoryStore;
   event: (e: EventInput) => void; port: number; uiDir: string; worker?: WorkerDeps; runId: string;
+  reader?: Reader; // stage 3c: GETs run on it, off the request path; without one (a :memory: db) they run inline
 };
 export type Dashboard = { handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>; oneTimeToken(): string };
 
@@ -79,6 +81,8 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
   const routes = compile([...readRoutes(deps), ...writeRoutes(deps)]);
   let token: Buffer | null = null; // sha256 of the one valid token
   const tokenFile = join(resolve(deps.config.data_dir), "dashboard.token");
+  const dbFile = (deps.db.prepare("select file from pragma_database_list where name = 'main'").get() as { file: string }).file; // "" for :memory:
+  const walBytes = () => statSync(`${dbFile}-wal`, { throwIfNoEntry: false })?.size ?? 0;
 
   /** A fresh one-time token, also written to data_dir/dashboard.token for `commons dashboard`; any earlier token stops working. */
   const oneTimeToken = () => {
@@ -132,7 +136,10 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
     const start = performance.now();
     try {
       const body = method === "POST" ? await readJson(req) : undefined;
-      const out = await found.route.handle(found.params, query, body);
+      // memories/preview writes its embedding row and calls a model: it stays here with the POSTs
+      const out = deps.reader && method === "GET" && found.route.path !== "/memories/preview"
+        ? await deps.reader.read(found.route.path, found.params, query.toString())
+        : await found.route.handle(found.params, query, body);
       if (out instanceof Download)
         send(res, 200, { "content-type": out.contentType, "cache-control": "no-store", ...(out.filename ? { "content-disposition": `attachment; filename="${out.filename}"` } : {}) }, out.body);
       else json(res, 200, out);
@@ -147,7 +154,7 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
       const ms = Math.round(performance.now() - start);
       const code = `${method} ${found.route.path}`;
       const budget = found.route.path === "/overview" ? OVERVIEW_BUDGET_MS : BUDGET_MS;
-      deps.event({ kind: "dashboard.timing", code, json: { ms } });
+      deps.event({ kind: "dashboard.timing", code, json: dbFile ? { ms, wal_bytes: walBytes() } : { ms } });
       if (ms > budget) deps.event({ kind: "dashboard.slow_query", code, json: { ms, budget } });
     }
   }
