@@ -1,12 +1,13 @@
-# Module notes: dashboard metrics (M6 stage 3a)
+# Module notes: dashboard metrics (M6 stages 3a and 3c)
 
-Files: `src/dashboard/metrics.ts` (row SQL shared with `src/dashboard/queries.ts`). Tests: `test/metrics.test.ts` (14), plus the `metrics` route in `test/dashboard-api.test.ts`. Plan: Task 13 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §8, §6.2, §13, the `memory_baseline` spec-change table; module docs `evidence.md` §5–6, `profiles.md` §5–6, `dashboard-api.md`.
+Files: `src/dashboard/metrics.ts` (row SQL shared with `src/dashboard/queries.ts`). Tests: `test/metrics.test.ts` (17), plus the `metrics` route and the query counter in `test/dashboard-api.test.ts`; the golden values `test/fixtures/metrics-stage3a.json`. Plan: Task 13 and stage 3c (Tasks 16b, 16c) of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §8, §6.2, §13, the `memory_baseline` spec-change table; module docs `evidence.md` §5–6, `profiles.md` §5–6, `dashboard-api.md`.
 
 ## 1. What it does
 
 Every §8 metric is one function `(db, range, group?) → MetricValue`: a row query over the evidence tables that reads `requests` only through a covering index (`requests_window`, `requests_conversation`, schema v2; never a body column, never `delta_json`) and a pure reduction of those rows, with "n/a" and a reason when it cannot be computed.
 Grouping by engine version, profile, model or project runs the same reduction over each key's rows; costs come from each row's engine-run price snapshot.
 Each metric with a §8 Warn column carries `warn`, compared with `DEFAULT_THRESHOLDS` or `config.dashboard.thresholds`; `metric()` caches results for 60 s.
+Stage 3c: one dashboard call reads each row source once per window (`share`), whatever the number of metrics, group keys and warning windows; on the reader's connection the request-window sources come from closed hours kept in memory (`dashboard-api.md` §2).
 
 ## 2. What it exports, and who uses it
 
@@ -15,8 +16,9 @@ Each metric with a §8 Warn column carries `warn`, compared with `DEFAULT_THRESH
 - `type MetricValue = { value: number | null; reason?: string; groups?: Record<string, number | null>; warn?: boolean }`. `reason` is set when `value` is null. `groups`: with a `group`, one value per key (rows without the key under `(none)`; a key whose rows do not apply is `null`); without one, the metric's own split, where §8 names one: `overhead_spend_usd` by purpose, `unknown_cost_rows` by reason (`no_price`, `null_usage`, and `error` rows listed apart), `cache_read_share` by model, `commons_added_ms_p95` parts (`identity`, `route`, `context`), `error_rate` by owner, `context_status_split` and `save_outcome_mix` shares, `reflection_failure_rate` (`parse`, `save`, `call`, `partial`), `flag_rate` per label, `memory_baseline_win_rate` (`better`, `worse`, `extra_input_tokens`). `warn` is present only on metrics with a threshold.
 - `METRICS: Record<string, (db, r, group?) => MetricValue>`: exactly the 33 §8 names, warnings at the defaults.
 - `DEFAULT_THRESHOLDS`: `overhead_spend_usd` 0.15 (overhead / agent), `unknown_cost_rows` 0, `cache_read_share` 10 (points lost by a model), `cache_breaks` 0 (per day), `upstream_ttfb_ms_p95` 1.5 (× 30-day median), `commons_added_ms_p95` 300, `embed_timeout_rate` 0.1, `error_rate` 0.005 (owner commons), `context_status_split` 0.1 (timeout + error), `judge_silent_rate` 0.1, `reflection_failure_rate` 0.05 (parse), `memory_baseline_win_rate` 0 ((worse − better) / judged), `memory_correction_rate` 0.2, `unassigned_queue` 20, `stale_open_turns` 0, `unjoined_tool_call_share` 0.01, `translation_fault_rate` 0.005, `conversation_splits` 0, `dashboard_api_ms_p95` 150. Warn when the checked number is **over** the threshold.
-- `metric(db, name, r, group?, thresholds?)`: `thresholds` over the defaults, cached per database and `(name, from, to, tz, group, thresholds)` for 60 s; an unknown name throws.
-- `splitPairs(db, window)`: the §6.2 split pairs `{ b, a, kind: "trimmed" | "key_change", profile, project }`; `REQUEST_PATH_CODES`.
+- `metric(db, name, r, group?, thresholds?, read?)`: `thresholds` over the defaults, cached per database and `(name, from, to, tz, group, thresholds)` for 60 s; an unknown name throws. `read` (stage 3c) is the call's `share(db)`: pass the same one to every metric of a call (`api.ts` does for `metrics` and `inbox`); omitted, the metric gets its own.
+- `share(db): Read` and `type Read = (source, window) => rows` (stage 3c): memoizes each row source per `(source function, fromIso, toIso)` for the life of one call. Sources never change the rows they return (the definitions only filter them), so metrics, their group keys and their warning windows can share one array. `METRICS[name]` uses a fresh one per call.
+- `splitPairs(db, window)`: the §6.2 split pairs `{ b, a, kind: "trimmed" | "key_change", profile, project }` (a `Read` source: `read(splitPairs, w)`); `REQUEST_PATH_CODES`.
 - Users: `api.ts` (`GET metrics?names&range&tz&group` → `{ range, group, metrics: { name: MetricValue } }` with `config.dashboard.thresholds`; `GET inbox` threshold breaches over 7 days and split pairs; `GET settings` `dashboard_api_ms_p95` over 30 days).
 
 Definitions as built (rows in `[from 00:00, to + 1 00:00)` of `tz`; "client row" = `origin = 'client'`; "agent row" = client, `purpose is null`, not `count_tokens`; percentiles are nearest-rank):
@@ -61,17 +63,23 @@ Definitions as built (rows in `[from 00:00, to + 1 00:00)` of `tz`; "client row"
 - **`embed_timeout_rate` is the request path only:** embedding rows in `cv_commons` (the CLI) and `cv_dashboard` (preview, eval; review round 1) stay overhead and are left out.
 - **Unknown cost** is never 0 in a value: an unknown row adds nothing to a spend sum and is counted by `unknown_cost_rows`; a spend over rows that are all unknown is 0, over no rows n/a.
 
+Stage 3c (Tasks 16b, 16c; no definition changed, the golden test holds every value):
+- **`share` is a function, not the plan's `Window` object**: `Window` already names the time window in `queries.ts`; a memo keyed by the source function lets a definition's `reduce` read another window (`cache_read_share`'s previous one, `upstream_ttfb_ms_p95`'s 30 days) or a derived source (`prevShares`, `ttfbMedian`) once per call, not once per group key.
+- **`stale_open_turns` reads the open turns only** (partial index `turns_open`): the value is the same, but with a `group` a key that has no open turn is now absent where it showed 0. This is the one difference from the stage 3b answers; the golden test drops those zero keys and says so.
+- **Bounded scans:** `conversation_splits` reads the B conversations through `conversations_first_at` and every A candidate in one read through `conversations_last_at` (by profile, in index order), and hashes each conversation's prompts once per call (30 days at §11.1 scale: 33.7 s → 0.5 s); the baseline pool starts from `context_items_injected`; `first_message_collisions` uses `conversation_meta(profile, first_text_hash)`. The indexes are `DASHBOARD_INDEXES` in `src/db.ts`, created on every open (no schema version).
+- **Cheaper, same arithmetic:** spends and `unknown_cost_rows` look prices up per row (`costLookup`, a row's price memoized by the row) instead of building a Map; `error_rate` keeps the request rows as they are (events carry `src: "event"`); `cache_breaks` sorts by code units (only the order inside a conversation counts); `percentile` sorts a `Float64Array` when every value is a number (a null keeps the comparator, so the answer is unchanged).
+
 ## 4. How to test
 
 ```bash
 npx vitest run test/metrics.test.ts
 ```
 
-Prints `Tests  15 passed (15)`. `build()` writes one database by hand (two engine runs with different sonnet prices, NULL usage, an unpriced model, errors, a side call, own calls including request-path embeddings and a reported judge cost, turns, context items, tool calls, events, decisions, reflection runs, audit rows from real `MemoryStore` calls, split and colliding chats, flags, eval results); every expected value is computed in a comment beside its assertion. The empty-database test asserts all 33 names, each n/a with a reason. `npm test` for the whole suite (524).
+Prints `Tests  17 passed (17)`. `build()` writes one database by hand (two engine runs with different sonnet prices, NULL usage, an unpriced model, errors, a side call, own calls including request-path embeddings and a reported judge cost, turns, context items, tool calls, events, decisions, reflection runs, audit rows from real `MemoryStore` calls, split and colliding chats, flags, eval results); every expected value is computed in a comment beside its assertion. The empty-database test asserts all 33 names, each n/a with a reason. Stage 3c adds the golden test (every metric, ungrouped and by each group, 7 days UTC and 30 days Asia/Jerusalem, equal to `test/fixtures/metrics-stage3a.json`, written by the stage 3b code) and the rollup equivalence test (every metric, Overview, cost by each group, models and errors with kept hours equal to the plain reads, over UTC, Asia/Jerusalem across the spring change and Asia/Kolkata's half-hour days; a row written late into a kept hour is read again). `npm test` for the whole suite (550).
 
 ## 5. Known limits
 
-- **Volume, not body size, is the cost.** Every `requests` read is a covering-index seek or a single row by id (the EXPLAIN tests in `dashboard-api.test.ts` and the bench hold it). Each metric still runs its own query over its window, so `metrics` and `inbox` (every metric's warning) are slow on a cold cache; the §11.1 numbers are in `dashboard-api.md` §4.
+- **Volume, not body size, is the cost.** Every `requests` read is a covering-index seek or a single row by id (the EXPLAIN tests in `dashboard-api.test.ts` and the bench hold it). Since stage 3c a call reads each source once, but the metrics are still reductions of rows: at §11.1 scale a cold `metrics` (30 days, by profile) or `inbox` takes seconds of JS and of the sources that are not kept by hour (decisions, runs, turns with their status, tool calls, audit rows, flags, events of `error_rate`); the 60 s cache serves the calls after it. The numbers are in `dashboard-api.md` §4.
 - **`stale_open_turns` uses the wall clock**, so it is the only metric whose value changes without new rows.
 - **`cache_read_share` with mixed kinds has no single value**; a group whose rows mix kinds (e.g. `group=version`) is null too. Rows of kind `unknown` (pre-M6, not in the catalog) are left out.
 - **`conversation_splits` without a turn**: a chat whose first request opened no turn (a side call recorded first) cannot be judged mid-history and is never a `key_change` split.

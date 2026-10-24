@@ -1,24 +1,29 @@
-# Module notes: dashboard HTTP, read and write API, spend cap (M6 stages 3a and 3b)
+# Module notes: dashboard HTTP, read and write API, spend cap (M6 stages 3a, 3b and 3c)
 
-Files: `src/dashboard/http.ts`, `src/dashboard/spend.ts`, `src/dashboard/api.ts`, `src/dashboard/queries.ts`, and from stage 3b `src/dashboard/actions.ts`, `src/dashboard/own.ts`, `src/dashboard/rebuild.ts`; the mount in `src/server.ts`; `serve` and the `dashboard` command in `src/cli.ts`; `scripts/bench-dashboard.ts` (`npm run bench:dashboard`). Tests: `test/dashboard-security.test.ts` (7), `test/dashboard-api.test.ts` (10), `test/dashboard-actions.test.ts` (8), one in `test/cli.test.ts`; helpers `test/helpers/seed.ts`, `test/helpers/plans.ts` (stage 3b: the query-plan check shared with the bench), `test/helpers/mock-upstream.ts` (`uiDir`, and from 3b `worker`). Plan: Tasks 11–12 and 14–16 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §7.2, §9.2–9.5, §10, §11, §13. Metrics: `metrics.md`; eval, rebuild and preview search: `eval.md`.
+Files: `src/dashboard/http.ts`, `src/dashboard/spend.ts`, `src/dashboard/api.ts`, `src/dashboard/queries.ts`, from stage 3b `src/dashboard/actions.ts`, `src/dashboard/own.ts`, `src/dashboard/rebuild.ts`, from stage 3c `src/dashboard/reader.ts` and `DASHBOARD_INDEXES` in `src/db.ts`; the mount in `src/server.ts`; `serve` and the `dashboard` command in `src/cli.ts`; `scripts/bench-dashboard.ts` (`npm run bench:dashboard`). Tests: `test/dashboard-security.test.ts` (7), `test/dashboard-api.test.ts` (12), `test/dashboard-actions.test.ts` (9), `test/dashboard-reader.test.ts` (3, stage 3c), one in `test/cli.test.ts`; helpers `test/helpers/seed.ts`, `test/helpers/plans.ts` (stage 3b: the query-plan check shared with the bench), `test/helpers/mock-upstream.ts` (`uiDir`, and from 3b `worker`). Plan: Tasks 11–12, 14–16 and 16a–16c (stage 3c) of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §4 (anti-goal), §7.2, §9.2–9.5, §10, §11, §13. Metrics: `metrics.md`; eval, rebuild and preview search: `eval.md`.
 
 ## 1. What it does
 
 `commons serve` mounts the dashboard under `/_commons/` on its 127.0.0.1 listener: Host pinned to `127.0.0.1:<port>` / `localhost:<port>`, a one-time token traded for an in-memory session cookie, writes only as JSON from the dashboard's own origin, the §10.5 headers on every response, static files from `ui/`.
 `/_commons/api/v1/` answers every GET of §9.2 from the evidence tables, validated with zod, lists by `(at, id)` cursor, never reading a body column outside `requests/:id`, `requests/:id/forwarded` and the export; and every POST of §9.3 through the CLI's own store functions, reflection, compare and eval.
 `spend.ts` holds the daily spend cap (D5) with each action's estimate, and the day arithmetic in a time zone that the API and metrics share.
+Stage 3c: every GET except `memories/preview` runs on a `worker_threads` worker with its own read-only connection (`reader.ts`), so a slow read never holds a model call (§4); that connection keeps the rows of closed UTC hours in memory, so a window route reads only what is new.
 
 ## 2. What it exports, and who uses it
 
 From `src/dashboard/http.ts` (used by `cli.ts` `serve`, `startCommons`):
-- `type DashboardDeps = { config, catalog, db, store: RecordStore, memory: MemoryStore, event, port, uiDir, worker?, runId }` (as pinned).
+- `type DashboardDeps = { config, catalog, db, store: RecordStore, memory: MemoryStore, event, port, uiDir, worker?, runId, reader? }` (as pinned, plus `reader?: Reader` from stage 3c: with one, every GET but `memories/preview` goes to it; without one, a `:memory:` database, they run inline).
 - `type Dashboard = { handle(req, res): Promise<boolean>; oneTimeToken(): string }`; `createDashboard(deps): Dashboard`.
   - `handle` returns `false` for any path that is not `/_commons` or under `/_commons/` (the server then runs the gateway). Order: Host check (403) → API (`/_commons/api/v1/…`): method GET/POST only (405); POST needs `Content-Type: application/json` and `Origin === "http://" + Host` (403); the session cookie (401); the route (404); zod and missing rows as `ApiError` (400/404/409 …, body `{ error }`); any other throw → 500 plus an `error` event `dashboard.failed`. Non-API: GET only; `/_commons` → 308 to `/_commons/`; `/_commons/?t=<token>` → a valid token sets `commons_session=<random>; HttpOnly; SameSite=Strict; Path=/_commons` and 303 to `/_commons/`, a used or stale one is 401; anything else is a static file of `uiDir` (`index.html` for `/_commons/`; a path outside `uiDir` after decoding, `..`, `%2e%2e`, `..%5c`, is 403; a directory or a missing file 404).
   - Every response under `/_commons/` carries the §10.5 CSP, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`; API responses `Cache-Control: no-store`. A `Download` answer is sent with its content type and, with a filename, `Content-Disposition: attachment`.
-  - Each API call emits `{ kind: "dashboard.timing", code: "<METHOD> <route path>", json: { ms } }`; over 150 ms (`/overview` 300 ms) also `dashboard.slow_query` with `{ ms, budget }`.
+  - Each API call emits `{ kind: "dashboard.timing", code: "<METHOD> <route path>", json: { ms } }` (on a file database also `wal_bytes`, the size of `<db>-wal`, stage 3c), written by the main thread; over 150 ms (`/overview` 300 ms) also `dashboard.slow_query` with `{ ms, budget }`. A reader that stopped answers 503 `the dashboard reader stopped: …` with the usual headers.
   - `oneTimeToken()` mints a token (24 random bytes, base64url), keeps only its sha256 (compared with `timingSafeEqual`), retires the previous one, and writes it to `data_dir/dashboard.token` (mode 0600; the profile ACL on Windows, §10.2). A successful exchange mints the next one, so the file always holds an unused token.
 - `ServerDeps.dashboard?: Dashboard` (`src/server.ts`): read per request; a URL starting with `/_commons` goes to `handle` first. With no dashboard, or for any other path, the gateway runs exactly as before.
 - `cli.ts`: `serve` creates the dashboard after `listen` (its Host check needs the bound port), `uiDir` = `<repo>/ui`, and prints `dashboard (a one-time link; commons dashboard prints a fresh one):` with `http://127.0.0.1:<port>/_commons/?t=<token>`. `commons dashboard [--config path]` prints the same URL from `data_dir/dashboard.token` and `config.port`; exit 1 `no dashboard token: start commons serve first`, exit 2 with a positional.
+
+From `src/dashboard/reader.ts` (stage 3c; used by `cli.ts` `serve` and `test/helpers/mock-upstream.ts`):
+- `type Reader = { read(route, params, query): Promise<unknown>; close(): Promise<void> }`; `startReader(dbPath, { config, catalog }): Reader` (as pinned). The worker opens `dbPath` read-only (`busy_timeout` 5 s, a 64 MB page cache, `keepHours`), builds `readRoutes` from the config (the `Catalog` is rebuilt there: a class does not cross `postMessage`) and answers one message per call: the route's value, a `Download` (rebuilt on the main thread), an `ApiError` (the same status and message) or another throw (an `Error` with its message, so `http.ts` answers 500 and writes `dashboard.failed`). The worker is started on the first read and `unref`'d; when it dies (its database cannot be opened, a crash) every pending read fails with `ApiError(503)` and the next read starts a new one. `close()` fails what is pending with 503, terminates the worker, and later reads are 503 `the dashboard reader is closed`.
+- `serve` starts it on `data_dir/commons.db` before listening and closes it on the server's `close`; `startCommons` (tests, bench) starts one when the database is a file and the dashboard is mounted, or takes `reader` from its options, and closes it with the server.
 
 From `src/dashboard/spend.ts` (used by Stage 3b's spending routes, the API and metrics):
 - `spentToday(db, timeZone, now?): number`: Σ known cost of `origin = 'commons'` rows dated today in `timeZone` whose purpose starts with `DASHBOARD_PURPOSE` (`"dashboard."`) or whose conversation is `DASHBOARD_CONVERSATION` (`"cv_dashboard"`); priced from each row's run snapshot; an unpriced embedding row counts `EMBED_BOUND_USD` ($0.001), any other unknown-cost row (a failed call, its usage dropped) adds nothing (§3).
@@ -45,16 +50,17 @@ From `src/dashboard/actions.ts` (stage 3b; `http.ts` compiles it with `readRoute
 
 From `src/dashboard/own.ts` (stage 3b): `ownCalls(deps, conversationId = cv_dashboard)` (own-call deps; outside `cv_dashboard` with `purposePrefix: "dashboard."`), `embedder(deps, timeoutMs)` and `judgeOf(deps)` (only with their provider's key, as the CLI decides), `contextDeps(deps)` (the request path's: `inject_limit`, 300 ms, `REQUEST_EMBED_MS`), `spendRefusal(deps, parts)`, `logOf`, `todayOf`.
 
-From `src/dashboard/queries.ts` (the SQL; used by `api.ts` and `metrics.ts`): `PROFILE_SQL`, `ROW_JOINS`, `TURN_START_JOIN`, `Window`, `windowOf(from, to, tz)`, `rangeWindow(range, tz, now?)`, `percentile(values, p)` (nearest rank), `promptSize`, `isCacheBreak(prev, cur)`, `encodeCursor` / `decodeCursor`, `costOf(rows)`, `windowRows`, `turnStarts`, `isoWeek(now?)`, `baselineSample(db, now?)`, and one function per route (`overview`, `inbox`, `listConversations`, `conversationDetail`, `requestDetail`, `requestBodies`, `listMemories`, `memoryDetail`, `listReflectionRuns`, `reflectionRunDetail`, `cost`, `models`, `compareGroup`, `errors`, `listAnnotations`, `evalRuns`, `evalRun`, `storage`, `settings`). Stage 3b moved `exportAnnotations` to `src/eval.ts`, where the plan pins it.
+From `src/dashboard/queries.ts` (the SQL; used by `api.ts` and `metrics.ts`): `PROFILE_SQL`, `ROW_JOINS`, `TURN_START_JOIN`, `Window`, `windowOf(from, to, tz)`, `rangeWindow(range, tz, now?)`, `percentile(values, p)` (nearest rank), `promptSize`, `isCacheBreak(prev, cur)`, `encodeCursor` / `decodeCursor`, `costOf(rows)`, `costLookup(rows)` (stage 3c: the same figures as a per-row lookup), `windowRows` (now also `model` = served_model), `turnStarts`, `isoWeek(now?)`, `baselineSample(db, now?)`,
+stage 3c's hours: `keepHours(db)` (the reader calls it on its connection), `byHour(db, source, countSql, read, window)` and `REQUESTS_PER_HOUR` (a window source read through the kept hours: `windowRows`, `turnStarts`, the `errors` route's events, `below_floor_share`'s items), and one function per route (`overview`, `inbox`, `listConversations`, `conversationDetail`, `requestDetail`, `requestBodies`, `listMemories`, `memoryDetail`, `listReflectionRuns`, `reflectionRunDetail`, `cost`, `models`, `compareGroup`, `errors`, `listAnnotations`, `evalRuns`, `evalRun`, `storage`, `settings`). Stage 3b moved `exportAnnotations` to `src/eval.ts`, where the plan pins it.
 
 What the main answers hold:
 - `overview`: `spend { agent, side, overhead, unknown_rows }`; `profiles[<profile>] = { requests, turns, cost, context: { ok, cached, empty, timeout, error, skipped }, open_flags }` (D1: `agent`, `librechat`, `openwebui` side by side, plus `commons` for `cv_commons` own calls); `top_conversations` (10 by cost); `inbox_count`; `storage`.
 - `inbox`: `unassigned`, `open_annotations`, `new_error_codes` (first seen this ISO week), `ui_memory` (conversations with `ui_memory` requests this week), `parked` (`last_failure = 'save'`), `baseline_sample`, and from Task 13 `threshold_breaches` (every metric warning over 7 days at the configured thresholds) and `conversation_splits` (the pairs).
-- `conversations/:id`: `conversation` (row + meta), `turns[]` each with its `requests[]`, `unturned[]` (side calls, own calls, count_tokens, failures), `tool_calls`, `reflection_runs`, `events`. Each request: timeline columns and its meta, `context_status`, `cost` / `cost_reported` / `cost_unknown_reason`, `cache_break`, `context_items[]` (with `memory_title`, `memory_state`, `memory_deleted`), `error` (its error event).
+- `conversations/:id[?cursor&limit]`: `conversation` (row + meta), `turns[]` each with its `requests[]`, `unturned[]` (side calls, own calls, count_tokens, failures), `tool_calls`, `reflection_runs`, `events`, and (stage 3c) `next`. The timeline is paged by seq, `limit` requests a page (default 50, at most 200): `turns`, `unturned` and `tool_calls` hold the page's requests (a turn split across pages shows on each with its part; a turn without a request on the page is left out), `next` is the cursor of the page's last seq (`null` on the last page); `reflection_runs` and `events` (500) are the conversation's on every page. A cursor that is not one this route returned is 400. Each request: timeline columns and its meta, `context_status`, `cost` / `cost_reported` / `cost_unknown_reason`, `cache_break`, `context_items[]` (with `memory_title`, `memory_state`, `memory_deleted`), `error` (its error event).
 - `requests/:id`: the same request plus `delta`, `request_body` / `response_body` as `{ text, truncated, length }` cut at 1 MiB, `events`, `tool_calls`; `?full=1`: `{"request":…,"response":…}` as an attachment `<id>.json`.
 - `memories/:id`: `memory` (no embedding blob; `has_embedding`, `source`), `deleted`, `chain`, `audit` (with source and parsed before/after), `decisions`, `source_conversation`, `injected`, `below_floor`. A deleted memory with audit rows answers 200 with `memory: null, deleted: true`.
 - `cost`: `groups[{ key, agent, side, overhead, unknown_rows, total, reported, priced }]` and `unknown[{ request_id, at, model, reason: no_price | null_usage | error }]` (first 200).
-- `settings`: config with `key` / `token` booleans only, engine runs, every table's rows, `storage`, `dashboard_api_ms_p95`; with `?sizes=1` also each table's bytes (`dbstat`, when compiled in), else `bytes: null`.
+- `settings`: config with `key` / `token` booleans only, engine runs, every table's rows (kept 60 s per connection, stage 3c), `storage`, `dashboard_api_ms_p95`; with `?sizes=1` also each table's bytes (`dbstat`, when compiled in), else `bytes: null`.
 - `requests/:id/forwarded` (3b): the rebuilt body as JSON (`eval.md`); 404 for an unknown request, 409 with the reason when it cannot be rebuilt (`store_bodies` not full, an embedding row, a catalog change).
 - `memories/preview?q&project` (3b): `{ items }`, the request path's hits then up to 8 below-floor rows, each with `injected` (false below the floor) and `has_embedding` instead of the vector; 504 when the search misses the 300 ms budget.
 - `eval/runs/:id` (3b): a `memory_baseline` result without a verdict shows `detail: { label, model, a, b }` only; the two arm rows themselves are blind until then in every timeline and in `requests/:id` (no body, usage, cost, duration; `hidden` names why), and their `forwarded` is 409 (review round 1).
@@ -88,73 +94,82 @@ Stage 3b:
 - **`settings` table sizes only with `?sizes=1`** (carried point): `dbstat` walks every page (1.8 s at 600 MB), so a Settings load reads row counts only and the page asks for sizes on demand.
 - **The two read routes stage 3a left** (`requests/:id/forwarded`, `memories/preview`) are in `readRoutes`; `test/dashboard-security.test.ts` and `test/dashboard-api.test.ts` were edited for them (the forwarded route's seeded id, the preview's `q`), and the security test's empty POST now gets 400 from the route's validation where it got 404.
 
+Stage 3c:
+- **The reader is a worker thread, not a process**, with its own connection: SQLite's WAL lets it read while serve writes, and a synchronous query there blocks only the worker. `memories/preview` stays on the main thread (it writes its embedding row and calls a model, like the POSTs); timing events are still written by the main thread. A worker that dies is replaced on the next read rather than restarting serve: the gateway never depended on it.
+- **"Rollups" keep rows, not sums** (Task 16c, which applied: 16a and 16b left Overview 30 d at 27 s cold, metrics 30 d by profile at 28 s). The plan asks for hourly UTC rollups, lazy, closed hours only, the open hour live, exact sums and counts, p95 exact. `keepHours` does that with the rows themselves: each closed hour is the window query over `[hour, hour + 1)`, kept in the reader's memory and concatenated in time order, so every route and metric runs its one definition over the same rows in the same order (the equivalence test checks every answer byte for byte), where aggregates would need a second definition of each figure (and a Kolkata day does not fall on hour edges). Kept: an hour that closed over an hour ago (a request row is written when it ends); the open hours and a window's partial first and last hours are read live. Each call checks every kept hour's row count (`REQUESTS_PER_HOUR`, a covering scan: ~40 ms warm for 30 days) and reads a changed hour again; an hour no call read for 10 minutes is dropped. Rows of those sources never change once written (no column read there is updated later; `turns.status` and annotations, which do change, are read live). Cost: about 260 MB of worker heap at §11.1 scale, and the first call after start reads every hour once (the cold column of §4).
+- **Window routes in one pass**: Overview, cost and models walk the rows once (the same additions in row order that `spendOf` made per group), price through `costLookup`, and sort percentiles as `Float64Array`s; the answers are the stage 3b answers (checked against the 3b code on a seeded database, every range in UTC, Asia/Jerusalem and Asia/Kolkata).
+- **Indexes added on open, no schema version** (`DASHBOARD_INDEXES` in `src/db.ts`): `conversations_first_at`, `conversations_last_at`, `turns_open` (partial), `context_items_injected` (partial), `requests_compare` (partial, covering the timeline's columns: a compare group read no longer scans `requests_conversation`), `events_conversation` and `events_request` (a conversation's and a request's events were scans of every event: `conversations/:id` 1.7 s cold), `conversation_meta_first_text` (`first_message_collisions`). The plan names only the compare-group index; the others bound the scans Task 16b lists or that the bench showed. A first open of a large database builds them once (~5 s at §11.1 scale).
+- **`conversations/:id` pages by seq with the list routes' `cursor` and `limit`** (default 50): the cursor carries the last seq. The cache-break marker compares with the model's previous client row, read from the earlier pages when needed, so markers do not move at a page edge.
+- **The `errors` route orders its events by `(at, id)`** (was `at`): ties among equal instants were in no defined order, and a kept hour must come back in the order the window read gives.
+- **The bench captures query plans inline**: over HTTP the routes' statements run on the reader's connection, which the bench's spy does not see; the request-path load check refreshes Overview (30 d), `inbox` and `metrics` (30 d by profile) in a loop.
+
 ## 4. How to test
 
 ```bash
 npm test
 ```
 
-Stage 3b: `Test Files  33 passed (33)`, `Tests  542 passed (542)` (524 after 3a: Task 14 adds 3 rebuild and 2 context tests, Task 15 adds 8 action tests, 3 eval tests and the schema v3 test, Task 16 the plan test "every metric and list query plan uses an index and no body column (small seed)"). Stage 3a: `Test Files  30 passed (30)` and `Tests  524 passed (524)` (491 before stage 3a: Task 11 adds 7 security tests and 1 cli test, Task 12 adds 7 API tests, Task 13 adds 14 metrics tests; review round 1 adds the EXPLAIN test, the overview profiles test, the warning-window test and the schema v2 migration test). `npm run typecheck` and `npm run check` print nothing after their header; `node -e "import('./src/dashboard/http.ts')"` (and `spend`, `api`, `queries`, `metrics`) prints nothing. The security tests speak raw HTTP (`node:http`), since `fetch` normalises `../` and refuses a custom Host. `seed(db, scale)` builds a coherent history in a few hundred ms at the tests' scale.
+Stage 3c: `Test Files  34 passed (34)`, `Tests  550 passed (550)` (16a adds the 3 reader tests; 16b the query counter, the golden metrics test and the later-turn `memory_baseline` test; 16c the rollup equivalence test and the paging test). Stage 3b: `Test Files  33 passed (33)`, `Tests  542 passed (542)` (524 after 3a: Task 14 adds 3 rebuild and 2 context tests, Task 15 adds 8 action tests, 3 eval tests and the schema v3 test, Task 16 the plan test "every metric and list query plan uses an index and no body column (small seed)"). Stage 3a: `Test Files  30 passed (30)` and `Tests  524 passed (524)` (491 before stage 3a: Task 11 adds 7 security tests and 1 cli test, Task 12 adds 7 API tests, Task 13 adds 14 metrics tests; review round 1 adds the EXPLAIN test, the overview profiles test, the warning-window test and the schema v2 migration test). `npm run typecheck` and `npm run check` print nothing after their header; `node -e "import('./src/dashboard/http.ts')"` (and `spend`, `api`, `queries`, `metrics`, `reader`) prints nothing. The security tests speak raw HTTP (`node:http`), since `fetch` normalises `../` and refuses a custom Host. `seed(db, scale)` builds a coherent history in a few hundred ms at the tests' scale.
 
-### Bench (`npm run bench:dashboard`, Task 16)
+### Bench (`npm run bench:dashboard`, Tasks 16 and 16c)
 
 ```bash
-npm run bench:dashboard                                  # §11.1 scale; seeding takes ~3 min and 2.2 GB
+npm run bench:dashboard                                  # §11.1 scale; seeding takes ~3-4 min and 2.2 GB
 npm run bench:dashboard -- --small                       # 2,000 requests: a quick check
 npm run bench:dashboard -- --keep <file>                 # seed into <file> once, reuse it on later runs
 ```
 
-It seeds `seed()` into a temporary file database, times every route over HTTP (cold, then p95 of 20 calls; 3 calls for a route whose cold call is over 1 s), runs `EXPLAIN QUERY PLAN` on every list and metric statement (`test/helpers/plans.ts`: no body column, every `requests` read through a covering index or one row by id), and replays the claude-code fixture with and without Overview (30 d) refreshed in a loop. It exits 1 on a plan violation or a `commons_ms` p95 rise over 20 ms. Author's machine (Windows 11, Node 24.20), 2026-10-22.
+It seeds `seed()` into a temporary file database and starts Commons on it as serve runs (stage 3c: the GETs on the reader's worker thread), times every route over HTTP (cold, then p95 of 20 calls; 3 calls for a route whose cold call is over 1 s, so their p95 is the slowest of 3), runs `EXPLAIN QUERY PLAN` on every list and metric statement (captured inline, on the bench's own connection; `test/helpers/plans.ts`: no body column, every `requests` read through a covering index or one row by id), and replays the claude-code fixture with and without Overview (30 d), `inbox` and `metrics` (30 d by profile) refreshed in a loop. It exits 1 on a plan violation or a `commons_ms` p95 rise over 20 ms.
 
-**§11.1 scale (100,000 requests, 10,000 large bodies, 2.19 GB): over budget, the run did not complete.** Cold calls of the last full run (the earlier two agree within run-to-run noise: Overview 30 d 6.5–9.6 s, Inbox 62–101 s):
+**Stage 3c at §11.1 scale** (100,000 requests, 10,000 large bodies, 2.20 GB; author's machine: Windows 11, Node 24.20, 7.8 GB of RAM with about 1 GB free, and a `find / -type d -name claude-api` left by another session busy on one core during both runs), 2026-10-24. Two full runs of the same code (commit `perf: dashboard at the spec's scale`), one after the other on the same seeded file; ms, calls in parentheses. "3b cold" is stage 3b's cold call. A route's first ("cold") call after serve starts reads every hour of its window once; the calls after it read the kept hours (§3).
 
-| route | cold ms | budget ms | |
-|---|---:|---:|---|
-| `/overview?range=1d` | 1,580 | 300 | **over** |
-| `/overview?range=7d` | 3,078 | 300 | **over** |
-| `/overview?range=30d` | 8,153 | 300 | **over** |
-| `/inbox` | 66,235 | 150 | **over** |
-| `/conversations` | 358 | 150 | **over** |
-| `/conversations?min_cost=0.01` | 223 | 150 | **over** |
-| `/conversations/cv_seed_1` | 1,109 | 150 | **over** |
-| `/requests/rq_seed_5` (a 200 KB body) | 261 | 150 | **over** |
-| `/requests/rq_seed_5/forwarded` | 20 | 150 | ok |
-| `/memories` | 237 | 150 | **over** |
-| `/memories?q=memory` | 27 | 150 | ok |
-| `/memories/mem_seed_1` | 47 | 150 | ok |
-| `/memories/preview?q=memory` | 48 | 150 | ok |
-| `/reflection/runs` | 14 | 150 | ok |
-| `/reflection/runs/ref_seed_0` | 239 | 150 | **over** |
-| `/cost` | 5,018 | 150 | **over** |
-| `/cost?group=model&range=30d` | 15,714 | 150 | **over** |
-| `/models` | 5,969 | 150 | **over** |
-| `/compare/groups/cg_seed_0` | 1,729 | 150 | **over** |
-| `/errors` | 3,107 | 150 | **over** |
-| `/annotations` | 16 | 150 | ok |
-| `/eval/runs` | 9 | 150 | ok |
-| `/eval/runs/ev_run_seed` | 13 | 150 | ok |
-| `/settings` (no `?sizes=1`) | 2,827 | 150 | **over** |
-| `/metrics` (7 d, all 33) | 39,714 | 150 | **over** |
-| `/metrics?range=30d&group=profile` | > 300,000 | 150 | **over**: Node's 300 s request timeout closed it; the bench stopped there |
+| route | 3b cold | cold (run 1) | p95 (run 1) | cold (run 2) | p95 (run 2) | budget | p95 within budget |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `/overview?range=1d` | 1,580 | 2,274 | 255 (3) | 289 | 101 (20) | 300 | yes |
+| `/overview?range=7d` | 3,078 | 2,171 | 434 (3) | 648 | 274 (20) | 300 | run 2 only |
+| `/overview?range=30d` | 8,153 | 10,577 | 3,543 (3) | 2,793 | 617 (3) | 300 | **no** |
+| `/inbox` | 66,235 | 26,448 | 4,047 (3) | 6,412 | 596 (3) | 150 | **no** |
+| `/conversations` | 358 | 227 | 207 (20) | 79 | 78 (20) | 150 | run 2 only |
+| `/conversations?min_cost=0.01` | 223 | 2,880 | 433 (3) | 184 | 177 (20) | 150 | **no** |
+| `/conversations/cv_seed_1` | 1,109 | 314 | 181 (20) | 310 | 96 (20) | 150 | run 2 only |
+| `/requests/rq_seed_5` (a 200 KB body) | 261 | 379 | 150 (20) | 93 | 121 (20) | 150 | yes |
+| `/requests/rq_seed_5/forwarded` | 20 | 50 | 18 (20) | 13 | 16 (20) | 150 | yes |
+| `/memories` | 237 | 207 | 34 (20) | 35 | 29 (20) | 150 | yes |
+| `/memories?q=memory` | 27 | 38 | 42 (20) | 29 | 34 (20) | 150 | yes |
+| `/memories/mem_seed_1` | 47 | 33 | 22 (20) | 25 | 20 (20) | 150 | yes |
+| `/memories/preview?q=memory` (main thread) | 48 | 52 | 22 (20) | 39 | 21 (20) | 150 | yes |
+| `/reflection/runs` | 14 | 18 | 16 (20) | 15 | 11 (20) | 150 | yes |
+| `/reflection/runs/ref_seed_0` | 239 | 84 | 116 (20) | 65 | 76 (20) | 150 | yes |
+| `/cost` | 5,018 | 440 | 419 (20) | 177 | 186 (20) | 150 | **no** |
+| `/cost?group=model&range=30d` | 15,714 | 3,098 | 518 (3) | 277 | 265 (20) | 150 | **no** |
+| `/models` | 5,969 | 3,381 | 2,439 (3) | 343 | 449 (20) | 150 | **no** |
+| `/compare/groups/cg_seed_0` | 1,729 | 2,572 | 755 (3) | 146 | 187 (20) | 150 | **no** |
+| `/errors` | 3,107 | 744 | 468 (20) | 347 | 345 (20) | 150 | **no** |
+| `/annotations` | 16 | 21 | 20 (20) | 21 | 45 (20) | 150 | yes |
+| `/eval/runs` | 9 | 13 | 11 (20) | 25 | 14 (20) | 150 | yes |
+| `/eval/runs/ev_run_seed` | 13 | 12 | 14 (20) | 9 | 12 (20) | 150 | yes |
+| `/settings` (no `?sizes=1`) | 2,827 | 1,658 | 142 (3) | 1,295 | 112 (3) | 150 | yes |
+| `/metrics` (7 d, all 33) | 39,714 | 5,844 | 232 (3) | 10 | 8 (20) | 150 | run 2 only |
+| `/metrics?range=30d&group=profile` | > 300,000 | 26,869 | 23 (3) | 15,423 | 8 (3) | 150 | yes, from the 60 s cache |
 
-So at this scale the p95 column, the plan check and the request-path load check did not run (the manager stopped further full runs). They passed at `--small` scale (2,000 requests): 95 statements, 27 reads of `requests`, 0 plan violations; `commons_ms` p95 8 ms unloaded, 2 ms with Overview refreshed 80 times; every route's p95 within budget, the cold `/inbox` (246 ms) and `/metrics?range=30d&group=profile` (1,623 ms) over. The query plans are the same at both scales (no `ANALYZE`, so SQLite's choice does not depend on row counts), and the plan test holds them in `npm test`.
+- **Request path (§4 anti-goal): held.** `commons_ms` p95 3 → 3 ms (run 1) and 2 → 2 ms (run 2) with Overview, `inbox` and `metrics` refreshed in a loop during the replay (rise 0, limit 20; 90 requests per phase; the loop completed 3 refreshes while the replay ran, so the worker was computing throughout). Stage 3b could not run this check at this scale.
+- **Query plans:** 96 statements, 27 reads of `requests`, 0 violations (both runs).
+- **Budgets still missed at p95** (recorded, not loosened): Overview 30 d (617 ms at best, budget 300), `inbox` (596 ms, 150), `cost` 7 d (186), `cost` by model 30 d (265), `models` (449), `errors` (345), `conversations?min_cost` (177), `compare/groups/:id` (187). `metrics` meets the budget only from its 60 s cache: a cold call takes 6-27 s (30 d by profile); run 2's `metrics` (7 d) row is a cache hit left by the `inbox` call before it. Run-to-run spread on this machine is up to 5x for the same code.
+- **Why they still miss:** with the rows in memory the time is the JS that reduces them (Overview over 99,000 rows of 30 days: ~0.4-0.5 s warm through the reader alone; `models` sorts three latency lists per model; `errors` and `cost` by day format one local date per row), the per-call check of every kept hour's count (~40 ms for 30 days), and the sources that are not kept (the metrics' decisions, runs, turn statuses, tool calls, audit rows, flags; `conversations?min_cost` prices every conversation's rows by conversation). Cheaper next steps, not built: a local day per kept hour instead of per row (exact when the hour does not cross midnight in the zone), `events indexed by events_request` for a timeline's errors (~25 ms per detail), keeping hours as columns rather than row objects (less JS and GC per call), and the Inbox's warnings computed in the background (stage 3b's proposal).
 
-**Why, and the fix proposed (not built; a plan decision).** Plans are covering, so body size is not the cause; volume is: every window route reads all of its rows (`windowRows`: 100,000 rows over 30 d with five joins) and prices and groups them in JS per call, and each of the 33 metrics runs its own window query, so `metrics` and `inbox` (every metric's warning) do it 33 times, and `group=…` again per key. Because the dashboard runs on serve's event loop, an 8 s Overview stalls the gateway for 8 s: the 20 ms load check would fail at this scale. In order of effect:
-1. **Daily rollups:** a table of per-day sums (requests, tokens, priced cost, errors, context statuses, timing histograms) keyed by day × profile × model × engine version × project, written incrementally by `RecordStore.write` (or rebuilt lazily for days not yet rolled up). Overview, cost, models, errors and most metrics then read ≤ 30 × keys rows instead of 100,000. Percentiles need the histograms.
-2. **Read the window once per call:** one `windowRows` shared by every metric of a `metrics`/`inbox` call, instead of one query per metric; and the Inbox's warnings computed in the background every few minutes, served from memory.
-3. **Dashboard reads off the request path:** run the read API on a `worker_threads` read-only connection (WAL allows it), so a slow query never blocks a client request.
-4. Small ones: an index on `requests(compare_group)` (a covering scan of 100,000 entries today), `settings` row counts from a cached `count(*)` (2.8 s now), `conversations/:id` timelines paged.
+Stage 3b's run (before 16a-16c) did not complete at this scale: `/metrics?range=30d&group=profile` hit Node's 300 s request timeout; its cold calls are the "3b cold" column. At `--small` scale (2,000 requests) every route's p95 is within budget, the cold `/metrics?range=30d&group=profile` 202-316 ms; `commons_ms` p95 8 → 2 ms under load.
 
 ## 5. Known limits
 
-- **Volume, not body size, is what is slow** at §11.1 scale (§4): body size no longer matters (covering indexes); what remains is conversations' cost priced in JS per page, `stale_open_turns` and the baseline pool over all turns, Overview computing per-profile figures from every row of its window, and `metrics` / `inbox` running every metric's own query on a cold cache.
-- **The dashboard shares serve's event loop:** a synchronous query blocks the gateway while it runs. At §11.1 scale an Overview (30 d) blocks it for about 8 s (§4, with the proposed fix).
+- **Eight routes miss their p95 budget at §11.1 scale** (§4, with numbers and the next steps): Overview 30 d, `inbox`, `cost`, `models`, `errors`, `conversations?min_cost`, `compare/groups/:id`; `metrics` only from its 60 s cache. They no longer touch the request path (§4's load check), but the page waits.
+- **The first call after serve starts is cold**: it reads every hour of its window (Overview 30 d: 3-11 s at §11.1 scale), and the kept hours live in the reader's memory only (about 260 MB at that scale; an hour unread for 10 minutes is dropped), so every restart of serve pays it again.
+- **The reader is one worker**: dashboard GETs run one after another on it; a slow one delays the next dashboard call (never a model call). A request written over an hour after its hour closed is still counted: the kept hour's row count changes and it is read again.
 - **A failed dashboard call counts $0** toward the cap: its usage is dropped by design. A provider that bills a timed-out call is undercounted.
 - **Estimates are not costs:** an action that passes the cap with its estimate can still end a few cents over it (cached prompts make the real cost lower than the estimate in practice).
 - **The session lives in memory**: a restart of serve ends every session; the token file left by a stopped serve is stale (its link answers 401).
 - **Timing events are capped like every event** (100 per code per hour per run): a busy route's later calls in an hour are counted in `events.capped` only, so `dashboard_api_ms_p95` samples the first 100.
 - **`requests/:id` cuts at 1 MiB of UTF-8** ending on a character boundary (`length` is the whole body in bytes); JSON escaping can still make the answer a little larger.
-- **`settings.tables[].bytes`** needs SQLite's `dbstat` and `?sizes=1`; without them only row counts show. The table counts are `count(*)` scans.
+- **`settings.tables[].bytes`** needs SQLite's `dbstat` and `?sizes=1`; without them only row counts show. The table counts are `count(*)` scans, kept 60 s (stage 3c), so a count can be up to a minute old.
 - **Conversation `from`/`to` dates are UTC days**; the UI sends instants for a local day.
 - **Error codes without events**: pre-M6 failed rows have no error event, so their `error` is null and their owner `unknown`.
 - **A long action holds its HTTP request open** (a reflection run, an eval of many cases): there is no job queue; the page waits for the answer.
@@ -164,4 +179,5 @@ So at this scale the p95 column, the plan check and the request-path load check 
 - **Stage 4 (UI):** the session is the cookie; every API path is `/_commons/api/v1/<route>`; lists page with `next`; errors are `{ error: "<field>: <why>" }`; costs are `null` when unknown (show "unknown", §7.2). Recorded text in every answer is the stored masked text and must render as text. A POST needs `Content-Type: application/json` and the page's own Origin (the browser sends it for `fetch` with a JSON body).
 - **Stage 5 (Memory):** add, correct, move, delete and restore are the POSTs of §2; show a 409's `error` as is (it names the live memory for a correction of an old value). `GET memories/preview?q&project` answers what the request path would inject (`injected`) and what fell below the floor.
 - **Stage 6 (Reflection, Annotations & eval, Settings):** a spending action can answer 409 with the cap or a missing price: show the reason, nothing ran. `POST eval` then `GET eval/runs/:id`; the blind `memory_baseline` view and the verdict body are in `eval.md` §6. Settings asks `settings?sizes=1` only on request.
-- `DashboardDeps` is unchanged from the plan; `ServerDeps` too. `DashboardDeps.worker` is now the dashboard's own prefixed `WorkerDeps` (§3).
+- `DashboardDeps` is the plan's plus `reader?` (stage 3c); `ServerDeps` is unchanged. `DashboardDeps.worker` is now the dashboard's own prefixed `WorkerDeps` (§3).
+- **Stage 4 (stage 3c changes):** `conversations/:id` is paged: show the first page, then ask `?cursor=<next>` (50 requests a page, `limit` up to 200) and append; `turns` of a later page continue the earlier page's turn when it was split. A 503 from any GET means the reader stopped; the next call starts a new one, so retry once. The first Overview or `metrics` call after serve starts can take seconds on a large database (show it loading); later ones read the kept hours. A GET's answer crosses a thread as a structured clone, so it is plain JSON data.
