@@ -149,13 +149,20 @@ alter table annotations_v3 rename to annotations;
 create index if not exists annotations_target on annotations(target_kind, target_id);
 `;
 
-// Stage 3c: the dashboard's scans that are not by request time, bounded (conversation_splits, stale_open_turns, the baseline pool). Indexes only,
+// Stage 3c: the dashboard's scans that are not by request time, bounded (conversation_splits, stale_open_turns, the baseline pool, compare groups,
+// a conversation's or a request's events, first_message_collisions). Indexes only,
 // so no schema version: created on every open when missing (a first open of a large database builds them once)
 const DASHBOARD_INDEXES = `
 create index if not exists conversations_first_at on conversations(first_at);
 create index if not exists conversations_last_at on conversations(last_at);
 create index if not exists turns_open on turns(conversation_id, started_seq) where status = 'open';
 create index if not exists context_items_injected on context_items(request_id) where injected = 1;
+create index if not exists requests_compare on requests(compare_group, at, id, conversation_id, seq, endpoint, origin, purpose, requested_model, served_model,
+  served_provider, stream, usage_input, usage_output, cache_read, cache_write, cost_usd, first_byte_ms, duration_ms, stop_reason, turn_id, switched_from)
+  where compare_group is not null;
+create index if not exists events_conversation on events(conversation_id, at);
+create index if not exists events_request on events(request_id);
+create index if not exists conversation_meta_first_text on conversation_meta(profile, first_text_hash);
 `;
 
 /** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */

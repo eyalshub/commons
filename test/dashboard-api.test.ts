@@ -384,3 +384,45 @@ test("a metrics call with all 33 names and group=profile issues at most one wind
     expect([...runs].filter(([, n]) => n > 1).map(([k]) => k.slice(0, 120)), path).toEqual([]);
   }
 });
+
+test("conversations/:id pages its timeline by seq: the pages hold every request once, cache-break markers across a page edge; settings row counts kept 60 s", async () => {
+  const c = await start({ seeded: false });
+  const bodies = rebuildRequests(fixture);
+  for (const [i, line] of fixture.entries())
+    await (await fetch(c.base + line.endpoint, { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" }, body: JSON.stringify(bodies[i]) })).text();
+  const { id } = c.db.prepare("select conversation_id as id from requests where origin = 'client' limit 1").get() as Obj;
+  const last = c.db.prepare("select * from requests where conversation_id = ? and served_model = 'claude-sonnet-4-5' and origin = 'client' order by seq desc limit 1").get(id) as Obj;
+  // the break compares with the model's previous client row, which a page of 1 puts on the page before
+  c.db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, usage_input, usage_output, cache_read, cache_write, duration_ms)
+    values ('rq_break', ?, 1000, '2099-01-01T00:00:00.000Z', 'messages', 'client', 'claude-sonnet-4-5', 'claude-sonnet-4-5', 'anthropic', 1, ?, 10, 0, 10, 1)`).run(id, last.usage_input + last.cache_read + last.cache_write + 100);
+  c.db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values ('rq_break', ?, 1, 'anthropic')").run(c.run.id);
+  const flat = (d: Obj) => [...d.turns.flatMap((t: Obj) => t.requests), ...d.unturned].sort((a: Obj, b: Obj) => a.seq - b.seq);
+  const whole = (await c.api(`/conversations/${id}?limit=200`)).body;
+  expect(whole.next).toBeNull();
+  const total = (c.db.prepare("select count(*) as n from requests where conversation_id = ?").get(id) as Obj).n;
+  expect(flat(whole)).toHaveLength(total);
+  for (const size of [1, 4]) {
+    const pages: Obj[] = [];
+    for (let next = ""; ; ) {
+      const r = await c.api(`/conversations/${id}?limit=${size}${next ? `&cursor=${next}` : ""}`);
+      expect(r.status).toBe(200);
+      pages.push(r.body);
+      if (!r.body.next) break;
+      next = r.body.next;
+    }
+    expect(pages).toHaveLength(Math.ceil(total / size));
+    expect(pages.flatMap(flat)).toEqual(flat(whole));
+    expect(pages.flatMap((p) => p.tool_calls)).toEqual(whole.tool_calls);
+    expect(pages.flatMap(flat).filter((r: Obj) => r.cache_break).map((r: Obj) => r.id)).toEqual(["rq_break"]);
+  }
+  expect((await c.api(`/conversations/${id}?cursor=${Buffer.from("x|y").toString("base64url")}`)).status).toBe(400);
+  // settings: the table counts of the first call serve the next minute
+  const counts: string[] = [];
+  const prepare = c.db.prepare.bind(c.db);
+  c.db.prepare = ((sql: string) => (/^select count\(\*\) as n from "/.test(sql) && counts.push(sql), prepare(sql))) as typeof c.db.prepare;
+  const first = (await c.api("/settings")).body.tables;
+  expect(counts.length).toBeGreaterThan(10);
+  counts.length = 0;
+  expect((await c.api("/settings")).body.tables).toEqual(first);
+  expect(counts).toEqual([]);
+});

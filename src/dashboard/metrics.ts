@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { UNASSIGNED } from "../memory/store.ts";
 import { addDays } from "./spend.ts";
-import { costOf, isCacheBreak, percentile, PROFILE_SQL, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
+import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
 export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
 export type Group = "version" | "profile" | "model" | "project";
@@ -67,13 +67,14 @@ export const DEFAULT_THRESHOLDS: Record<string, number> = {
 
 // ---- row sources -----------------------------------------------------------------------------------------
 
-const requestRows = (db: DatabaseSync, w: Window) => windowRows(db, w).map((r) => ({ ...r, model: r.served_model }));
+const requestRows = (db: DatabaseSync, w: Window): Row[] => windowRows(db, w); // their `model` is served_model
 const agentRows = (rows: Row[]) => rows.filter((r) => r.origin === "client" && r.purpose == null && r.endpoint !== "count_tokens");
 
 /** Σ known cost of the rows; null with no row to price. */
 function spend(rows: Row[], reason: string): Out {
   if (!rows.length) return na(reason);
-  return { value: round(sum([...costOf(rows as CostedRow[]).values()].map((c) => c.cost ?? 0))) };
+  const cost = costLookup(rows as CostedRow[]);
+  return { value: round(sum(rows.filter((r) => r.endpoint !== "count_tokens").map((r) => cost(r as CostedRow)!.cost ?? 0))) };
 }
 
 const decisionRows = (db: DatabaseSync, w: Window) =>
@@ -103,18 +104,38 @@ export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "re
  * (its first turn's prompt is not its first person text: the history rode on under a new key, as a date-variable system prompt makes it).
  */
 export function splitPairs(db: DatabaseSync, w: { fromIso: string; toIso: string }): { b: string; a: string; kind: "trimmed" | "key_change"; profile: string; project: string | null }[] {
-  // both conversation reads are bounded by time (conversations_first_at, conversations_last_at), never a scan of every conversation per B
+  // both conversation reads are bounded by time (conversations_first_at, conversations_last_at), and each is one read, not one per B
   const bs = db.prepare(`select c.id, c.first_at, c.project, cm.profile, cm.first_text_hash from conversations c indexed by conversations_first_at
       join conversation_meta cm on cm.conversation_id = c.id where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[];
-  const before = db.prepare(`select c.id, cm.first_text_hash from conversations c indexed by conversations_last_at join conversation_meta cm on cm.conversation_id = c.id
-      where cm.profile = ? and c.id != ? and c.last_at <= ? and c.last_at >= ?`);
+  // the A candidates of every B in one read (last_at from a day before the window to its end), by profile in index order (last_at, rowid)
+  const byProfile = new Map<string, Row[]>();
+  for (const a of db.prepare(`select c.id, c.last_at, cm.profile, cm.first_text_hash from conversations c indexed by conversations_last_at join conversation_meta cm on cm.conversation_id = c.id
+      where c.last_at >= ? and c.last_at <= ? order by c.last_at, c.rowid`).all(new Date(Date.parse(w.fromIso) - DAY).toISOString(), w.toIso) as Row[])
+    (byProfile.get(a.profile) ?? byProfile.set(a.profile, []).get(a.profile)!).push(a);
+  /** A of B's profile, not B, whose last request is within the 24 h before B started (as `last_at <= ? and last_at >= ?` selects). */
+  const before = (b: Row) => {
+    const list = byProfile.get(b.profile) ?? [];
+    const from = new Date(Date.parse(b.first_at) - DAY).toISOString();
+    let lo = 0;
+    for (let hi = list.length; lo < hi; ) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid]!.last_at < from) lo = mid + 1;
+      else hi = mid;
+    }
+    const out: Row[] = [];
+    for (let i = lo; i < list.length && list[i]!.last_at <= b.first_at; i++) if (list[i]!.id !== b.id) out.push(list[i]!);
+    return out;
+  };
   const prompts = db.prepare("select idx, prompt_text from turns where conversation_id = ? and prompt_text is not null order by idx");
+  // each conversation's prompt hashes once per call: one A is a candidate for every B of its profile in the 24 h after it
+  const hashed = new Map<string, { idx: number; hash: string }[]>();
+  const hashes = (id: string) => hashed.get(id) ?? hashed.set(id, (prompts.all(id) as Row[]).map((t) => ({ idx: t.idx, hash: sha(t.prompt_text) }))).get(id)!;
   const out: ReturnType<typeof splitPairs> = [];
   for (const b of bs) {
-    const first = (prompts.all(b.id) as Row[])[0];
-    const midHistory = !!first && sha(first.prompt_text) !== b.first_text_hash;
-    for (const a of before.all(b.profile, b.id, b.first_at, new Date(Date.parse(b.first_at) - DAY).toISOString()) as Row[]) {
-      const trimmed = (prompts.all(a.id) as Row[]).some((t) => t.idx > 1 && sha(t.prompt_text) === b.first_text_hash);
+    const first = hashes(b.id)[0];
+    const midHistory = !!first && first.hash !== b.first_text_hash;
+    for (const a of before(b)) {
+      const trimmed = hashes(a.id).some((t) => t.idx > 1 && t.hash === b.first_text_hash);
       if (trimmed || (midHistory && a.first_text_hash === b.first_text_hash)) out.push({ b: b.id, a: a.id, kind: trimmed ? "trimmed" : "key_change", profile: b.profile, project: b.project });
     }
   }
@@ -137,6 +158,9 @@ function cacheShare(rows: Row[]): number | null {
   const prompt = kinds.has("openai") ? sum(rows.map((r) => r.usage_input)) : sum(rows.map((r) => r.usage_input + (r.cache_read ?? 0) + (r.cache_write ?? 0)));
   return ratio(read, prompt);
 }
+/** cache_read_share's previous window, per model; and upstream_ttfb's 30-day median: sources, so one call computes each once. */
+const prevShares = (_: DatabaseSync, w: Window, read: Read) => perModel(cacheRows(read(requestRows, w)));
+const ttfbMedian = (_: DatabaseSync, w: Window, read: Read) => percentile(ttfbRows(read(requestRows, w)).map((r) => r.first_byte_ms), 0.5);
 const cacheRows = (rows: Row[]) => agentRows(rows).filter((r) => r.ok === 1 && r.usage_input !== null && (r.provider_kind === "anthropic" || r.provider_kind === "openai"));
 const perModel = (rows: Row[]) => {
   const out: Record<string, number | null> = {};
@@ -163,7 +187,8 @@ const DEFS: Record<string, Def> = {
   unknown_cost_rows: {
     rows: requestRows,
     reduce: (rows) => {
-      const priced = [...costOf(rows as CostedRow[]).values()];
+      const cost = costLookup(rows as CostedRow[]);
+      const priced = rows.filter((r) => r.endpoint !== "count_tokens").map((r) => cost(r as CostedRow)!);
       if (!priced.length) return na("no requests in range");
       const by = (reason: string) => count(priced, (c) => c.reason === reason);
       const value = by("no_price") + by("null_usage"); // error rows: usage dropped by design, listed apart
@@ -178,8 +203,8 @@ const DEFS: Record<string, Def> = {
       if (!mine.length) return na("no agent rows with usage in range");
       const groups = perModel(mine);
       const value = cacheShare(mine);
-      // week over week: the same length of time just before the window
-      const prev = perModel(cacheRows(read(requestRows, { ...w, fromIso: new Date(Date.parse(w.fromIso) - w.days * DAY).toISOString(), toIso: w.fromIso })));
+      // week over week: the same length of time just before the window (read once per call, whatever the number of group keys)
+      const prev = read(prevShares, { ...w, fromIso: new Date(Date.parse(w.fromIso) - w.days * DAY).toISOString(), toIso: w.fromIso });
       const drops = Object.keys(groups).filter((m) => groups[m] !== null && prev[m] != null).map((m) => (prev[m]! - groups[m]!) * 100);
       return { value, groups, check: drops.length ? Math.max(...drops) : null, ...(value === null ? { reason: "mixed provider kinds are never averaged: see the per-model groups" } : {}) };
     },
@@ -187,7 +212,8 @@ const DEFS: Record<string, Def> = {
   cache_breaks: {
     rows: requestRows,
     reduce: (rows, { w }) => {
-      const mine = agentRows(rows).filter((r) => r.usage_input !== null).sort((a, b) => a.conversation_id.localeCompare(b.conversation_id) || a.seq - b.seq);
+      // by conversation, then seq: any order of the conversations counts the same breaks (code units, cheaper than localeCompare)
+      const mine = agentRows(rows).filter((r) => r.usage_input !== null).sort((a, b) => (a.conversation_id < b.conversation_id ? -1 : a.conversation_id > b.conversation_id ? 1 : a.seq - b.seq));
       if (!mine.length) return na("no agent rows with usage in range");
       const last = new Map<string, Row>();
       let breaks = 0;
@@ -206,8 +232,7 @@ const DEFS: Record<string, Def> = {
     reduce: (rows, { w, read }) => {
       const out = p(ttfbRows(rows), (r) => r.first_byte_ms, 0.95, "no successful streamed client rows in range");
       if (out.value === null) return out;
-      const month = ttfbRows(read(requestRows, { ...w, fromIso: new Date(Date.parse(w.toIso) - 30 * DAY).toISOString() }));
-      const median = percentile(month.map((r) => r.first_byte_ms), 0.5);
+      const median = read(ttfbMedian, { ...w, fromIso: new Date(Date.parse(w.toIso) - 30 * DAY).toISOString() });
       return { ...out, check: median ? out.value / median : null };
     },
   },
@@ -235,7 +260,7 @@ const DEFS: Record<string, Def> = {
   },
   error_rate: {
     rows: (db, w, read) => [
-      ...read(requestRows, w).filter((r) => r.origin === "client").map((r) => ({ ...r, src: "row" })),
+      ...read(requestRows, w).filter((r) => r.origin === "client"), // the request rows as they are: an event row has src "event"
       ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, coalesce(cm.profile, 'agent') as profile, c.project
           from events ev left join engine_runs e on e.id = ev.run_id left join conversation_meta cm on cm.conversation_id = ev.conversation_id left join conversations c on c.id = ev.conversation_id
           where ev.at >= ? and ev.at < ? and (ev.kind in ('refusal', 'auth') or (ev.kind = 'error' and ev.owner = 'commons' and ev.code in (select value from json_each(?))) or (ev.kind = 'error' and ev.request_id is not null))`)
@@ -243,7 +268,7 @@ const DEFS: Record<string, Def> = {
     ],
     reduce: (rows) => {
       const events = rows.filter((r) => r.src === "event");
-      const requests = rows.filter((r) => r.src === "row");
+      const requests = rows.filter((r) => r.src !== "event");
       const failed = new Map(requests.filter((r) => r.ok === 0).map((r) => [r.id, "unknown"]));
       // a failed row's owner is its error event's; that event is not counted again
       for (const e of events) if (e.kind === "error" && failed.has(e.request_id)) failed.set(e.request_id, e.owner);
@@ -269,8 +294,12 @@ const DEFS: Record<string, Def> = {
     reduce: (rows) => (rows.length ? { value: mean(rows.map((r) => r.injected)) } : na("no fresh retrieval in range")),
   },
   below_floor_share: {
-    rows: (db, w) => db.prepare(`select ci.injected, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
-        where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[],
+    rows: (db, w) => {
+      const stmt = db.prepare(`select ci.injected, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
+        where r.at >= ? and r.at < ?`);
+      // a request's context items are written with it: an hour with the same requests has the same items (queries.ts, keepHours)
+      return byHour(db, "context_items", REQUESTS_PER_HOUR, (a, b) => stmt.all(a, b) as Row[], w);
+    },
     reduce: (rows) => (rows.length ? { value: count(rows, (r) => r.injected === 0) / rows.length } : na("no context items in range")),
   },
   judge_silent_rate: {

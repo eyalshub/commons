@@ -98,7 +98,11 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       );
       return q.listConversations(db(), p);
     }),
-    get("/conversations/:id", ({ id }) => found(q.conversationDetail(db(), id!), `conversation ${id}`)),
+    get("/conversations/:id", ({ id }, query) => {
+      const p = parse(z.object({ cursor, limit }), query);
+      if (p.cursor && !/^\d+$/.test(p.cursor.at)) throw new ApiError(400, "cursor: not a cursor this API returned");
+      return found(q.conversationDetail(db(), id!, { ...(p.cursor ? { after: Number(p.cursor.at) } : {}), limit: p.limit }), `conversation ${id}`);
+    }),
     get("/requests/:id", ({ id }, query) => {
       const { full } = parse(z.object({ full: flag }), query);
       if (full) return new Download(found(q.requestBodies(db(), id!), `request ${id}`), "application/json", `${id}.json`);

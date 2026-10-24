@@ -1,11 +1,15 @@
 // npm run bench:dashboard [-- --small] [-- --keep <file>]: the §11.1 scale seeded into a temporary database; every list and detail route and Overview timed
-// (cold, then p95 of 20 calls); EXPLAIN QUERY PLAN on every list and metric query; the request path replayed with and without Overview
-// refreshed in a loop. Exit 1 when a query plan reads a body column or misses a covering index, or when commons_ms p95 rises by more than 20 ms.
+// over HTTP as serve answers them, on the reader's worker thread (cold, then p95 of 20 calls); EXPLAIN QUERY PLAN on every list and metric query;
+// the request path replayed with and without Overview, inbox and metrics refreshed in a loop. Exit 1 when a query plan reads a body column or misses a
+// covering index, or when commons_ms p95 rises by more than 20 ms.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Catalog } from "../src/catalog.ts";
 import { openDb } from "../src/db.ts";
+import { readRoutes } from "../src/dashboard/api.ts";
+import type { DashboardDeps } from "../src/dashboard/http.ts";
 import { METRICS } from "../src/dashboard/metrics.ts";
 import { spentToday } from "../src/dashboard/spend.ts";
 import { startCommons } from "../test/helpers/mock-upstream.ts";
@@ -85,9 +89,21 @@ for (const path of ROUTES) {
 }
 console.log(lines.join("\n"));
 
-// every list and metric query: no body column, requests read through a covering index
+// every list and metric query: no body column, requests read through a covering index. The routes run inline here: over HTTP they run on the
+// reader's own connection, whose statements this connection does not see
+const inline = readRoutes({ config: c.config, catalog: new Catalog(c.config), db } as DashboardDeps).map((r) => ({
+  r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, "(?<$1>[^/]+)")}$`),
+}));
 const sqls = await capture(db, async () => {
-  for (const path of ROUTES.filter((p) => !BODY_ROUTES(p))) await api(path);
+  for (const path of ROUTES.filter((p) => !BODY_ROUTES(p))) {
+    if (path.startsWith("/memories/preview")) { // on the main thread, as serve runs it
+      await api(path);
+      continue;
+    }
+    const [p, qs = ""] = path.split("?");
+    const hit = inline.map(({ r, re }) => ({ r, m: re.exec(p!) })).sort((a, b) => a.r.path.split(":").length - b.r.path.split(":").length).find((x) => x.m);
+    await hit!.r.handle({ ...hit!.m!.groups }, new URLSearchParams(qs), undefined);
+  }
   for (const f of Object.values(METRICS)) f(db, { from: "2000-01-01", to: "2100-01-01", tz: "UTC" });
   spentToday(db, "UTC");
 });
@@ -96,7 +112,7 @@ console.log(`\nquery plans: ${sqls.length} statements, ${plans.reads} reads of r
 for (const v of plans.violations) console.log(`  ${v}`);
 if (plans.violations.length) failed = true;
 
-// the request path under dashboard load: the replay harness, then again while Overview (30 d) is refreshed in a loop
+// the request path under dashboard load: the replay harness, then again while Overview (30 d), inbox and metrics (30 d by profile) are refreshed in a loop
 const bodies = rebuildRequests(fixture);
 async function replay(): Promise<{ commons: number[]; wall: number[] }> {
   const since = new Date().toISOString();
@@ -114,17 +130,18 @@ const quiet = await replay();
 let loading = true;
 let refreshes = 0;
 const loop = (async () => {
-  while (loading) {
-    await api("/overview?range=30d");
-    refreshes++;
-  }
+  while (loading)
+    for (const path of ["/overview?range=30d", "/inbox", "/metrics?range=30d&group=profile"]) {
+      await api(path);
+      refreshes++;
+    }
 })();
 const loaded = await replay();
 loading = false;
 await loop;
 const rise = p95(loaded.commons) - p95(quiet.commons);
 console.log(
-  `\nrequest path, ${quiet.commons.length} requests per phase: commons_ms p95 ${ms(p95(quiet.commons))} unloaded, ${ms(p95(loaded.commons))} with Overview refreshed ${refreshes} times (rise ${ms(rise)}, limit ${LOAD_LIMIT_MS}); ` +
+  `\nrequest path, ${quiet.commons.length} requests per phase: commons_ms p95 ${ms(p95(quiet.commons))} unloaded, ${ms(p95(loaded.commons))} with Overview, inbox and metrics refreshed ${refreshes} times (rise ${ms(rise)}, limit ${LOAD_LIMIT_MS}); ` +
     `client wall p95 ${ms(p95(quiet.wall))} → ${ms(p95(loaded.wall))}`,
 );
 if (rise > LOAD_LIMIT_MS) failed = true;

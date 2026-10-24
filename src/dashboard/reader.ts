@@ -4,6 +4,7 @@ import { Catalog } from "../catalog.ts";
 import type { Config } from "../config.ts";
 import { ApiError, Download, readRoutes } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
+import { keepHours } from "./queries.ts";
 
 /** The dashboard's GET routes answered off serve's event loop (§4 anti-goal: the dashboard never slows model calls). */
 export type Reader = { read(route: string, params: Record<string, string>, query: string): Promise<unknown>; close(): Promise<void> };
@@ -68,6 +69,7 @@ if (!isMainThread && workerData?.commonsReader) {
   const db = new DatabaseSync(workerData.commonsReader as string, { readOnly: true });
   // a 64 MB page cache (SQLite's default is 2 MB): the joins of a window read (request_meta, conversations) then stay in memory between calls
   db.exec("pragma busy_timeout = 5000; pragma cache_size = -65536");
+  keepHours(db); // window reads keep closed hours in memory (queries.ts)
   const config = workerData.config as Config;
   // only db, config and catalog are read by the GET routes the reader answers (memories/preview stays on the main thread)
   const routes = new Map(readRoutes({ config, catalog: new Catalog(config), db } as DashboardDeps).map((r) => [r.path, r]));

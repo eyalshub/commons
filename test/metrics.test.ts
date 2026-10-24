@@ -1,9 +1,14 @@
 import { test, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Config } from "../src/config.ts";
 import { DEFAULT_THRESHOLDS, METRICS, metric, type Range } from "../src/dashboard/metrics.ts";
+import * as q from "../src/dashboard/queries.ts";
+import { windowOf } from "../src/dashboard/queries.ts";
 import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -399,4 +404,55 @@ test("every metric equals its stage 3a value on the seeded metrics db (no defini
   for (const r of Object.values(golden) as Record<string, Record<string, { groups?: Record<string, number> }>>[])
     for (const v of Object.values(r.stale_open_turns!)) if (v.groups) v.groups = Object.fromEntries(Object.entries(v.groups).filter(([, n]) => n !== 0));
   expect(now).toEqual(golden);
+});
+
+test("rollup equivalence: every metric, overview, cost, models and errors answer equals the no-rollup answer on seeded data with NULL usage, mixed kinds, price snapshots and Asia/Jerusalem across DST", () => {
+  /** The metrics db plus agent rows and an error on both sides of Israel's spring change (2026-03-27 02:00 +02:00 → 03:00 +03:00), NULL usage among them. */
+  const make = () => {
+    const db = build();
+    const dst: [string, number | null, number][] = [["2026-03-26T21:30:00.000Z", 100, 1], ["2026-03-26T23:59:00.000Z", null, 1], ["2026-03-27T00:30:00.000Z", 300, 1], ["2026-03-27T21:10:00.000Z", 400, 0]];
+    dst.forEach(([at, input, ok], i) => row(db, `dst${i}`, 100 + i, at, input, ok));
+    db.prepare("insert into events(id, at, run_id, kind, code, owner, request_id) values ('ev_dst', '2026-03-27T00:31:00.000Z', 'run_b', 'error', 'upstream.http_500', 'provider', 'dst3')").run();
+    return db;
+  };
+  const row = (db: DatabaseSync, id: string, seq: number, at: string, input: number | null, ok: number) => {
+    db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, usage_input, usage_output, cache_read, cache_write, first_byte_ms, duration_ms)
+      values (?, 'cv_a', ?, ?, 'messages', 'client', 'sonnet', 'sonnet', 'p', 1, ?, ?, 0, 0, 100, 1)`).run(id, seq, at, input, input === null ? null : 10);
+    db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind, commons_ms) values (?, 'run_b', ?, 'anthropic', 5)").run(id, ok);
+  };
+  const config = { clients: { librechat: {}, openwebui: {} }, data_dir: mkdtempSync(join(tmpdir(), "commons-rollup-")), dashboard: { storage_warn_gb: 10 }, models: [], providers: {}, aliases: {} } as unknown as Config;
+  // UTC, Jerusalem over 30 days and across the change, and Kolkata (+05:30), whose days start on a half hour: those hours are read live
+  const windows = [windowOf(R.from, R.to, R.tz), windowOf("2026-09-08", "2026-10-07", "Asia/Jerusalem"), windowOf("2026-03-25", "2026-03-28", "Asia/Jerusalem"), windowOf("2026-03-26", "2026-03-27", "Asia/Kolkata")];
+  const clock = (k: string, v: unknown) => (k === "bytes_per_day" || k === "projected_bytes_30d" ? "(now)" : v); // storage divides by the time since the first request
+  const answers = (db: DatabaseSync) =>
+    JSON.stringify(windows.map((w) => {
+      const r = { from: w.from, to: w.to, tz: w.tz };
+      return {
+        overview: q.overview(db, config, w), models: q.models(db, config, w), errors: q.errors(db, w),
+        cost: (["day", "model", "provider", "profile", "project", "purpose"] as const).map((g) => q.cost(db, w, g)),
+        metrics: Object.entries(METRICS).map(([n, f]) => [n, f(db, r), ...(["version", "profile", "model", "project"] as const).map((g) => f(db, r, g))]),
+      };
+    }), clock);
+  const plain = make();
+  const kept = make();
+  q.keepHours(kept);
+  const want = answers(plain);
+  expect(answers(kept)).toBe(want); // the hours read and kept
+  const reads: string[] = [];
+  const KEPT = /r\.served_model as model, r\.served_provider|as injected|from events where kind in \('error', 'refusal', 'auth'\) and at >= \?/; // the sources kept by hour
+  const prepare = kept.prepare.bind(kept);
+  kept.prepare = ((sql: string) => {
+    const st = prepare(sql);
+    const all = st.all.bind(st);
+    st.all = ((...a: string[]) => (KEPT.test(sql) && !sql.startsWith("select substr") && reads.push(`${a[0]} ${a[1]}`), all(...a))) as typeof st.all;
+    return st;
+  }) as typeof kept.prepare;
+  expect(answers(kept)).toBe(want); // from the kept hours: only Kolkata's half hours are read again
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.filter((x) => !x.includes(":30:00.000Z"))).toEqual([]);
+  kept.prepare = prepare;
+  // a row written late into a kept hour (a request that ran past its hour): the hour's count changed, so it is read again
+  for (const db of [plain, kept]) row(db, "late", 200, "2026-10-01T10:30:00.000Z", 50, 1);
+  expect(answers(kept)).toBe(answers(plain));
+  expect(answers(plain)).not.toBe(want);
 });
