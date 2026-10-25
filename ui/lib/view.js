@@ -3,6 +3,7 @@
 // Recorded text goes in as text children only (§10.4).
 import { Component, h } from "../vendor/preact.module.js";
 import htm from "../vendor/htm.module.js";
+import { when } from "./format.js";
 
 /** @type {(strings: TemplateStringsArray, ...values: any[]) => any} */
 export const html = htm.bind(h);
@@ -24,12 +25,15 @@ function cell(c, rowHref, first) {
 export function table(m) {
   if (!m.rows.length) return empty(m.empty ?? "Nothing here yet.");
   return html`<div class="table-wrap"><table class="list">
-    <thead><tr>${m.columns.map((c) => html`<th scope="col">${c}</th>`)}</tr></thead>
+    <thead><tr>${m.columns.map((c, i) => html`<th scope="col" class=${isNum(m.rows[0]?.cells[i]) ? "num" : undefined}>${c}</th>`)}</tr></thead>
     <tbody>${m.rows.map(
       (r) => html`<tr key=${r.key} class=${r.cls} onClick=${r.href ? (/** @type {MouseEvent} */ e) => openRow(e, /** @type {string} */ (r.href)) : undefined}>${r.cells.map((c, i) => cell(c, r.href, i === 0))}</tr>`,
     )}</tbody>
   </table></div>`;
 }
+
+/** A numeric column (by its first row), so its header aligns with its numbers. @param {Cell} c */
+const isNum = (c) => c !== null && typeof c === "object" && !!c.cls?.split(" ").includes("num");
 
 /** A click on a row (not on a link or a control in it) opens the row's detail. @param {MouseEvent} e @param {string} href */
 function openRow(e, href) {
@@ -37,6 +41,9 @@ function openRow(e, href) {
   if (target?.closest("a, button, input, select, summary")) return;
   location.hash = href;
 }
+
+/** A timestamp cell in the browser's zone, kept on one line. @param {string | null | undefined} iso @param {string} tz */
+export const whenCell = (iso, tz) => ({ text: when(iso, tz), cls: "when" });
 
 /** An empty state: says what fills it (§7.2). @param {string} text */
 export const empty = (text) => html`<p class="empty">${text}</p>`;

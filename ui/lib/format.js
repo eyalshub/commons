@@ -109,3 +109,10 @@ export function metricText(name, v) {
   if (/(_rate|_share|_split)$/.test(name)) return pct(v.value);
   return num(v.value);
 }
+
+/** Known cost with the rows whose cost is unknown beside it: never "$0" for a sum of unknowns (§7.2). @param {number | null | undefined} known @param {number} unknownRows */
+export function spendText(known, unknownRows) {
+  if (known === null || known === undefined) return "unknown";
+  if (unknownRows && !known) return `unknown (${unknownRows} rows)`;
+  return unknownRows ? `${money(known)} + ${unknownRows} unknown` : money(known);
+}

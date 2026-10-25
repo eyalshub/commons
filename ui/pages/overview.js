@@ -1,0 +1,109 @@
+// @ts-check
+// Overview (§7.1): healthy? what did it cost? §8 tiles with warnings, spend by day, the D1 client comparison, top conversations, Inbox count, storage.
+import { html, Load, table, facts, figure } from "../lib/view.js";
+import { get } from "../lib/api.js";
+import { link } from "../lib/url.js";
+import { bytes, dayRange, metricText, money, num, pct, spendText } from "../lib/format.js";
+import { stackedBar } from "../lib/chart.js";
+
+/** D1: the two chat UIs and the agent are always side by side, in this order. */
+export const D1_COLUMNS = ["librechat", "openwebui", "agent"];
+const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped"];
+const RANGES = [["1d", "Today"], ["7d", "7 days"], ["30d", "30 days"]];
+
+/** @typedef {{ requests: number, turns: number, cost: { agent: number, side: number, overhead: number, unknown_rows: number }, context: Record<string, number>, open_flags: number }} ProfileFigures */
+
+const cellNum = (/** @type {string} */ text) => ({ text, cls: "num" });
+
+/**
+ * The D1 comparison as a table model: librechat, openwebui and agent first (zero when the window has no rows), then any other profile.
+ * @param {Record<string, ProfileFigures>} profiles
+ * @returns {import("../lib/view.js").TableModel}
+ */
+export function profileTable(profiles) {
+  const cols = [...D1_COLUMNS, ...Object.keys(profiles).filter((p) => !D1_COLUMNS.includes(p)).sort()];
+  const zero = { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: {}, open_flags: 0 };
+  const of = (/** @type {string} */ p) => profiles[p] ?? zero;
+  /** @param {string} label @param {(f: ProfileFigures) => string} value */
+  const row = (label, value) => ({ key: label, cells: [label, ...cols.map((p) => cellNum(value(of(p))))] });
+  const statusTotal = (/** @type {ProfileFigures} */ f) => STATUSES.reduce((s, k) => s + (f.context[k] ?? 0), 0);
+  return {
+    columns: ["", ...cols],
+    rows: [
+      row("Requests", (f) => num(f.requests)),
+      row("Turns", (f) => num(f.turns)),
+      row("Cost", (f) => spendText(Math.round((f.cost.agent + f.cost.side + f.cost.overhead) * 1e6) / 1e6, f.cost.unknown_rows)),
+      ...STATUSES.map((s) =>
+        row(`Context ${s}`, (f) => {
+          const n = f.context[s] ?? 0;
+          return n ? `${num(n)} (${pct(n / statusTotal(f))})` : "0";
+        }),
+      ),
+      row("Open flags", (f) => num(f.open_flags)),
+    ],
+  };
+}
+
+/** §8 tiles in the API's order: value by unit, a warning said in text as well as colour. @param {Record<string, { value: number | null, reason?: string, warn?: boolean }>} metrics */
+export function metricTiles(metrics) {
+  return Object.entries(metrics).map(([name, v]) => ({ name, label: name.replaceAll("_", " "), text: metricText(name, v), warn: !!v.warn, na: v.value === null }));
+}
+
+/** @param {ReturnType<typeof metricTiles>[number]} t */
+const tile = (t) => html`<div class=${`tile${t.warn ? " warn" : ""}`}>
+  <div class="name">${t.label}${t.warn ? " · warning" : ""}</div>
+  <div class=${`value${t.na ? " na" : ""}`}>${t.text}</div>
+</div>`;
+
+/** Spend by local day, agent / side / overhead stacked, from `cost?group=day`. @param {any} cost @param {{ from: string, to: string }} range */
+function spendChart(cost, range) {
+  const by = new Map((cost.groups ?? []).map((/** @type {any} */ g) => [g.key, g]));
+  const labels = dayRange(range.from, range.to);
+  const series = ["agent", "side", "overhead"].map((k) => ({ name: k, values: labels.map((d) => /** @type {any} */ (by.get(d))?.[k] ?? 0) }));
+  return html`<ul class="legend">${series.map((s, i) => html`<li><span class=${`key s${i}`}></span>${s.name}</li>`)}</ul>${figure(stackedBar({ title: "Spend per day (known cost)", labels, series, format: money }))}`;
+}
+
+/** @param {{ overview: any, metrics: any, cost: any }} d */
+function view({ overview: o, metrics, cost }) {
+  const tiles = metricTiles(metrics.metrics);
+  const warned = tiles.filter((t) => t.warn).length;
+  const s = o.storage;
+  return html`
+    <p class=${warned ? "warn tile" : "muted"}>${warned ? `${warned} metric${warned > 1 ? "s" : ""} over the warning threshold (marked "warning" below).` : "No metric over its warning threshold in this range."}</p>
+    <h2>Spend</h2>
+    ${facts([
+      ["Agent", money(o.spend.agent)], ["Side models", money(o.spend.side)], ["Commons overhead", money(o.spend.overhead)],
+      ["Rows with unknown cost", num(o.spend.unknown_rows)],
+    ])}
+    ${spendChart(cost, o.range)}
+    <h2>Clients side by side</h2>
+    <p class="muted">LibreChat and Open WebUI (chat profiles) and the agent (requests with no profile), ${o.range.from} to ${o.range.to}. Turns and context status count turn-starting requests; cost is known cost, unknown rows beside it.</p>
+    ${table(profileTable(o.profiles))}
+    <h2>Metrics</h2>
+    <div class="tiles">${tiles.map(tile)}</div>
+    <h2>Top conversations by cost</h2>
+    ${table({
+      columns: ["Conversation", "Cost"],
+      rows: o.top_conversations.map((/** @type {any} */ c) => ({ key: c.id, href: link("conversations", c.id), cells: [c.id, cellNum(money(c.cost))] })),
+      empty: "No conversation had a request in this range. Requests through Commons (Claude Code, LibreChat, Open WebUI) fill this list.",
+    })}
+    <h2>Inbox and storage</h2>
+    ${facts([
+      ["Inbox", html`<a href=${link("inbox")}>${o.inbox_count ? `${num(o.inbox_count)} items need you` : "nothing waiting"}</a>`],
+      ["Database", bytes(s.db_bytes)], ["Trajectories", bytes(s.trajectories_bytes)],
+      ["Requests per day (30 d)", num(Math.round(s.requests_per_day_30d * 10) / 10)], ["Growth per day", bytes(s.bytes_per_day)],
+      ["Projected in 30 days", html`<span class=${s.warn ? "bad" : ""}>${bytes(s.projected_bytes_30d)}${s.warn ? " · over storage_warn_gb" : ""}</span>`],
+    ])}`;
+}
+
+/** @param {import("../app.js").PageProps} p */
+export function Overview({ state, tz }) {
+  const range = ["1d", "7d", "30d"].includes(state.range ?? "") ? /** @type {string} */ (state.range) : "7d";
+  const load = async () => {
+    const [overview, metrics, cost] = await Promise.all([get("overview", { range, tz }), get("metrics", { range, tz }), get("cost", { range, tz, group: "day" })]);
+    return { overview, metrics, cost };
+  };
+  return html`<h1>Overview</h1>
+    <nav class="seg" aria-label="Range">${RANGES.map(([k, label]) => html`<a href=${link("overview", null, { range: k })} aria-current=${k === range ? "true" : undefined}>${label}</a>`)}</nav>
+    <${Load} load=${load} poll view=${view} />`;
+}

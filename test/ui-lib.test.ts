@@ -123,3 +123,101 @@ describe("ui files", () => {
     for (const f of scripts) expect(readFileSync(f, "utf8").startsWith("// @ts-check"), f).toBe(true);
   });
 });
+
+// ---- Task 18: page models ----------------------------------------------------------------------------------
+
+import { metricTiles, profileTable } from "../ui/pages/overview.js";
+import { inboxSections } from "../ui/pages/inbox.js";
+import { conversationTable, toQuery } from "../ui/pages/conversations.js";
+import { mergePages } from "../ui/pages/conversation.js";
+import { spendText } from "../ui/lib/format.js";
+
+const zero = { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 };
+
+describe("page models", () => {
+  test("spend: known cost with unknown rows beside it, never an unknown shown as $0", () => {
+    expect(spendText(1.5, 0)).toBe("$1.50");
+    expect(spendText(1.5, 2)).toBe("$1.50 + 2 unknown");
+    expect(spendText(0, 3)).toBe("unknown (3 rows)");
+    expect(spendText(0, 0)).toBe("$0.00");
+    expect(spendText(null, 0)).toBe("unknown");
+  });
+
+  test("Overview compares librechat, openwebui and agent side by side (D1), empty columns included, other profiles after them", () => {
+    const t = profileTable({
+      agent: { ...zero, requests: 10, turns: 4, cost: { agent: 1, side: 0.25, overhead: 0.004, unknown_rows: 1 }, context: { ...zero.context, ok: 3, timeout: 1 }, open_flags: 2 },
+      commons: { ...zero, requests: 0, cost: { agent: 0, side: 0, overhead: 0.5, unknown_rows: 0 } },
+      librechat: { ...zero, requests: 3, turns: 2, context: { ...zero.context, cached: 2 } },
+    });
+    expect(t.columns).toEqual(["", "librechat", "openwebui", "agent", "commons"]);
+    const row = (label: string) => t.rows.find((r: any) => r.cells[0] === label)!.cells.slice(1).map((c: any) => (typeof c === "object" ? c.text : c));
+    expect(row("Requests")).toEqual(["3", "0", "10", "0"]);
+    expect(row("Turns")).toEqual(["2", "0", "4", "0"]);
+    expect(row("Cost")).toEqual(["$0.00", "$0.00", "$1.25 + 1 unknown", "$0.50"]);
+    expect(row("Context ok")).toEqual(["0", "0", "3 (75.0%)", "0"]);
+    expect(row("Context cached")).toEqual(["2 (100.0%)", "0", "0", "0"]);
+    expect(row("Context timeout")).toEqual(["0", "0", "1 (25.0%)", "0"]);
+    expect(row("Open flags")).toEqual(["0", "0", "2", "0"]);
+    expect(t.rows.map((r: any) => r.cells[0])).toEqual(["Requests", "Turns", "Cost", "Context ok", "Context cached", "Context empty", "Context timeout", "Context error", "Context skipped", "Open flags"]);
+  });
+
+  test("metric tiles: value by unit, warning named in text, n/a with its reason", () => {
+    const tiles = metricTiles({ agent_spend_usd: { value: 2 }, error_rate: { value: 0.02, warn: true }, cache_breaks: { value: null, reason: "no agent rows", warn: false } });
+    expect(tiles).toEqual([
+      { name: "agent_spend_usd", label: "agent spend usd", text: "$2.00", warn: false, na: false },
+      { name: "error_rate", label: "error rate", text: "2.0%", warn: true, na: false },
+      { name: "cache_breaks", label: "cache breaks", text: "n/a: no agent rows", warn: false, na: true },
+    ]);
+  });
+
+  test("conversation filters become the API query: local days as instants in the browser's zone, the rest as given", () => {
+    expect(toQuery({ client: "other", from: "2026-10-25", to: "2026-10-25", has_error: "1", min_cost: "0.1", q: "x", cursor: "c" }, "Asia/Jerusalem")).toEqual({
+      client: "other", from: "2026-10-24T21:00:00.000Z", to: "2026-10-25T22:00:00.000Z", has_error: "1", min_cost: "0.1", q: "x", cursor: "c", limit: 50,
+    });
+    expect(toQuery({}, "UTC")).toEqual({ limit: 50 });
+  });
+
+  test("conversation rows: link, project source, cost never $0 when unknown, side calls named", () => {
+    const t = conversationTable(
+      [
+        { id: "cv_1", client: "claude_code", profile: null, project: "alpha", project_source: "header", bound_model: null, first_at: "2026-10-24T21:30:00.000Z", last_at: "2026-10-25T08:00:00.000Z", turns: 2, requests: 5, errors: 1, flags: 0, cost: 0, cost_unknown_rows: 2, side: false },
+        { id: "cv_side", client: "other", profile: "librechat", project: null, project_source: null, bound_model: "m", first_at: null, last_at: null, turns: 0, requests: 1, errors: 0, flags: 1, cost: 0.002, cost_unknown_rows: 0, side: true },
+      ],
+      "Asia/Jerusalem",
+    );
+    expect(t.columns).toEqual(["Conversation", "Client", "Profile", "Project", "Bound model", "First", "Last", "Turns", "Requests", "Cost", "Errors", "Flags"]);
+    expect(t.rows[0]!.href).toBe("#/conversations/cv_1");
+    const text = (r: any) => r.cells.map((c: any) => (c && typeof c === "object" ? c.text : c ?? "—"));
+    expect(text(t.rows[0])).toEqual(["cv_1", "claude_code", "agent", "alpha (header)", "—", "2026-10-25 00:30", "2026-10-25 10:00", "2", "5", "unknown (2 rows)", "1", "0"]);
+    expect(text(t.rows[1]).slice(0, 4)).toEqual(["cv_side (side calls)", "other", "librechat", "—"]);
+    expect(text(t.rows[1])[9]).toBe("$0.002");
+  });
+
+  test("inbox sections: every §7.1 item and the memory_baseline sample, each saying what fills it when empty", () => {
+    const inbox = {
+      week: "2026-W43", unassigned: [], open_annotations: [], new_error_codes: [], ui_memory: [], parked: [], threshold_breaches: [], conversation_splits: [],
+      baseline_sample: [{ request_id: "rq_1", conversation_id: "cv_1", at: "2026-10-20T10:00:00.000Z", memory_ids: ["mem_1", "mem_2"] }],
+    };
+    const s = inboxSections(inbox, "UTC");
+    expect(s.map((x: any) => x.key)).toEqual(["unassigned", "open_annotations", "new_error_codes", "threshold_breaches", "ui_memory", "parked", "conversation_splits", "baseline_sample"]);
+    for (const x of s.slice(0, 7)) {
+      expect(x.table.rows).toHaveLength(0);
+      expect(x.table.empty.length).toBeGreaterThan(20);
+    }
+    const sample = s[7]!;
+    expect(sample.title).toContain("2026-W43");
+    expect(sample.table.rows[0]!.href).toBe("#/conversations/cv_1");
+    expect(sample.table.rows[0]!.cells.map((c: any) => (c && typeof c === "object" ? c.text : c))).toEqual(["rq_1", "cv_1", "2026-10-20 10:00", "mem_1, mem_2"]);
+  });
+
+  test("timeline pages merge: a turn split across pages is one turn, later lists appended, next from the last page", () => {
+    const p1 = { conversation: { id: "cv" }, turns: [{ id: "t1", idx: 1, requests: [{ id: "a" }] }], unturned: [{ id: "s1" }], tool_calls: [{ tool_use_id: "x" }], next: "n1", reflection_runs: [1], events: [1] };
+    const p2 = { conversation: { id: "cv" }, turns: [{ id: "t1", idx: 1, requests: [{ id: "b" }] }, { id: "t2", idx: 2, requests: [{ id: "c" }] }], unturned: [], tool_calls: [{ tool_use_id: "y" }], next: null, reflection_runs: [1], events: [1] };
+    const m = mergePages([p1, p2]);
+    expect(m.turns.map((t: any) => [t.id, t.requests.map((r: any) => r.id)])).toEqual([["t1", ["a", "b"]], ["t2", ["c"]]]);
+    expect(m.unturned).toEqual([{ id: "s1" }]);
+    expect(m.tool_calls.map((t: any) => t.tool_use_id)).toEqual(["x", "y"]);
+    expect(m.next).toBeNull();
+    expect(m.events).toEqual([1]);
+  });
+});

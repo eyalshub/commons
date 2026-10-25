@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { bodyView, jsonView } from "../ui/lib/json-view.js";
 import { table } from "../ui/lib/view.js";
+import { conversationTable } from "../ui/pages/conversations.js";
+import { eventView, requestView, toolView } from "../ui/pages/conversation.js";
+import { inboxSections, sectionView } from "../ui/pages/inbox.js";
 import { textOf, texts, walk } from "./helpers/vnodes.ts";
 
 const PAYLOADS = ["<script>alert(1)</script>", '<img src=x onerror="alert(2)">', "javascript:alert(3)", "</textarea><b>x</b>"];
@@ -16,7 +19,7 @@ function expectTextOnly(tree: unknown, payloads = PAYLOADS) {
     expect(n.props.dangerouslySetInnerHTML, "dangerouslySetInnerHTML").toBeUndefined();
     expect(["script", "img", "textarea", "iframe", "object", "embed", "style"]).not.toContain(n.type);
     for (const [k, v] of Object.entries(n.props)) {
-      if (k.startsWith("on")) expect(typeof v, `${String(n.type)}.${k}`).toBe("function");
+      if (k.startsWith("on") && v !== undefined) expect(typeof v, `${String(n.type)}.${k}`).toBe("function");
       if ((k === "href" || k === "src" || k === "action") && typeof v === "string") expect(v, `${String(n.type)}.${k}`).toMatch(/^(#\/|\/_commons\/)/);
     }
   }
@@ -36,6 +39,47 @@ describe("XSS (Review Focus 4)", () => {
 
     // table cells, ids that look like links
     expectTextOnly(table({ columns: [PAYLOADS[0]!], rows: [{ key: "1", href: `#/conversations/${encodeURIComponent(PAYLOADS[2]!)}`, cells: [all, { text: PAYLOADS[1]! }] }] }));
+    expectTextOnly(
+      table(
+        conversationTable(
+          [{ id: PAYLOADS[2], client: PAYLOADS[0], profile: PAYLOADS[1], project: PAYLOADS[3], project_source: all, bound_model: all, first_at: null, last_at: null, turns: 1, requests: 1, errors: 0, flags: 0, cost: null, cost_unknown_rows: 1 }],
+          "UTC",
+        ),
+      ),
+    );
+
+    // a request in a conversation timeline: context items with memory titles, its typed error, tool calls and events
+    const request = {
+      id: "r1", seq: 1, at: "2026-10-25T10:00:00.000Z", endpoint: "messages", origin: "client", purpose: null, requested_model: PAYLOADS[0], served_model: PAYLOADS[1], served_provider: "p",
+      stream: 1, usage_input: 10, usage_output: 5, cache_read: 0, cache_write: 0, first_byte_ms: 100, duration_ms: 200, stop_reason: PAYLOADS[3], switched_from: PAYLOADS[2],
+      ok: false, context_status: "ok", route_source: all, provider_kind: "anthropic", translated: false, commons_ms: 3, identity_ms: 1, route_ms: 1, context_ms: 1, embed_ms: null,
+      cost: null, cost_reported: false, cost_unknown_reason: "no_price", cache_break: true,
+      context_items: [{ memory_id: PAYLOADS[2], rank: 1, score: 0.5, cosine: 0.4, keyword: 1, injected: true, memory_title: all, memory_deleted: false }],
+      error: { code: PAYLOADS[0], owner: "upstream", retry: 0, message: all },
+    };
+    expectTextOnly(requestView(request, "UTC"));
+    expectTextOnly(toolView({ request_id: "r1", tool_use_id: PAYLOADS[2], name: PAYLOADS[0], arguments_json: JSON.stringify({ q: PAYLOADS[1] }), result_request_id: "r2", result_text: PAYLOADS[3] }));
+    expectTextOnly(eventView({ id: 1, at: "2026-10-25T10:00:00.000Z", kind: "error", code: PAYLOADS[0], owner: "commons", message: all, json: JSON.stringify({ e: PAYLOADS[1] }) }, "UTC"));
+
+    // the inbox: memory content, annotation notes, error codes
+    const inbox = {
+      week: "2026-W43",
+      unassigned: [{ id: "m1", kind: "fact", title: PAYLOADS[0], content: all, updated_at: "2026-10-25T10:00:00.000Z" }],
+      open_annotations: [{ id: "a1", target_kind: "request", target_id: PAYLOADS[2], label: "bad_answer", ref_id: null, note: all, created_at: "2026-10-25T10:00:00.000Z" }],
+      new_error_codes: [{ code: all, owner: "commons", kind: "error", first_at: "2026-10-25T10:00:00.000Z", last_at: "2026-10-25T10:00:00.000Z", count: 2 }],
+      ui_memory: [], parked: [], baseline_sample: [], threshold_breaches: [], conversation_splits: [],
+    };
+    const sections = inboxSections(inbox, "UTC");
+    expectTextOnly(sections.map(sectionView));
+  });
+
+  test("a hidden memory_baseline arm shows why, never a value", () => {
+    const hidden = "a memory_baseline arm awaiting its verdict: body, usage, cost and duration are hidden until POST eval/results";
+    const r = { id: "r9", seq: 2, at: "2026-10-25T10:00:00.000Z", origin: "commons", purpose: "dashboard.eval", served_model: "m", usage_input: null, usage_output: null, cache_read: null, cache_write: null,
+      cost: null, cost_reported: false, cost_unknown_reason: null, first_byte_ms: null, duration_ms: null, cache_break: false, context_items: [], error: null, ok: true, hidden };
+    const text = textOf(requestView(r, "UTC"));
+    expect(text).toContain(hidden);
+    expect(text).not.toContain("unknown"); // no cost line at all, not even "unknown"
   });
 
   test("no ui source writes HTML or evaluates strings", () => {
