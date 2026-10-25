@@ -1,0 +1,93 @@
+// @ts-check
+// The dashboard shell: left navigation, hash routes, keyboard (`/`, j/k), the browser's time zone. Pages live in ui/pages/.
+import { Component, render } from "./vendor/preact.module.js";
+import { html } from "./lib/view.js";
+import { link, route } from "./lib/url.js";
+import { browserTz } from "./lib/format.js";
+
+/** @typedef {{ id: string | null, state: Record<string, string>, tz: string }} PageProps */
+
+/** A page a later stage builds. @param {string} what @param {number} stage */
+const later = (what, stage) => () => html`<h1>${what}</h1><p class="empty">This page comes with stage ${stage} of M6; its API already answers under /_commons/api/v1/.</p>`;
+
+/** @type {{ key: string, title: string, view: (p: PageProps) => any }[]} */
+export const PAGES = [
+  { key: "overview", title: "Overview", view: later("Overview", 4) },
+  { key: "inbox", title: "Inbox", view: later("Inbox", 4) },
+  { key: "conversations", title: "Conversations", view: later("Conversations", 4) },
+  { key: "memories", title: "Memory", view: later("Memory", 5) },
+  { key: "reflection", title: "Reflection", view: later("Reflection", 6) },
+  { key: "cost", title: "Cost", view: later("Cost", 6) },
+  { key: "models", title: "Models & routing", view: later("Models & routing", 6) },
+  { key: "errors", title: "Errors", view: later("Errors", 6) },
+  { key: "annotations", title: "Annotations & eval", view: later("Annotations & eval", 6) },
+  { key: "settings", title: "Settings", view: later("Settings", 6) },
+];
+
+const tz = browserTz();
+
+/** @extends {Component<{}, { hash: string }>} */
+class App extends Component {
+  constructor() {
+    super();
+    this.state = { hash: location.hash };
+    this.onHash = () => {
+      this.setState({ hash: location.hash });
+      document.getElementById("main")?.focus({ preventScroll: true });
+      scrollTo(0, 0);
+    };
+  }
+  componentDidMount() {
+    addEventListener("hashchange", this.onHash);
+    addEventListener("keydown", onKey);
+  }
+  componentWillUnmount() {
+    removeEventListener("hashchange", this.onHash);
+    removeEventListener("keydown", onKey);
+  }
+  render() {
+    const r = route(this.state.hash);
+    const page = PAGES.find((p) => p.key === r.page);
+    document.title = `${page?.title ?? "Not found"} · Commons`;
+    return html`<a class="skip" href="#main" onClick=${skip}>Skip to content</a>
+      <nav class="nav" aria-label="Pages">
+        <p class="brand">Commons</p>
+        <ul>${PAGES.map((p) => html`<li><a href=${link(p.key)} aria-current=${p.key === r.page ? "page" : undefined}>${p.title}</a></li>`)}</ul>
+        <p class="tz" title="Times and days are shown in this zone">${tz}</p>
+      </nav>
+      <main id="main" tabindex="-1">${page ? html`<${page.view} key=${this.state.hash} id=${r.id} state=${r.state} tz=${tz} />` : html`<h1>Not found</h1><p class="empty">No page "${r.page}". Pick one on the left.</p>`}</main>`;
+  }
+}
+
+/** The skip link moves focus without touching the hash (the hash is the route). @param {MouseEvent} e */
+function skip(e) {
+  e.preventDefault();
+  document.getElementById("main")?.focus();
+}
+
+/** `/` focuses the page's search; j/k move between list rows (§7.2). Typing in a field is left alone. @param {KeyboardEvent} e */
+function onKey(e) {
+  const t = /** @type {HTMLElement} */ (e.target);
+  if (e.ctrlKey || e.metaKey || e.altKey || t.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.key === "/") {
+    const search = /** @type {HTMLElement | null} */ (document.querySelector("[data-search]"));
+    if (search) {
+      e.preventDefault();
+      search.focus();
+    }
+    return;
+  }
+  if (e.key !== "j" && e.key !== "k") return;
+  const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("a[data-row]")]);
+  if (!rows.length) return;
+  const at = rows.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+  const next = at < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, at + (e.key === "j" ? 1 : -1)));
+  rows[next]?.focus();
+  e.preventDefault();
+}
+
+const root = document.getElementById("app");
+if (root) {
+  root.textContent = "";
+  render(html`<${App} />`, root);
+}

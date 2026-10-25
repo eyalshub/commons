@@ -3,11 +3,15 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "target": "ES2022",
+    "lib": ["ES2022", "ES2023.Intl", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "strict": true,
     "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
     "noEmit": true,
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "test", "scripts"]
+  "include": ["src", "test", "scripts", "ui"],
+  "exclude": ["node_modules", "ui/vendor/*.js"]
 }
