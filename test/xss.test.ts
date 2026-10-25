@@ -4,7 +4,8 @@ import { describe, expect, test } from "vitest";
 import { bodyView, jsonView } from "../ui/lib/json-view.js";
 import { table } from "../ui/lib/view.js";
 import { conversationTable } from "../ui/pages/conversations.js";
-import { eventView, requestView, toolView } from "../ui/pages/conversation.js";
+import { Conversation, eventView, requestView, toolView } from "../ui/pages/conversation.js";
+import { view as overviewView } from "../ui/pages/overview.js";
 import { inboxSections, sectionView } from "../ui/pages/inbox.js";
 import { textOf, texts, walk } from "./helpers/vnodes.ts";
 
@@ -80,6 +81,36 @@ describe("XSS (Review Focus 4)", () => {
     const text = textOf(requestView(r, "UTC"));
     expect(text).toContain(hidden);
     expect(text).not.toContain("unknown"); // no cost line at all, not even "unknown"
+  });
+
+  test("XSS through the class components and page bodies: the conversation detail (header, prompts, reflection runs, events) and the Overview body", () => {
+    const request = { id: "r1", seq: 1, at: "2026-10-25T10:00:00.000Z", origin: "client", served_model: PAYLOADS[1], ok: false, error: { code: PAYLOADS[0], owner: "upstream", message: all }, context_items: [], cost: null, cost_unknown_reason: "error", cache_break: false };
+    const page = {
+      conversation: { id: PAYLOADS[2], client: PAYLOADS[0], client_version: PAYLOADS[1], profile: PAYLOADS[3], project: all, project_source: all, bound_model: all, first_at: null, last_at: null, turn_count: 1, request_count: 1, reflected_through: 0, last_failure: all },
+      turns: [{ id: "t1", idx: 1, status: PAYLOADS[3], prompt_text: all, requests: [request] }],
+      unturned: [{ ...request, id: "r2", seq: 2, purpose: all }],
+      tool_calls: [{ request_id: "r1", tool_use_id: PAYLOADS[2], name: PAYLOADS[0], arguments_json: all, result_request_id: null, result_text: all }],
+      next: null,
+      reflection_runs: [{ id: "rr1", at: "2026-10-25T10:00:00.000Z", from_turn: 1, to_turn: 1, memories_returned: 1, saved: 0, unchanged: 0, failed: 1, failure: all, model: PAYLOADS[1], ms: 5, prompt_hash: all }],
+      events: [{ id: 1, at: "2026-10-25T10:00:00.000Z", kind: "error", code: PAYLOADS[0], owner: all, message: all, json: null }],
+    };
+    const detail = new Conversation({ id: PAYLOADS[2]!, tz: "UTC" });
+    detail.state = { pages: [page], error: new Error(all), loading: false };
+    expectTextOnly(detail.render());
+
+    const zero = { requests: 1, turns: 1, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 1 }, context: { ok: 1 }, open_flags: 0 };
+    expectTextOnly(
+      overviewView({
+        overview: {
+          range: { from: "2026-10-19", to: "2026-10-25", tz: "UTC" }, spend: { agent: 0, side: 0, overhead: 0, unknown_rows: 1 },
+          profiles: { [PAYLOADS[0]!]: zero, [PAYLOADS[1]!]: zero, [all]: zero }, top_conversations: [{ id: all, cost: 0, unknown_rows: 1 }], inbox_count: 0,
+          storage: { db_bytes: 1, trajectories_bytes: 0, requests_per_day_30d: 1, bytes_per_day: 1, projected_bytes_30d: 1, warn: false },
+        },
+        metrics: { metrics: { cache_breaks: { value: null, reason: all, warn: true } } },
+        cost: { groups: [{ key: PAYLOADS[3], agent: 1, side: 0, overhead: 0 }] },
+      }),
+      [PAYLOADS[0]!, PAYLOADS[1]!, all],
+    );
   });
 
   test("no ui source writes HTML or evaluates strings", () => {

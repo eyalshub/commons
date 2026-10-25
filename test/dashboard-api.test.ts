@@ -71,6 +71,7 @@ test("every §9.2 route answers on a seeded db; unknown route 404", async () => 
   expect(Object.keys(o.profiles)).toEqual(expect.arrayContaining(["agent", "librechat", "openwebui"]));
   for (const p of ["agent", "librechat", "openwebui"]) expect(o.profiles[p]).toEqual({ requests: expect.any(Number), turns: expect.any(Number), cost: expect.any(Object), context: expect.any(Object), open_flags: expect.any(Number) });
   expect(o.profiles.librechat.requests).toBeGreaterThan(0);
+  for (const t of o.top_conversations) expect(t).toEqual({ id: expect.any(String), cost: expect.any(Number), unknown_rows: expect.any(Number) }); // unknown never shown as $0 (§7.2)
   const settings = (await c.api("/settings")).body;
   expect(settings.config.providers.anthropic).toEqual({ kind: "anthropic", url: expect.any(String), key: true }); // presence only
   expect(JSON.stringify(settings)).not.toContain("sk-ant-fake1");

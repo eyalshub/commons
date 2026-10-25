@@ -171,7 +171,8 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
     if (!file.startsWith(root + sep)) return fail(res, 403, "outside the dashboard");
     try {
       if (!statSync(file).isFile()) return fail(res, 404, "not found"); // no directory listing
-      send(res, 200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" }, readFileSync(file));
+      // no-cache: the browser revalidates, so an updated ui/ never runs beside a stale module
+      send(res, 200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" }, readFileSync(file));
     } catch {
       fail(res, 404, "not found");
     }

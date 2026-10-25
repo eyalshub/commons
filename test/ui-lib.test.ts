@@ -221,3 +221,51 @@ describe("page models", () => {
     expect(m.events).toEqual([1]);
   });
 });
+
+// ---- review round 1: edges --------------------------------------------------------------------------------
+
+describe("edges", () => {
+  test("money edges: negatives keep their sign, -0 is $0.00, NaN and infinities are unknown", () => {
+    expect(money(-1.5)).toBe("-$1.50");
+    expect(money(-0.004)).toBe("-$0.004");
+    expect(money(-0)).toBe("$0.00");
+    expect(money(NaN)).toBe("unknown");
+    expect(money(Infinity)).toBe("unknown");
+    expect(money(-Infinity)).toBe("unknown");
+    for (const v of [-0, -0.0000001, 0.0000001, -0.004, Infinity]) {
+      expect(money(v)).not.toBe("-$0.00");
+      expect(money(v)).not.toContain("∞");
+    }
+  });
+
+  test("chart edges: empty data, one point, negative bars, values beyond zero stay inside the viewBox", () => {
+    const rows = (t: any) => walk(t).filter((n) => n.type === "tr");
+    const shapes = (svg: any, type: string) => walk(svg).filter((n) => n.type === type);
+    const nums = (d: string) => (d.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
+
+    for (const kind of [line, bar, stackedBar, sparkline]) {
+      const empty = kind({ title: "Empty", labels: [], series: [] });
+      expect(walk(empty.svg)[0]!.type).toBe("svg");
+      expect(rows(empty.table)).toHaveLength(1); // the header only
+    }
+
+    const one = line({ title: "One", labels: ["d1"], series: [{ name: "a", values: [3] }] });
+    const d = shapes(one.svg, "path")[0]!.props.d;
+    expect(d).toMatch(/^M[\d.]+ [\d.]+ h0$/); // a zero-length segment, drawn as a dot by the round cap (style.css)
+
+    const neg = bar({ title: "Neg", labels: ["a", "b"], series: [{ name: "v", values: [-2, 4] }] });
+    const rects = shapes(neg.svg, "rect");
+    expect(rects[0]!.props.height).toBe(0); // bars show values ≥ 0; the table keeps the real one
+    expect(textOf(rows(neg.table)[1])).toBe("a-2");
+    for (const r of rects) expect(r.props.y + r.props.height).toBeLessThanOrEqual(160);
+
+    const wide = line({ title: "Wide", labels: ["a", "b", "c"], series: [{ name: "v", values: [-5, 10, Infinity] }] });
+    const [, h] = [600, 160];
+    const ys = nums(shapes(wide.svg, "path")[0]!.props.d).filter((_, i) => i % 2 === 1);
+    expect(ys.length).toBe(2); // Infinity is no value
+    for (const y of ys) {
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y).toBeLessThanOrEqual(h);
+    }
+  });
+});

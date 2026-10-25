@@ -227,7 +227,7 @@ export function overview(db: DatabaseSync, config: Config, w: Window) {
   for (const f of db.prepare(`select ${profileSql("x.cid")} as profile, count(*) as n from annotations a ${FLAG_CONVERSATION}
       left join request_meta m on a.target_kind = 'request' and m.request_id = a.target_id left join conversation_meta cm on cm.conversation_id = x.cid
       where a.status = 'open' and x.cid is not null group by 1`).all() as { profile: string; n: number }[]) of(f.profile).open_flags += f.n;
-  const top = [...byConversation].map(([id, s]) => ({ id, cost: total(s) })).sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)).slice(0, 10);
+  const top = [...byConversation].map(([id, s]) => ({ id, cost: total(s), unknown_rows: s.unknown_rows })).sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)).slice(0, 10);
   return { range: { from: w.from, to: w.to, tz: w.tz }, spend, profiles, top_conversations: top, inbox_count: inboxCount(db), storage: storage(db, config) };
 }
 const total = (s: Spend) => round(s.agent + s.side + s.overhead);

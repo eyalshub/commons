@@ -156,7 +156,7 @@ test("every response carries the CSP, nosniff, no-referrer; API responses no-sto
   expect(responses[1]!.headers["content-type"]).toBe("text/javascript; charset=utf-8");
 });
 
-test("static: ../ escape refused; unknown file 404", async () => {
+test("static: ../ escape refused; unknown file 404; files revalidated (no-cache)", async () => {
   const c = await start();
   for (const p of ["/_commons/../package.json", "/_commons/..%2f..%2fpackage.json", "/_commons/%2e%2e/%2e%2e/package.json", "/_commons/..%5c..%5cpackage.json"]) {
     const r = await call(c.port, p);
@@ -166,7 +166,9 @@ test("static: ../ escape refused; unknown file 404", async () => {
   expect((await call(c.port, "/_commons/nope.js")).status).toBe(404);
   expect((await call(c.port, "/_commons/pages")).status).toBe(404); // a directory: no listing
   expect((await call(c.port, "/_commons/pages/")).status).toBe(404);
-  expect((await call(c.port, "/_commons/index.html")).text).toContain("<title>commons</title>");
+  const index = await call(c.port, "/_commons/index.html");
+  expect(index.text).toContain("<title>commons</title>");
+  expect(index.headers["cache-control"]).toBe("no-cache"); // an updated ui/ is never run from a stale cache
 });
 
 test("spend cap: an action over $1 spent today is refused with the amount; the day follows config.timezone", async () => {

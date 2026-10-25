@@ -49,6 +49,13 @@ export function metricTiles(metrics) {
   return Object.entries(metrics).map(([name, v]) => ({ name, label: name.replaceAll("_", " "), text: metricText(name, v), warn: !!v.warn, na: v.value === null }));
 }
 
+/** Top conversations by known cost, unknown rows beside it (never $0 for unknowns). @param {{ id: string, cost: number, unknown_rows: number }[]} top @returns {import("../lib/view.js").TableModel} */
+export const topTable = (top) => ({
+  columns: ["Conversation", "Cost"],
+  rows: top.map((c) => ({ key: c.id, href: link("conversations", c.id), cells: [c.id, cellNum(spendText(c.cost, c.unknown_rows))] })),
+  empty: "No conversation had a request in this range. Requests through Commons (Claude Code, LibreChat, Open WebUI) fill this list.",
+});
+
 /** @param {ReturnType<typeof metricTiles>[number]} t */
 const tile = (t) => html`<div class=${`tile${t.warn ? " warn" : ""}`}>
   <div class="name">${t.label}${t.warn ? " · warning" : ""}</div>
@@ -63,8 +70,8 @@ function spendChart(cost, range) {
   return html`<ul class="legend">${series.map((s, i) => html`<li><span class=${`key s${i}`}></span>${s.name}</li>`)}</ul>${figure(stackedBar({ title: "Spend per day (known cost)", labels, series, format: money }))}`;
 }
 
-/** @param {{ overview: any, metrics: any, cost: any }} d */
-function view({ overview: o, metrics, cost }) {
+/** The page body for one answer of each read (exported for the XSS test). @param {{ overview: any, metrics: any, cost: any }} d */
+export function view({ overview: o, metrics, cost }) {
   const tiles = metricTiles(metrics.metrics);
   const warned = tiles.filter((t) => t.warn).length;
   const s = o.storage;
@@ -72,8 +79,8 @@ function view({ overview: o, metrics, cost }) {
     <p class=${warned ? "warn tile" : "muted"}>${warned ? `${warned} metric${warned > 1 ? "s" : ""} over the warning threshold (marked "warning" below).` : "No metric over its warning threshold in this range."}</p>
     <h2>Spend</h2>
     ${facts([
-      ["Agent", money(o.spend.agent)], ["Side models", money(o.spend.side)], ["Commons overhead", money(o.spend.overhead)],
-      ["Rows with unknown cost", num(o.spend.unknown_rows)],
+      ["Total", spendText(Math.round((o.spend.agent + o.spend.side + o.spend.overhead) * 1e6) / 1e6, o.spend.unknown_rows)],
+      ["Agent (known)", money(o.spend.agent)], ["Side models (known)", money(o.spend.side)], ["Commons overhead (known)", money(o.spend.overhead)],
     ])}
     ${spendChart(cost, o.range)}
     <h2>Clients side by side</h2>
@@ -82,11 +89,7 @@ function view({ overview: o, metrics, cost }) {
     <h2>Metrics</h2>
     <div class="tiles">${tiles.map(tile)}</div>
     <h2>Top conversations by cost</h2>
-    ${table({
-      columns: ["Conversation", "Cost"],
-      rows: o.top_conversations.map((/** @type {any} */ c) => ({ key: c.id, href: link("conversations", c.id), cells: [c.id, cellNum(money(c.cost))] })),
-      empty: "No conversation had a request in this range. Requests through Commons (Claude Code, LibreChat, Open WebUI) fill this list.",
-    })}
+    ${table(topTable(o.top_conversations))}
     <h2>Inbox and storage</h2>
     ${facts([
       ["Inbox", html`<a href=${link("inbox")}>${o.inbox_count ? `${num(o.inbox_count)} items need you` : "nothing waiting"}</a>`],

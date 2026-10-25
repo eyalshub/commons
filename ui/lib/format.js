@@ -4,10 +4,11 @@
 const SMALL = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumSignificantDigits: 4, roundingMode: "halfExpand" });
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2, roundingMode: "halfExpand" });
 
-/** null → "unknown" (never $0); below $0.01 → 4 significant digits; else 2 decimals. @param {number | null | undefined} usd */
+/** null, NaN, ±Infinity → "unknown" (never $0); below $0.01 → 4 significant digits; else 2 decimals; -0 is $0.00. @param {number | null | undefined} usd */
 export function money(usd) {
-  if (usd === null || usd === undefined || Number.isNaN(usd)) return "unknown";
-  return usd !== 0 && Math.abs(usd) < 0.01 ? SMALL.format(usd) : USD.format(usd);
+  if (usd === null || usd === undefined || !Number.isFinite(usd)) return "unknown";
+  if (usd === 0) return USD.format(0); // -0 would print "-$0.00"
+  return Math.abs(usd) < 0.01 ? SMALL.format(usd) : USD.format(usd);
 }
 
 /** The browser's IANA zone, sent as `tz` with every windowed call. */
