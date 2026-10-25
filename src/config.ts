@@ -108,7 +108,7 @@ const schema = z
     dashboard: z
       .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
       .default({}),
-    discovery: z.object({ refresh_hours: z.number().positive().default(6) }).default({}),
+    discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>

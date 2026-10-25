@@ -183,3 +183,10 @@ test("resolve() and has() results for every catalog name and alias of the M6 tes
     }
   expect(dcat.has("z-ai/glm-5.3")).toBe(false);
 });
+
+test("price: a discovered entry with no price field at all is undefined, not {} (it would freeze an empty price into a run snapshot)", () => {
+  const empty: DiscoveredSource = { models: () => [], find: (_p, id) => (id === "x/unpriced" ? { id, price: {}, context: null, tools: false } : undefined) };
+  const c = new Catalog(discConfig, empty);
+  expect(c.price("x/unpriced")).toBeUndefined();
+  expect(c.price("x/unpriced", "openrouter")).toBeUndefined();
+});

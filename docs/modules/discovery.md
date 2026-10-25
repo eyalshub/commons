@@ -20,7 +20,7 @@ From `src/discovery.ts` (Stage 2 wires it into `serve` and the dashboard reader)
 
 Events (kind `discovery`, `json` only): `discovery.ok { provider, count }`, `discovery.failed { provider, reason }` (`HTTP 500`, `invalid JSON: …`, `no answer within 10000 ms`, `provider has no url`, `cache write: …`), `discovery.cache_ignored { provider, reason }` (a cache file exists but does not read).
 
-From `src/config.ts`: `Provider.discover?: boolean` (zod default `false`); `Config.discovery: { refresh_hours: number }` (default 6; not positive or not a number → `ConfigError` `discovery.refresh_hours: …`).
+From `src/config.ts`: `Provider.discover?: boolean` (zod default `false`); `Config.discovery: { refresh_hours: number }` (default 6; below 0.1 or not a number → `ConfigError` `discovery.refresh_hours: …`).
 
 From `src/catalog.ts`: `type DiscoveredSource = Pick<Discovery, "models" | "find">`; `new Catalog(config, discovered?)`; `price(model, provider?)`, `resolveIn(provider, name, format)`, `providerModels(provider)` (config-and-catalog.md).
 
@@ -35,6 +35,7 @@ From `src/runs.ts`: `addRunPrice(db, runId, model, price)` (evidence.md).
 - **A negative or non-numeric price string is absent**, not 0 (OpenRouter uses `"-1"` for routers whose price varies); a `"0"` string is a real 0.
 - **The fixture** is six live entries of 2026-10-25 cut to `id, name, context_length, architecture, pricing, supported_parameters`. No live entry lacked `pricing.completion` or a text output, so two were hand-edited: `minimax/minimax-m3.1-flash` lost `completion`, `google/gemini-nano-banana-2.1` outputs `["image"]` only.
 - The plan names `docs/modules/events.md`; there is none. `EventKind` and `runs.ts` are documented in `evidence.md`, so the `discovery` kind and `addRunPrice` went there.
+- Review fix: a discovered entry whose price parsed to `{}` (every price string missing or invalid) is not a price: `Catalog.price` returns undefined for it, so `{}` never reaches a run snapshot, where a key can never be replaced. `refresh_hours` has a floor of 0.1 (6 min) so a tiny value cannot spin the timer.
 - `price(model)` falls back to the discovered price for a catalog entry **without** a `price:` line too (the featured 20 of G6 have none); a yaml `price:` still wins whole, not per field.
 
 ## 4. How to test

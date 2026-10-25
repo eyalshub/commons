@@ -210,14 +210,14 @@ test("config: memory.withheld_tools defaults to the six names; an empty list is 
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
 });
 
-test("config: discover defaults false; discovery.refresh_hours defaults 6; 0 or 'x' is a ConfigError naming discovery.refresh_hours", () => {
+test("config: discover defaults false; discovery.refresh_hours defaults 6; 0, 'x' or below 0.1 is a ConfigError naming discovery.refresh_hours", () => {
   const c = loadConfig(write(base), { A: "k" });
   expect(c.providers.anthropic.discover).toBe(false);
   expect(c.discovery).toEqual({ refresh_hours: 6 });
   const on = loadConfig(write(`${base}discovery: { refresh_hours: 0.5 }\n`.replace("key: $A }", "key: $A, discover: true }")), { A: "k" });
   expect(on.providers.anthropic.discover).toBe(true);
   expect(on.discovery.refresh_hours).toBe(0.5);
-  for (const bad of ["0", "x", "-1"]) {
+  for (const bad of ["0", "x", "-1", "0.0000001"]) {
     const file = write(`${base}discovery: { refresh_hours: ${bad} }\n`);
     expect(() => loadConfig(file, { A: "k" })).toThrow(ConfigError);
     expect(() => loadConfig(file, { A: "k" })).toThrow(/^discovery\.refresh_hours: /);

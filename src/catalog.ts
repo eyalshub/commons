@@ -88,7 +88,7 @@ export class Catalog {
     const names = provider === undefined ? Object.keys(providers).filter((n) => providers[n]!.discover) : [provider];
     for (const p of names) {
       const found = this.discovered.find(p, model);
-      if (found) return found.price;
+      if (found && Object.keys(found.price).length) return found.price; // {} would freeze an empty price into a run snapshot
     }
     return undefined;
   }
