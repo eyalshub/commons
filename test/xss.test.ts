@@ -180,6 +180,8 @@ import { listView as reflectionList, runView } from "../ui/pages/reflection.js";
 import { view as costView } from "../ui/pages/cost.js";
 import { view as modelsView, groupView } from "../ui/pages/models.js";
 import { view as errorsView } from "../ui/pages/errors.js";
+import { annotationView, evalRunView, listView as annotationList, Verdict } from "../ui/pages/annotations.js";
+import { view as settingsView } from "../ui/pages/settings.js";
 
 describe("XSS through the stage 6 pages (Review Focus 4)", () => {
   const T = "2026-10-25T10:00:00.000Z";
@@ -214,6 +216,49 @@ describe("XSS through the stage 6 pages (Review Focus 4)", () => {
       range: { from: "2026-10-24", to: "2026-10-25", tz: "UTC" },
       groups: [{ code: all, kind: P[0], owner: P[1], retry: P[3], count: 2, first_seen: T, last_at: T, by_day: { "2026-10-25": 2 }, samples: [{ at: T, conversation_id: P[2], request_id: P[0], message: all }] }],
     }, "UTC"));
+  });
+
+  test("Annotations: list (target, note, label, ref, group, resolution), the matrix, eval runs, a flag's page with its actions, a run's results with their details", () => {
+    const a = { id: "an_1", target_kind: "memory", target_id: P[2], label: P[0], ref_id: P[1], note: all, status: "open", compare_group: P[3], resolution: all, created_at: T, resolved_at: null };
+    const runs = [{ run: { id: "ev_1", at: T, version: all, source: P[0], cases: 1, passed: 0 }, results: [{ annotation_id: "an_1", label: P[1], passed: null, detail: { reason: all } }] }];
+    expectTextOnly(annotationList({ items: [a, { ...a, id: "an_2", target_kind: "request", target_id: all }], next: "c" }, { items: runs.map((r) => r.run), details: runs }, { label: P[0]!, cursor: "c0" }, "UTC"));
+    expectTextOnly(annotationView({ ...a, target_kind: "request" }, runs, "UTC", () => {}));
+    const results = [
+      { annotation_id: "an_1", label: "missed_memory", passed: 0, target_kind: "request", target_id: P[2], status: P[0], detail: { label: "missed_memory", ref_id: P[1], injected: [all] } },
+      { annotation_id: "an_2", label: "slow", passed: null, target_kind: "request", target_id: P[2], status: "open", detail: { label: "slow", compare_group: P[3], lines: [all] } },
+      { annotation_id: "an_3", label: "memory_baseline", passed: null, target_kind: "request", target_id: P[2], status: "open", detail: { label: "memory_baseline", model: P[0], a: { answer: all, error: null }, b: { answer: P[1], error: P[3] } } },
+    ];
+    expectTextOnly(evalRunView({ run: runs[0]!.run, results }, "UTC", () => {}));
+  });
+
+  test("the memory_baseline verdict view hides the arm until a verdict, then shows both arms' tokens, cost and duration", () => {
+    const blind = { annotation_id: "an_3", label: "memory_baseline", passed: null, detail: { label: "memory_baseline", model: "m", a: { answer: `A says ${all}`, error: null }, b: { answer: `B says ${P[1]}`, error: null } } };
+    const view = new Verdict({ runId: "ev_1", result: blind, onDone: () => {} });
+    const before = textOf(view.render());
+    expectTextOnly(view.render(), [`A says ${all}`, `B says ${P[1]}`]);
+    expect(before).not.toMatch(/with memory|without memory|tokens|\$|ms\b/i);
+    expect(walk(view.render()).filter((n) => n.type === "button").map((n) => textOf(n))).toEqual(["A better", "B better", "Same"]);
+
+    const arm = (n: number) => ({ request_id: `rq${n}`, usage_input: 1000 * n, usage_output: 7 * n, cache_read: 0, cache_write: 0, cost: 0.01 * n, ms: 300 * n, error: null });
+    const shown = new Verdict({ runId: "ev_1", result: { ...blind, passed: 0, detail: { ...blind.detail, order: ["with", "without"], with_memory: arm(2), without_memory: arm(1), memory_ids: [P[2]], verdict: "b", note: all } }, onDone: () => {} });
+    const after = textOf(shown.render());
+    expectTextOnly(shown.render(), [`A says ${all}`, all, P[2]!]);
+    expect(after).toMatch(/Answer A \(with memory\)/);
+    expect(after).toMatch(/Answer B \(without memory\)/);
+    expect(after).toContain("2,000"); // with-memory input tokens
+    expect(after).toContain("600 ms");
+    expect(after).toContain("$0.02");
+    expect(after).toMatch(/B better \(the answer without memory was better\)/);
+  });
+
+  test("Settings: config, providers and profiles with presence only, engine runs, tables and storage", () => {
+    expectTextOnly(settingsView({
+      config: { port: 8787, data_dir: P[3], timezone: P[1], providers: { [P[0]!]: { kind: all, url: P[2], key: true } }, clients: { [all]: { mode: "chat", project: P[1], side_models: [P[0]], session_header: P[3], token: false } }, dashboard: { storage_warn_gb: 10 }, aliases: { [all]: { model: P[0] } } },
+      runs: [{ id: P[0], kind: "serve", command: all, started_at: T, version: P[1], git_sha: P[3], config_hash: P[2] }],
+      tables: [{ name: all, rows: 1, bytes: null }],
+      storage: { db_bytes: 1, trajectories_bytes: 0, requests_per_day_30d: 1, bytes_per_day: 1, projected_bytes_30d: 1, warn: false },
+      dashboard_api_ms_p95: { value: null, reason: all },
+    }, false, "UTC"));
   });
 
   test("every stage 6 action's dialog: form, confirmation with typed payloads and the estimate, the answer and a refusal, as text", () => {

@@ -445,6 +445,8 @@ import { maintenanceTable, outcomeOf as runOutcome, parkedTable, runDecisionTabl
 import { costSeries, costTable, priceTable, unknownTable } from "../ui/pages/cost.js";
 import { aliasTable, bindingTable, catalogTable, compareTable, groupTable, statsTable } from "../ui/pages/models.js";
 import { errorTable, sampleTable, trendSeries } from "../ui/pages/errors.js";
+import { annotationQuery, annotationTable, armTable, baselineModel, evalMatrix, evalRunTable, exportHref, outcomeOf, targetHref } from "../ui/pages/annotations.js";
+import { clientTable, engineRunTable, providerTable, storageFacts, tableSizes } from "../ui/pages/settings.js";
 
 describe("stage 6 pages", () => {
   const T = "2026-10-25T10:00:00.000Z";
@@ -571,4 +573,56 @@ describe("stage 6 pages", () => {
     expect(sampleTable(g.samples, "UTC").rows[0]!.href).toBe("#/conversations/cv1");
   });
 
+  test("annotation models: filters, target links, export link, rows; outcomes never pass an unknown; the matrix per case per engine version", () => {
+    expect(annotationQuery({ status: "open", label: "slow", cursor: "c" })).toEqual({ status: "open", label: "slow", target_kind: undefined, cursor: "c", limit: 50 });
+    expect([targetHref("memory", "m1"), targetHref("conversation", "cv1"), targetHref("reflection_run", "ref1"), targetHref("request", "rq1")]).toEqual(["#/memories/m1", "#/conversations/cv1", "#/reflection/ref1", undefined]);
+    expect(exportHref({ status: "open", label: "missed_memory", target_kind: "request" })).toBe("/_commons/api/v1/annotations/export.jsonl?status=open&label=missed_memory");
+    expect(exportHref({})).toBe("/_commons/api/v1/annotations/export.jsonl");
+    const a = { id: "an_1", target_kind: "memory", target_id: "m1", label: "memory_wrong", ref_id: null, note: "wrong date", status: "open", compare_group: "cmp_1", resolution: null, created_at: T };
+    const t = annotationTable([a], "UTC");
+    expect(t.rows[0]!.href).toBe("#/annotations/an_1");
+    expect(cells(t.rows[0])).toEqual(["2026-10-25 10:00", "an_1", "memory m1", "memory_wrong", "—", "wrong date", "open", "cmp_1", "—"]);
+    expect(t.rows[0]!.cells[7]).toEqual({ text: "cmp_1", href: "#/models/cmp_1" });
+
+    expect(outcomeOf({ label: "missed_memory", passed: 1, detail: {} }).short).toBe("passed");
+    expect(outcomeOf({ label: "missed_memory", passed: 0, detail: {} }).short).toBe("failed");
+    expect(outcomeOf({ label: "good_example", passed: null, detail: { na: true, reason: "good_example is not evaluated" } })).toEqual({ short: "n/a", why: "good_example is not evaluated" });
+    expect(outcomeOf({ label: "slow", passed: null, detail: { models: ["m"] } }).short).toBe("pending");
+    expect(outcomeOf({ label: "memory_baseline", passed: null, detail: { a: {}, b: {} } }).short).toBe("pending");
+    expect(outcomeOf({ label: "memory_baseline", passed: null, detail: { verdict: "same", order: ["with", "without"] } }).short).toBe("same");
+    expect(outcomeOf({ label: "memory_wrong", passed: null, detail: { reason: "the judge was silent" } })).toEqual({ short: "inconclusive", why: "the judge was silent" });
+
+    const runs = [
+      { run: { id: "ev_2", at: "2026-10-25T12:00:00.000Z", version: "0.2.0" }, results: [{ annotation_id: "an_1", label: "missed_memory", passed: 1, detail: {} }] },
+      { run: { id: "ev_1", at: T, version: "0.1.0" }, results: [{ annotation_id: "an_1", label: "missed_memory", passed: 0, detail: {} }, { annotation_id: "an_2", label: "slow", passed: null, detail: {} }] },
+    ];
+    const m = evalMatrix(runs, "UTC");
+    expect(m.columns).toEqual(["Flag", "Label", "0.2.0 · 2026-10-25 12:00", "0.1.0 · 2026-10-25 10:00"]);
+    expect(m.rows.map(cells)).toEqual([["an_1", "missed_memory", "passed", "failed"], ["an_2", "slow", "—", "pending"]]);
+    expect(evalRunTable([{ id: "ev_1", at: T, version: null, source: "cli", cases: 2, passed: 1 }], "UTC").rows[0]!.href).toBe("#/annotations/ev_1");
+  });
+
+  test("memory_baseline: blind before the verdict (A and B only), then each slot's arm with tokens, cost and duration", () => {
+    const blind = baselineModel({ label: "memory_baseline", model: "m", a: { answer: "first", error: null }, b: { answer: "second", error: null } });
+    expect(blind).toEqual({ blind: true, model: "m", answers: [{ slot: "A", answer: "first", error: null }, { slot: "B", answer: "second", error: null }] });
+    const arm = (n: number) => ({ request_id: `rq${n}`, usage_input: n * 100, usage_output: n, cache_read: 0, cache_write: null, cost: n === 1 ? null : 0.002, ms: n * 10, error: null });
+    const shown = baselineModel({ label: "memory_baseline", model: "m", order: ["without", "with"], a: { answer: "first" }, b: { answer: "second" }, with_memory: arm(2), without_memory: arm(1), memory_ids: ["mem1"], verdict: "b", note: "B knew the shell style" });
+    expect(shown.blind).toBe(false);
+    expect(shown.answers.map((x: any) => [x.slot, x.arm, x.answer, x.usage_input])).toEqual([["A", "without memory", "first", 100], ["B", "with memory", "second", 200]]);
+    expect(shown).toMatchObject({ verdict: "B better", note: "B knew the shell style", memory_ids: ["mem1"] });
+    expect(armTable(shown.answers).rows.map(cells)).toEqual([["A", "without memory", "100", "1", "0 / —", "unknown", "10 ms", "—"], ["B", "with memory", "200", "2", "0 / —", "$0.002", "20 ms", "—"]]);
+  });
+
+  test("settings models: key and token presence only, engine runs, table sizes measured or not, the growth projection against storage_warn_gb", () => {
+    expect(providerTable({ anthropic: { kind: "anthropic", url: null, key: true }, openai: { kind: "openai", url: "http://x", key: false } }).rows.map((r) => [cells(r), r.cls])).toEqual([
+      [["anthropic", "anthropic", "default", "present"], undefined], [["openai", "openai", "http://x", "absent"], "warn"],
+    ]);
+    expect(cells(clientTable({ librechat: { mode: "chat", project: "personal", side_models: ["a", "b"], session_header: null, token: true } }).rows[0])).toEqual(["librechat", "chat", "personal", "a, b", "—", "present"]);
+    expect(cells(engineRunTable([{ id: "run_a", kind: "serve", command: "serve", started_at: T, version: "0.1.0", git_sha: null, config_hash: "h1" }], "UTC").rows[0])).toEqual(["2026-10-25 10:00", "run_a", "serve", "serve", "0.1.0", "—", "h1"]);
+    expect(tableSizes([{ name: "requests", rows: 10, bytes: null }, { name: "events", rows: 2, bytes: 4096 }]).rows.map(cells)).toEqual([["requests", "10", "not measured"], ["events", "2", "4.1 KB"]]);
+    const s = { db_bytes: 1e9, trajectories_bytes: 0, requests_per_day_30d: 12.34, bytes_per_day: 5e8, projected_bytes_30d: 16e9, warn: false };
+    expect(storageFacts(s, 10).at(-1)).toEqual(["Warning at (storage_warn_gb)", "10 GB · the projection passes it"]);
+    expect(storageFacts({ ...s, warn: true }, 10).at(-1)![1]).toBe("10 GB · over it now");
+    expect(storageFacts({ ...s, projected_bytes_30d: 1e9 }, 10).at(-1)![1]).toBe("10 GB");
+  });
 });

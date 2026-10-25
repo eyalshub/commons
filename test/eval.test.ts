@@ -10,6 +10,10 @@ import { exportAnnotations, recordVerdict, runEval, type EvalDeps } from "../src
 import type { ReflectDeps } from "../src/memory/reflect.ts";
 import type { Judge } from "../src/memory/save.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
+import { request } from "node:http";
+import { MemoryStore } from "../src/memory/store.ts";
+import { actionRequest } from "../ui/pages/memory.js";
+import { evalMatrix } from "../ui/pages/annotations.js";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 
@@ -146,4 +150,79 @@ test("commons eval --status open writes one eval_runs row and one eval_results r
     }
   })();
   expect(bad).toBe(2); // --status or --ids, exactly one
+});
+
+test("the §13 loop on a seeded case: flag missed_memory → export → eval fails → add the memory → eval passes; both eval runs kept per engine version", async () => {
+  // a memory reflection left in _unassigned: the request path cannot see it, so the turn missed it (keyword search; the mock provider only)
+  const db = openDb(":memory:");
+  const memories = new MemoryStore(db, (t) => t);
+  const reflect: ReflectDeps = {
+    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {},
+    ask: async () => ({ text: '{"memories":[]}', usage: { input: 1, output: 1, cache_read: null, cache_write: null }, model: "m", ms: 1, costUsd: null, servedProvider: "p" }),
+    saveDeps: () => ({ store: memories, embedOf: null, judge: async () => null, today: () => TODAY, log: () => {} }),
+  };
+  const c = await startCommons(fixture, {
+    db, uiDir: mkdtempSync(join(tmpdir(), "commons-ui-")),
+    memory: { enabled: true, seed: [{ kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: "_unassigned" }] },
+    worker: { reflect, save: { embedOf: null, judge: async () => null, today: () => TODAY, log: () => {} }, quietMinutes: 15, log: () => {} },
+  });
+  open.push(c);
+  const bodies = rebuildRequests(fixture);
+  for (let i = 0; i < 2; i++)
+    await (await fetch(c.base + fixture[i]!.endpoint, { method: "POST", headers: { "content-type": "application/json", "user-agent": "claude-cli/2.0.14 (external, cli)" }, body: JSON.stringify(bodies[i]) })).text();
+  const turnA = c.db.prepare("select id, conversation_id from requests where seq = 2").get() as Obj;
+  const shell = (c.db.prepare("select id from memories where title = 'Shell style'").get() as Obj).id as string;
+  const raw = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+    new Promise<{ status: number; headers: Obj; text: string }>((ok, fail) => {
+      const req = request({ host: "127.0.0.1", port: c.port, method, path, headers: { host: `127.0.0.1:${c.port}`, ...headers } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (d: Buffer) => chunks.push(d));
+        res.on("end", () => ok({ status: res.statusCode!, headers: res.headers, text: Buffer.concat(chunks).toString() }));
+      });
+      req.on("error", fail);
+      req.end(body);
+    });
+  const cookie = String((await raw("GET", `/_commons/?t=${c.dashboard!.oneTimeToken()}`, {})).headers["set-cookie"]).split(";")[0]!;
+  const api = async (path: string) => raw("GET", `/_commons/api/v1/${path}`, { cookie });
+  const json = async (path: string) => JSON.parse((await api(path)).text);
+  const send = async (path: string, body: unknown) => {
+    const r = await raw("POST", `/_commons/api/v1/${path}`, { cookie, origin: `http://127.0.0.1:${c.port}`, "content-type": "application/json" }, JSON.stringify(body));
+    return { status: r.status, body: JSON.parse(r.text) };
+  };
+  const calls = c.mock.calls.length;
+
+  // 1. daily: flag the request, naming the memory that should have come (the page's request as the Flag action builds it)
+  const flag = actionRequest("flag", turnA.id, { label: "missed_memory", ref_id: shell, note: "the shell style should have come" }, "request");
+  const ann = await send(flag.path, flag.body);
+  expect(ann.status).toBe(200);
+  // 3. capture: the export carries the case
+  const exported = await api("annotations/export.jsonl?status=open");
+  expect(exported.headers["content-disposition"]).toMatch(/annotations\.jsonl/);
+  const line = JSON.parse(exported.text.trim().split("\n")[0]!);
+  expect(line).toMatchObject({ annotation: { id: ann.body.id }, label: "missed_memory", ref_id: shell, request: { id: turnA.id }, rebuild: { request_id: turnA.id } });
+  // 5. re-run on the current engine: it fails, the memory is not injected
+  const evalReq = actionRequest("eval", ann.body.id, {});
+  const first = await send(evalReq.path, evalReq.body);
+  expect(first).toMatchObject({ status: 200, body: { cases: 1, passed: 0 } });
+  // the change: the memory joins what the conversation reads (triaged out of _unassigned to global, §13 step 2)
+  const add = actionRequest("move", shell, { global: true });
+  expect((await send(add.path, add.body)).status).toBe(200);
+  // a newer engine runs the eval again (as commons eval would after the change)
+  c.db.prepare("insert into engine_runs(id, kind, command, started_at, version, git_sha, config_hash, price_json) values ('run_next', 'cli', 'eval', ?, '0.2.0-next', null, 'next', '{}')").run(new Date().toISOString());
+  const deps: EvalDeps = {
+    db: c.db, runId: "run_next", reflect, compare: { catalog: new Catalog(c.config), store: c.store, log: () => {} },
+    context: { db: c.db, store: c.memories, embedOf: null, limit: 5, timeoutMs: 300, today: () => TODAY, log: () => {} },
+  };
+  const second = await runEval(deps, { annotationIds: [ann.body.id] }, "cli");
+  expect(second).toMatchObject({ cases: 1, passed: 1 });
+  expect(c.mock.calls.length).toBe(calls); // keyword search only: no model call in the whole loop
+
+  // 6. measure: both runs kept, each under its engine version, the case failed then passed
+  const runs = (await json("eval/runs")).items;
+  expect(runs.map((r: Obj) => [r.id, r.version, r.passed])).toEqual([[second.evalRunId, "0.2.0-next", 1], [first.body.evalRunId, expect.not.stringMatching(/next/), 0]]);
+  const details = await Promise.all(runs.map((r: Obj) => json(`eval/runs/${r.id}`)));
+  expect(evalMatrix(details, "UTC").rows.map((r) => r.cells.slice(2))).toEqual([["passed", "failed"]]);
+  // and the flag is resolved with what changed
+  const resolve = actionRequest("resolve", ann.body.id, { status: "resolved", resolution: "moved the memory out of _unassigned" });
+  expect((await send(resolve.path, resolve.body)).body).toMatchObject({ status: "resolved", resolution: "moved the memory out of _unassigned" });
 });

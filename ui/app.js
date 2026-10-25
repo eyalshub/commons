@@ -14,11 +14,10 @@ import { Reflection } from "./pages/reflection.js";
 import { Cost } from "./pages/cost.js";
 import { Models } from "./pages/models.js";
 import { Errors } from "./pages/errors.js";
+import { Annotations } from "./pages/annotations.js";
+import { Settings } from "./pages/settings.js";
 
 /** @typedef {{ id: string | null, state: Record<string, string>, tz: string }} PageProps */
-
-/** A page a later task builds. @param {string} what */
-const later = (what) => () => html`<h1>${what}</h1><p class="empty">This page comes with Task 21 of M6; its API already answers under /_commons/api/v1/.</p>`;
 
 /** @type {{ key: string, title: string, view: (p: PageProps) => any }[]} */
 export const PAGES = [
@@ -30,8 +29,8 @@ export const PAGES = [
   { key: "cost", title: "Cost", view: Cost },
   { key: "models", title: "Models & routing", view: Models },
   { key: "errors", title: "Errors", view: Errors },
-  { key: "annotations", title: "Annotations & eval", view: later("Annotations & eval") },
-  { key: "settings", title: "Settings", view: later("Settings") },
+  { key: "annotations", title: "Annotations & eval", view: Annotations },
+  { key: "settings", title: "Settings", view: Settings },
 ];
 
 const tz = browserTz();
