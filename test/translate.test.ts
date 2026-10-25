@@ -375,7 +375,8 @@ test("a mid-stream error event emits event: error and nothing after it", () => {
   const frames = [chunk({ content: "so far" }), { id: "chatcmpl_s", error: { code: 502, message: "provider died" }, choices: [{ index: 0, delta: {}, finish_reason: "error" }] }].flatMap((e) => t.feed(e));
   const evs = frames.map(parse);
   expect(evs.at(-1)).toEqual({ event: "error", data: { type: "error", error: { type: "api_error", message: "provider died" } } });
-  expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta", "error"]);
+  // M7 §9: the open text block is closed before the error frame, as at [DONE]
+  expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "error"]);
   expect([t.feed(chunk({ content: "more" })), t.feed("[DONE]")]).toEqual([[], []]);
 });
 
@@ -464,6 +465,13 @@ test("stream tool_calls without index: a new id opens a new block, an entry with
     "[DONE]",
   ]);
   expectLegal(evs);
+  // M7 §9: both calls are emitted whole at [DONE], each with one input_json_delta (call_b's "{}" included), in upstream order
+  expect(evs.map((e) => e.event)).toEqual([
+    "message_start",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "message_delta", "message_stop",
+  ]);
   expect(evs.filter((e) => e.event === "content_block_start").map((e) => e.data.content_block.id)).toEqual(["call_a", "call_b"]);
   const json = (i: number) => evs.filter((e) => e.event === "content_block_delta" && e.data.index === i).map((e) => e.data.delta.partial_json).join("");
   expect([JSON.parse(json(0)), JSON.parse(json(1))]).toEqual([{ path: "a" }, {}]);
@@ -510,4 +518,89 @@ test("toAnthropicMessage and anthropicStream push reasoning when reasoning field
   const plain = anthropicStream("m");
   expect(events.flatMap((e) => counted.feed(e))).toEqual(events.flatMap((e) => plain.feed(e)));
   expect(d2).toEqual(["reasoning"]);
+});
+
+// --- M7 Task 2: interleaved parallel tool calls stream whole (spec §9) ---------------
+
+test("interleaved tool calls A,B,A,text,B,A: text streams live; A and B are emitted whole at [DONE] with complete arguments; no tool id twice; no frame for an index after its stop", () => {
+  const t = anthropicStream("claude-x");
+  const before = [
+    chunk({ tool_calls: [{ index: 0, id: "a", type: "function", function: { name: "Read", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 1, id: "b", type: "function", function: { name: "Bash", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '{"path":' } }] }),
+    chunk({ content: "ok" }),
+    chunk({ tool_calls: [{ index: 1, function: { arguments: '{"cmd":"ls"}' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '"x"}' } }] }),
+    chunk({}, "tool_calls"),
+  ].flatMap((e) => t.feed(e)).map(parse);
+  // while the stream runs: only the text is on the wire, nothing of any tool call
+  expect(before.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta"]);
+  expect(JSON.stringify(before)).not.toContain("tool_use");
+  const evs = [...before, ...t.feed("[DONE]").map(parse)];
+  expectLegal(evs);
+  expect(evs.map((e) => [e.event, e.data.index ?? null])).toEqual([
+    ["message_start", null],
+    ["content_block_start", 0], ["content_block_delta", 0], ["content_block_stop", 0],
+    ["content_block_start", 1], ["content_block_delta", 1], ["content_block_stop", 1],
+    ["content_block_start", 2], ["content_block_delta", 2], ["content_block_stop", 2],
+    ["message_delta", null], ["message_stop", null],
+  ]);
+  expect(evs[1]!.data.content_block).toEqual({ type: "text", text: "" });
+  expect(evs[2]!.data.delta).toEqual({ type: "text_delta", text: "ok" });
+  expect(evs[4]!.data.content_block).toEqual({ type: "tool_use", id: "a", name: "Read", input: {} });
+  expect(evs[5]!.data.delta).toEqual({ type: "input_json_delta", partial_json: '{"path":"x"}' });
+  expect(evs[7]!.data.content_block).toEqual({ type: "tool_use", id: "b", name: "Bash", input: {} });
+  expect(evs[8]!.data.delta).toEqual({ type: "input_json_delta", partial_json: '{"cmd":"ls"}' });
+  for (const e of evs.filter((e) => e.event === "content_block_delta" && e.data.delta.type === "input_json_delta")) expect(() => JSON.parse(e.data.delta.partial_json)).not.toThrow();
+  expect(evs.at(-2)!.data.delta.stop_reason).toBe("tool_use");
+  // no tool id twice; for every index, no frame after its content_block_stop
+  const ids = evs.filter((e) => e.event === "content_block_start" && e.data.content_block.type === "tool_use").map((e) => e.data.content_block.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  const stopped = new Set<number>();
+  for (const e of evs) {
+    if (typeof e.data.index === "number") expect(stopped.has(e.data.index)).toBe(false);
+    if (e.event === "content_block_stop") stopped.add(e.data.index);
+  }
+});
+
+test("three parallel calls: emitted whole in upstream order with their own ids", () => {
+  const { evs } = run([
+    chunk({ tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "A", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 1, id: "c2", type: "function", function: { name: "B", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 2, id: "c3", type: "function", function: { name: "C", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 2, function: { arguments: '{"c":3}' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '{"a":1}' } }] }),
+    chunk({ tool_calls: [{ index: 1, function: { arguments: '{"b":2}' } }] }),
+    chunk({}, "tool_calls"),
+    "[DONE]",
+  ]);
+  expectLegal(evs);
+  expect(evs.map((e) => e.event)).toEqual([
+    "message_start",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop",
+    "message_delta", "message_stop",
+  ]);
+  expect(evs.filter((e) => e.event === "content_block_start").map((e) => e.data.content_block)).toEqual([
+    { type: "tool_use", id: "c1", name: "A", input: {} },
+    { type: "tool_use", id: "c2", name: "B", input: {} },
+    { type: "tool_use", id: "c3", name: "C", input: {} },
+  ]);
+  expect(evs.filter((e) => e.event === "content_block_delta").map((e) => JSON.parse(e.data.delta.partial_json))).toEqual([{ a: 1 }, { b: 2 }, { c: 3 }]);
+});
+
+test("a single tool call with its arguments in three pieces: one block, one input_json_delta holding the three joined", () => {
+  const { evs } = run([
+    chunk({ tool_calls: [{ index: 0, id: "call_a", type: "function", function: { name: "Read", arguments: "" } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '{"pa' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: 'th":' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '"a"}' } }] }),
+    chunk({}, "tool_calls"),
+    "[DONE]",
+  ]);
+  expectLegal(evs);
+  expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
+  expect(evs[1]!.data.content_block).toEqual({ type: "tool_use", id: "call_a", name: "Read", input: {} });
+  expect(evs[2]!.data.delta).toEqual({ type: "input_json_delta", partial_json: '{"path":"a"}' });
 });

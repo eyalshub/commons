@@ -394,10 +394,10 @@ test("translated stream: upstream got stream_options.include_usage; client got l
   const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), s);
   expect(received?.body).toMatchObject({ model: "served-model", stream: true, stream_options: { include_usage: true }, messages: [{ role: "system", content: "Be terse." }, { role: "user", content: "hi" }] });
   expect(s.headers["content-type"]).toBe("text/event-stream");
-  expect(eventTypes(s.text())).toEqual([
+  expect(eventTypes(s.text())).toEqual([ // M7 §9: each tool call is emitted whole at [DONE], its argument pieces joined into one delta
     "message_start",
     "content_block_start", "content_block_delta", "content_block_stop",
-    "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+    "content_block_start", "content_block_delta", "content_block_stop",
     "content_block_start", "content_block_delta", "content_block_stop",
     "message_delta", "message_stop",
   ]);
@@ -418,7 +418,8 @@ test("translated stream that dies before [DONE]: no message_stop to the client; 
   script = { contentType: "text/event-stream", frames: sequentialScript.slice(0, 3), dieAfterFrames: true };
   const s = sink();
   const cap = await forward(translatedReq({ body: { ...claudeBody, stream: true } }), s);
-  expect(eventTypes(s.text())).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "content_block_start", "content_block_delta", "content_block_delta"]);
+  // M7 §9: tool calls are collected until [DONE], so a stream that dies before it leaves the text block open and the collected calls unsent
+  expect(eventTypes(s.text())).toEqual(["message_start", "content_block_start", "content_block_delta"]);
   expect(s.ended).toBe(true);
   expect(cap.error).toEqual({ code: "upstream.stream_closed", owner: "provider", retry: "unknown" });
   expect(cap.summary.stopReason).toBe("aborted");
