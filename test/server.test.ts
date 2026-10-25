@@ -810,6 +810,23 @@ test("POST /p/nope/v1/chat/completions → 404 not_found 'no provider named nope
   expect(c.events().filter((e) => e.kind === "refusal").map((e) => e.message).slice(0, 3)).toEqual(["no provider named nope", "no provider named nope", "no provider named toString"]);
 });
 
+test("a tier alias on /p/openrouter falls back like on /v1 (C1); a named discovered model there is passed through on a 429", async () => {
+  await c.close();
+  c = await startOr({ aliases: { "deep-pick": { pick: "deep" } }, statusByModel: { "or-featured": { status: 429 }, "z-ai/glm-5": { status: 429 } } });
+  const res = await post("/p/openrouter/v1/chat/completions", oaChat("deep-pick"));
+  expect(res.status).toBe(200);
+  await res.text();
+  expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-featured", "or-priced"]);
+  expect(rows().map((r) => r.served_model)).toEqual(["or-priced"]);
+  const fell = c.events().filter((e) => e.kind === "fallback");
+  expect(fell.map((e) => [e.code, JSON.parse(e.json).from, JSON.parse(e.json).to])).toEqual([["fallback.rate_limited", "or-featured", "or-priced"]]);
+  const named = await post("/p/openrouter/v1/chat/completions", oaChat("z-ai/glm-5"));
+  expect(named.status).toBe(429);
+  await named.text();
+  expect(c.mock.calls.slice(2).map((x) => (x.body as Obj).model)).toEqual(["z-ai/glm-5"]);
+  expect(c.events().filter((e) => e.kind === "fallback")).toHaveLength(1);
+});
+
 test("require_token true: /p/openrouter/v1/models without a token → 401 like /v1/models", async () => {
   await c.close();
   c = await startOr({ clients: CHAT_CLIENTS, requireToken: true });
@@ -892,7 +909,7 @@ test("a named catalog model and an alias with model: get no fallback on 429", as
   try {
     expect((await postTo(a.base, body({ model: "claude-a" }))).status).toBe(429);
     expect((await postTo(a.base, body({ model: "sonnet-a" }))).status).toBe(429);
-    expect((await postTo(a.base, body({ model: "commons-auto" }), "/p/anthropic/v1/messages")).status).toBe(429); // a provider's own URL is the user's call too
+    expect((await postTo(a.base, body({ model: "claude-a" }), "/p/anthropic/v1/messages")).status).toBe(429); // a named model on a provider's URL too (a tier alias there falls back, C1)
     expect(called(a)).toEqual(["claude-a", "claude-a", "claude-a"]);
     expect(fallbackEvents(a)).toEqual([]);
     expect(a.events().map((e) => e.code)).toEqual(["upstream.http_429", "upstream.http_429", "upstream.http_429"]);

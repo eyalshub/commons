@@ -200,10 +200,10 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (format === "openai" && kind === "anthropic") return refuse(format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`, identity.conversationId);
   if (endpoint === "count_tokens" && kind === "openai") return refuse(format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`, identity.conversationId);
 
-  // 3b. fallback (M7 §8): only a tier alias (pick:), not on a provider's own URL and not count_tokens; agent mode stays on the provider kind.
+  // 3b. fallback (M7 §8): only a tier alias (pick:), on every URL as aliases resolve everywhere (C1), not count_tokens; agent mode stays on the provider kind.
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
   const cool = (deps.cooldowns ??= new Cooldowns());
-  const tier = deps.config.routing.fallback && scope === undefined && endpoint !== "count_tokens" ? deps.catalog.aliasPick(body.model) : undefined;
+  const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? deps.catalog.aliasPick(body.model) : undefined;
   const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind) : [];
   let fallback: Resolved | undefined;
   let skipped: Resolved | undefined;
