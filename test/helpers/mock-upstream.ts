@@ -181,6 +181,7 @@ export async function startCommons(
     timezone: "UTC",
     listen_extra: [],
     dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
+    discovery: { refresh_hours: 6 },
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");

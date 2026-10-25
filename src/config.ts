@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
-export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string };
+export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean }; // discover: fetch its model list (M6.5); default false
 export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price };
 export type MemoryConfig = {
   enabled: boolean; // default true
@@ -32,6 +32,7 @@ export type Config = {
   timezone: string; // IANA; default the system zone
   listen_extra: string[]; // always []: a non-empty list is refused (Stage 0: a container reaches 127.0.0.1)
   dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
+  discovery: { refresh_hours: number }; // default 6 (M6.5)
 };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
 export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
@@ -47,7 +48,7 @@ const schema = z
   .object({
     port: z.number().int().default(4000),
     data_dir: z.string().default("~/.commons"),
-    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional() })),
+    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false) })),
     models: z
       .array(
         z.object({
@@ -107,6 +108,7 @@ const schema = z
     dashboard: z
       .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
       .default({}),
+    discovery: z.object({ refresh_hours: z.number().positive().default(6) }).default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>
