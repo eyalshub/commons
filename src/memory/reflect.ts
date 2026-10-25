@@ -3,13 +3,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import type { EventInput } from "../events.ts";
 import type { Completion } from "../llm.ts";
 import type { TypedError } from "../record.ts";
 import { JSON_ONLY_NUDGE, reflectionPrompt } from "./prompts.ts";
 import { idempotencyKey, saveMemory, type SaveDecision, type SaveDeps } from "./save.ts";
 import { UNASSIGNED, type MemoryInput, type MemoryKind } from "./store.ts";
 
-export type Transcript = { text: string; fromTurn: number; toTurn: number; turns: number };
+export type Transcript = { text: string; fromTurn: number; toTurn: number; turns: number; withheld: { count: number; names: string[] } };
+
+export const WITHHELD_LINE = "[result withheld: web content]";
 
 const CUT = 2000;
 const HEAD = 4000;
@@ -27,8 +30,8 @@ function replyText(responseJson: string): string {
   }
 }
 
-/** The turns after `afterTurn` (through `toTurn` when given), from already-masked columns only, cut after masking (spec §10.5 step 2); null when there are none. */
-export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number, toTurn?: number): Transcript | null {
+/** The turns after `afterTurn` (through `toTurn` when given), from already-masked columns only, cut after masking (spec §10.5 step 2); null when there are none. A tool named in `withheldTools` keeps its name and loses its result (M7 §5). */
+export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number, toTurn?: number, withheldTools: string[] = []): Transcript | null {
   const upTo = toTurn === undefined ? "" : " and idx <= ?";
   const turns = db.prepare(`select id, idx, prompt_text from turns where conversation_id = ? and idx > ?${upTo} order by idx`).all(conversationId, afterTurn, ...(toTurn === undefined ? [] : [toTurn])) as {
     id: string; idx: number; prompt_text: string | null;
@@ -37,17 +40,25 @@ export function buildTranscript(db: DatabaseSync, conversationId: string, afterT
   const requests = db.prepare("select id, response_json from requests where turn_id = ? and origin = 'client' order by seq");
   const tools = db.prepare("select name, result_text from tool_calls where request_id = ? order by rowid");
   const lines: string[] = [];
+  const withheld = { count: 0, names: [] as string[] };
   for (const t of turns) {
     lines.push(`USER: ${(t.prompt_text ?? "").slice(0, CUT)}`);
     for (const r of requests.all(t.id) as { id: string; response_json: string | null }[]) {
       const text = r.response_json === null ? "" : replyText(r.response_json);
       if (text) lines.push(`ASSISTANT: ${text.slice(0, CUT)}`);
-      for (const c of tools.all(r.id) as { name: string; result_text: string | null }[]) lines.push(`TOOL ${c.name}: ${c.result_text ?? ""}`);
+      for (const c of tools.all(r.id) as { name: string; result_text: string | null }[]) {
+        if (!withheldTools.includes(c.name)) lines.push(`TOOL ${c.name}: ${c.result_text ?? ""}`);
+        else {
+          lines.push(`TOOL ${c.name}: ${WITHHELD_LINE}`);
+          withheld.count++;
+          if (!withheld.names.includes(c.name)) withheld.names.push(c.name);
+        }
+      }
     }
   }
   const whole = lines.join("\n");
   const text = whole.length > HEAD + TAIL ? `${whole.slice(0, HEAD)}\n…\n${whole.slice(-TAIL)}` : whole;
-  return { text, fromTurn: turns[0]!.idx, toTurn: turns.at(-1)!.idx, turns: turns.length };
+  return { text, fromTurn: turns[0]!.idx, toTurn: turns.at(-1)!.idx, turns: turns.length, withheld };
 }
 
 /** sha256 hex of the reflection system prompt: which prompt a run used (reflection_run_meta). */
@@ -140,6 +151,10 @@ export type ReflectDeps = {
   mask: (text: string) => string;
   failuresDir: string;
   log: (line: TypedError | ReflectionRun | SaveDecision) => void;
+  /** memory.withheld_tools: tool names whose results never reach the model. */
+  withheldTools: string[];
+  /** eventSink().event: one reflection.results_withheld per run that withheld anything. */
+  event?: (e: EventInput) => void;
 };
 
 export const PARK_AFTER = 3;
@@ -153,7 +168,7 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
   const { db } = deps;
   const conv = db.prepare("select project, reflected_through from conversations where id = ?").get(conversationId) as { project: string | null; reflected_through: number } | undefined;
   if (!conv) return null;
-  const transcript = buildTranscript(db, conversationId, conv.reflected_through);
+  const transcript = buildTranscript(db, conversationId, conv.reflected_through, undefined, deps.withheldTools);
   if (!transcript) return null;
   const t0 = Date.now();
   const run: ReflectionRun = {
@@ -247,6 +262,7 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     db.exec("rollback");
     throw e;
   }
+  if (transcript.withheld.count > 0) deps.event?.({ kind: "reflection", code: "reflection.results_withheld", refId: run.id, conversationId, json: transcript.withheld });
   deps.log(run);
   return run;
 }

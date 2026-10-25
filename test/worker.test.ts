@@ -45,7 +45,7 @@ function worker(db: DatabaseSync, ask: (id: string) => Promise<string> = async (
     ask: async (id): Promise<Completion> => ({ text: await ask(id), usage: { input: 1, output: 1, cache_read: null, cache_write: null }, model: "m", ms: 1, costUsd: null, servedProvider: "anthropic" }),
     saveDeps: () => ({ store, ...silentSave(log) }),
     model: "m", maxMemories: 5, today: () => TODAY, now,
-    mask: (t) => t, failuresDir: join(mkdtempSync(join(tmpdir(), "commons-wk-")), "reflection-failures"), log,
+    mask: (t) => t, failuresDir: join(mkdtempSync(join(tmpdir(), "commons-wk-")), "reflection-failures"), log, withheldTools: [],
   };
   const deps: WorkerDeps = { reflect, save: silentSave(log), quietMinutes: 15, log };
   return { deps, logs, store };

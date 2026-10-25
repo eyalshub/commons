@@ -174,7 +174,7 @@ export async function startCommons(
     ],
     aliases: { sonnet: { model: "claude-sonnet-4-5" }, ...opts.aliases },
     defaults: { anthropic: "anthropic", openai: "openai" },
-    memory: { enabled: opts.memory?.enabled ?? false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5 },
+    memory: { enabled: opts.memory?.enabled ?? false, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", max_memories_per_pass: 5, inject_limit: 5, withheld_tools: [] },
     trajectory: { store_bodies: "full", mask_secrets: true },
     clients: opts.clients ?? {},
     require_token: opts.requireToken ?? false,

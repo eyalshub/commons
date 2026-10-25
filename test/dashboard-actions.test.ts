@@ -30,7 +30,7 @@ afterEach(async () => {
 function workerFor(db: DatabaseSync, reply: () => string, judge: Judge = async () => null): WorkerDeps {
   const memories = new MemoryStore(db, (t) => t);
   const reflect: ReflectDeps = {
-    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {},
+    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {}, withheldTools: [],
     ask: async () => ({ text: reply(), usage: { input: 10, output: 5, cache_read: null, cache_write: null }, model: "claude-haiku-4-5", ms: 1, costUsd: null, servedProvider: "anthropic" }),
     saveDeps: (_, runId) => ({ store: memories, embedOf: null, judge, today: () => TODAY, log: () => {}, source: "reflection", reflectionRunId: runId, onDecision: (d) => writeDecision(db, "run_test", d) }),
   };

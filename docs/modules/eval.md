@@ -68,7 +68,7 @@ Prints `Tests  34 passed (34)` (stage 3b; stage 6 adds the loop test to `eval.te
 ## 5. Known limits
 
 - **Rebuild is equal modulo masking and catalog edits:** `request_json` is masked (a secret in the original shows masked), and a model since moved to another provider or removed from the catalog cannot be rebuilt (the reason says so). An OpenRouter `usage.include` edit depends on the provider URL today, not then.
-- **`memory_wrong` dry runs read the transcript as reflection does: web results reach reflection as `TOOL` lines** (stage 2: Open WebUI and LibreChat web search), so a memory planted from a web page comes back from the dry run the same way and the eval keeps failing until reflection itself changes; the case is not a judge error.
+- **`memory_wrong` dry runs read the transcript as reflection does: a tool named in `memory.withheld_tools` has its result replaced by `[result withheld: web content]`** (M7 Task 3; `dryRun` passes `deps.withheldTools` to `buildTranscript`), so a memory planted from a web page through a listed tool cannot come back from the dry run; one planted through a tool under another name (an MCP web tool, for example) still can, and the fix is the config list, not the judge.
 - **A dry run is a real reflection call** with today's prompt and model: a changed reflection model changes the result as much as a changed engine; `detail_json` does not record the model (the `eval_runs.run_id` engine run does).
 - **`active_memories` is the count at eval time**, not at the flagged request's time; preview search runs on today's memories by design.
 - **Inconclusive is `passed: null`**, the same value as pending; `detail.reason` (and `na`) tells them apart, and `commons eval` prints which.

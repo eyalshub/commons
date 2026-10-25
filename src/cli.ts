@@ -264,6 +264,8 @@ function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId
       mask: (t) => records.mask(t),
       failuresDir: join(resolve(config.data_dir), "reflection-failures"),
       log,
+      withheldTools: config.memory.withheld_tools,
+      event: sink.event,
     },
     save: save(COMMONS_CONVERSATION),
     quietMinutes: config.memory.quiet_minutes,

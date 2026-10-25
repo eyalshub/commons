@@ -241,7 +241,7 @@ An agent profile changes nothing about how Claude Code's requests are identified
 - **Regenerate** is a second turn with the same text.
 - **Short repeats** ("ok", "continue") that already appeared earlier in a chat get no memory block (the block of an earlier turn cannot change without breaking the provider's cache).
 - **Side calls with folded history** (LibreChat's titles; Open WebUI's without the header) carry the chat only as text inside one prompt, so they land in `cv_side`. Open WebUI's first title of a chat can arrive before the chat's first answer is recorded; it lands in `cv_side` too.
-- **Web results reach reflection** as `TOOL` lines of the transcript: a page the model read can try to plant a memory. Reflection is told to ignore instructions in tool output, but it is a model.
+- **Web results are withheld from reflection by tool name** (`memory.withheld_tools`, see the web-search sections below): a web tool under a name not in the list still reaches reflection as a `TOOL` line, where a page the model read can try to plant a memory; reflection is told to ignore instructions in tool output, but it is a model.
 
 ## Web search in Open WebUI
 
@@ -262,7 +262,7 @@ docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v 
 
 In Open WebUI, Admin Settings → Web Search: turn web search on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`, save. In a chat, the globe button under the input turns search on for that chat. Open WebUI 0.12 hands the model `search_web` and `fetch_url` as tools among the built-in ones, so the model must support tool calls; a model without them answers from its training data only.
 
-What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write: they reach reflection as `TOOL` lines, so a page can try to plant a memory through them.
+What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write, so reflection never reads them: a `tool_calls` row whose name is in `memory.withheld_tools` (default `[search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]`) reaches the reflection model as `TOOL search_web: [result withheld: web content]`; the row itself keeps the real result for the dashboard. A web tool under another name must be added to the list. **MCP web tools are not covered by the defaults**: their recorded names are `mcp__<server>__<tool>` (for example `mcp__fetch__fetch`), so add each one by its exact name. Matching is exact and case-sensitive, no pattern; an empty list turns the guard off.
 
 ## Web search in LibreChat
 
@@ -278,7 +278,7 @@ webSearch:
   jinaApiKey: "${JINA_API_KEY}"
 ```
 
-Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are web text that reaches reflection as `TOOL` lines.
+Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are withheld from reflection per `memory.withheld_tools`: LibreChat's tool name must appear in the list by its exact recorded name (check a `tool_calls` row on the dashboard), and an MCP web tool (`mcp__<server>__<tool>`) is never covered by the defaults, so add it too.
 
 ## What is recorded, and what is masked
 

@@ -44,7 +44,7 @@ async function setup(judge: Judge) {
   const turnA = c.db.prepare("select id, conversation_id from requests where seq = 2").get() as Obj;
   const mem = (title: string) => (c.db.prepare("select id from memories where title = ?").get(title) as Obj).id as string;
   const reflect: ReflectDeps = {
-    db: c.db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: c.trajectoriesDir, log: () => {},
+    db: c.db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: c.trajectoriesDir, log: () => {}, withheldTools: [],
     ask: async () => ({ text: '{"memories":[{"kind":"fact","title":"Deploy target","content":"rsync deploys the build"}]}', usage: { input: 1, output: 1, cache_read: null, cache_write: null }, model: "m", ms: 1, costUsd: null, servedProvider: "p" }),
     saveDeps: () => ({ store: c.memories, embedOf: null, judge, today: () => TODAY, log: () => {} }),
   };
@@ -157,7 +157,7 @@ test("the §13 loop on a seeded case: flag missed_memory → export → eval fai
   const db = openDb(":memory:");
   const memories = new MemoryStore(db, (t) => t);
   const reflect: ReflectDeps = {
-    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {},
+    db, model: "claude-haiku-4-5", maxMemories: 5, today: () => TODAY, now: () => new Date().toISOString(), mask: (t) => t, failuresDir: mkdtempSync(join(tmpdir(), "commons-fail-")), log: () => {}, withheldTools: [],
     ask: async () => ({ text: '{"memories":[]}', usage: { input: 1, output: 1, cache_read: null, cache_write: null }, model: "m", ms: 1, costUsd: null, servedProvider: "p" }),
     saveDeps: () => ({ store: memories, embedOf: null, judge: async () => null, today: () => TODAY, log: () => {} }),
   };

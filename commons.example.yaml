@@ -29,6 +29,7 @@ memory:
   # embedding: { provider: openai, model: text-embedding-3-small }   # optional; without it, keyword search
   max_memories_per_pass: 5
   inject_limit: 5
+  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]   # results reflection never reads; exact names; [] to turn off
 
 trajectory:
   store_bodies: full      # full | delta | none
