@@ -22,6 +22,7 @@ const REFLECTION_OUT = 2048;
 const REFLECTION_PROMPT_CHARS = 3000;
 const TRANSCRIPT_CHARS = 12_000; // reflect.ts keeps head 4,000 + tail 8,000
 const DEFAULT_OUT = 4096;
+export const ESTIMATE_BODY_MAX = 4096;
 
 /** zod over a JSON body; a failure is a 400 naming the field. */
 function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
@@ -90,18 +91,24 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
   };
   /** Saving every item a reflection may return. */
   const saves = (): Part[] => [...judgePart(items * JUDGED), ...Array.from({ length: items }, () => embedPart(1000)).flat()];
+  /**
+   * A recorded request's sizes, read in SQL so no body column reaches the main thread (§11.2): `bytes` the stored body's length from the
+   * record header (octet_length; null without a stored body), `max_tokens` read from the body by SQLite, `blocks` every stored context block
+   * of the conversation (an upper bound of what a rebuild re-inserts). Bytes ≥ characters, so the estimate stays an upper bound.
+   */
   const requestRow = (requestId: string) => {
-    const r = db.prepare("select id, conversation_id, endpoint, served_model, length(request_json) as chars from requests where id = ?").get(requestId) as Obj | undefined;
+    const r = db.prepare(`select r.id, r.conversation_id, r.endpoint, r.served_model, octet_length(r.request_json) as bytes, json_extract(r.request_json, '$.max_tokens') as max_tokens,
+        (select coalesce(sum(octet_length(b.block)), 0) from context_blocks b where b.conversation_id = r.conversation_id) as blocks from requests r where r.id = ?`).get(requestId) as Obj | undefined;
     if (!r) throw new ApiError(404, `request ${requestId} not found`);
-    return r as { id: string; conversation_id: string; endpoint: string; served_model: string; chars: number | null };
+    return r as { id: string; conversation_id: string; endpoint: string; served_model: string; bytes: number | null; max_tokens: unknown; blocks: number };
   };
-  /** A completion on a recorded body, per model: the body's size and its max_tokens (else 4,096). */
-  const bodyParts = (models: string[], format: Format, body: Obj | null, chars: number): Part[] =>
+  /** A completion on a recorded body, per model: `bytes` of input and the body's max_tokens (else 4,096). */
+  const bodyParts = (models: string[], format: Format, bytes: number, maxTokens: unknown): Part[] =>
     models.map((model) => {
-      const input = body ? JSON.stringify(body).length : chars;
-      const out = typeof body?.max_tokens === "number" ? body.max_tokens : DEFAULT_OUT;
-      return { call: "completion" as const, model, input_tokens: tokens(input), output_tokens: out, usd: estimateUsd(catalog, model, format, input, out) };
+      const out = typeof maxTokens === "number" ? maxTokens : DEFAULT_OUT;
+      return { call: "completion" as const, model, input_tokens: tokens(bytes), output_tokens: out, usd: estimateUsd(catalog, model, format, bytes, out) };
     });
+  const formatOf = (r: { endpoint: string }): Format => (r.endpoint === "chat_completions" ? "openai" : "anthropic");
   const worker = () => {
     if (!deps.worker) throw new ApiError(409, "memory is disabled in commons.yaml: reflection and eval need it");
     return deps.worker;
@@ -116,14 +123,13 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       if (a.label === "missed_memory" || a.label === "wrong_memory_injected") return embedPart(2000);
       if (a.label === "memory_wrong" || a.label === "memory_should_not_exist") return [reflectionCall(TRANSCRIPT_CHARS), ...judgePart(items)]; // a dry run, one judge call per item
       const requestId = a.label === "memory_baseline" || COMPARE_LABELS.includes(a.label) ? requestOf(db, a as { target_kind: string; target_id: string }) : null;
-      const r = requestId ? (db.prepare("select endpoint, served_model, length(request_json) as chars from requests where id = ?").get(requestId) as Obj | undefined) : undefined;
-      if (!r) return [];
-      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
-      const client = rebuildClientBody(db, requestId!);
-      const body = client.ok ? client.body : null;
-      if (a.label === "memory_baseline") return bodyParts([r.served_model, r.served_model], format, body, r.chars ?? 0);
+      if (!requestId || !db.prepare("select 1 from requests where id = ?").get(requestId)) return [];
+      const r = requestRow(requestId);
+      const client = r.bytes ?? 0;
+      const forwarded = client + r.blocks; // with its memory blocks
+      if (a.label === "memory_baseline") return [...bodyParts([r.served_model], formatOf(r), forwarded, r.max_tokens), ...bodyParts([r.served_model], formatOf(r), client, r.max_tokens)];
       const group = a.compare_group ? (db.prepare("select requested_model from requests where compare_group = ?").all(a.compare_group) as Obj[]).map((x) => x.requested_model as string) : [];
-      return bodyParts(group.length ? group : [r.served_model], format, body, r.chars ?? 0);
+      return bodyParts(group.length ? group : [r.served_model], formatOf(r), forwarded, r.max_tokens);
     });
 
   /** Each spending action's input, validated as its POST validates it, and the calls it may make: the POST charges exactly these, `GET estimate` shows them. */
@@ -160,13 +166,10 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);
       const r = requestRow(p.request_id);
       if (p.annotation_id && !db.prepare("select 1 from annotations where id = ?").get(p.annotation_id)) throw new ApiError(404, `annotation ${p.annotation_id} not found`);
-      let forwarded: Obj | undefined;
-      if (p.body === "forwarded") {
-        const client = rebuildClientBody(db, p.request_id);
-        if (!client.ok) throw new ApiError(409, client.reason);
-        forwarded = client.body;
-      }
-      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
+      // what rebuildClientBody refuses first, told without reading the body (the POST rebuilds it)
+      if (p.body === "forwarded" && r.bytes === null) throw new ApiError(409, `request ${p.request_id} has no stored body (trajectory.store_bodies is not full)`);
+      if (p.body === "forwarded" && r.endpoint === "embeddings") throw new ApiError(409, `request ${p.request_id} is an embedding: Commons built it, nothing was forwarded`);
+      const format = formatOf(r);
       const models = [...new Set(p.models)];
       // M5's format rule first, so a mismatch is reported as such even when the cap would refuse too (runCompare checks it again)
       const mismatched = models.filter((m) => {
@@ -177,9 +180,8 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
         }
       });
       if (mismatched.length) throw new ApiError(409, `commons.format_mismatch: ${mismatched.join(", ")}: served by an anthropic provider; OpenAI bodies are not translated`);
-      // the body that will be sent, for its size and max_tokens (none stored: runCompare refuses before any call)
-      const sent = forwarded ?? (JSON.parse((db.prepare("select request_json from requests where id = ?").get(p.request_id) as { request_json: string | null }).request_json ?? "null") as Obj | null);
-      return { p, models, forwarded, parts: bodyParts(models, format, sent, r.chars ?? 0) };
+      // the size of the body that will be sent (none stored: runCompare refuses before any call)
+      return { p, models, parts: bodyParts(models, format, (r.bytes ?? 0) + (p.body === "forwarded" ? r.blocks : 0), r.max_tokens) };
     },
     eval: (body: unknown) => {
       const p = parse(z.union([z.object({ annotation_ids: z.array(id).min(1).max(200), status: z.undefined() }), z.object({ status: z.enum(["open", "resolved", "wont_fix"]), annotation_ids: z.undefined() })], {
@@ -197,9 +199,12 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
     { method: "GET", path: "/estimate", handle: (_, query) => {
       const action = query.get("action") ?? "";
       if (!Object.hasOwn(estimate, action)) throw new ApiError(400, `action: one of ${Object.keys(estimate).join(", ")}`);
+      const text = query.get("body") ?? "{}";
+      // its own cap, under Node's 16 KiB header limit for what the forms send (past that limit Node answers a bare 431)
+      if (text.length > ESTIMATE_BODY_MAX) throw new ApiError(400, `body: at most ${ESTIMATE_BODY_MAX} characters (keep the form small)`);
       let body: unknown;
       try {
-        body = JSON.parse(query.get("body") ?? "{}");
+        body = JSON.parse(text);
       } catch {
         throw new ApiError(400, "body: not JSON (the action's POST body, or memories/preview's {q, project})");
       }
@@ -276,8 +281,14 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
     }),
 
     post("/compare", async (_, __, body) => {
-      const { p, models, forwarded, parts } = estimate.compare(body);
+      const { p, models, parts } = estimate.compare(body);
       charge(parts);
+      let forwarded: Obj | undefined;
+      if (p.body === "forwarded") {
+        const client = rebuildClientBody(db, p.request_id);
+        if (!client.ok) throw new ApiError(409, client.reason);
+        forwarded = client.body;
+      }
       let out;
       try {
         out = await runCompare({ catalog, store: deps.store, log: logOf(deps), purposePrefix: DASHBOARD_PURPOSE }, { models, source: { requestId: p.request_id, ...(forwarded ? { body: forwarded } : {}) } });

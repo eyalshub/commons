@@ -13,6 +13,7 @@ import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
 import { claim, type WorkerDeps } from "../src/memory/worker.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
+import { capture } from "./helpers/plans.ts";
 
 type Obj = Record<string, any>;
 
@@ -369,7 +370,7 @@ test("GET estimate: the calls each POST charges with tokens and dollars, the tot
   expect(a.body.total_usd).toBeCloseTo(a.body.parts.reduce((t: number, p: Obj) => t + p.usd, 0), 12);
   expect(a.body).toMatchObject({ action: "add", spent_today: 0, cap: 1, refusal: null });
   expect((await est("correct", { content: "uses helix" })).body.parts).toEqual([{ call: "embedding", model: "embed-x", input_tokens: 70, output_tokens: 0, usd: 0.001 }]); // a blank title counts 200 characters
-  expect((await est("preview", { q: "x".repeat(5000), project: "alpha" })).body.parts).toEqual([{ call: "embedding", model: "embed-x", input_tokens: 667, output_tokens: 0, usd: 0.001 }]);
+  expect((await est("preview", { q: "x".repeat(3000), project: "alpha" })).body.parts).toEqual([{ call: "embedding", model: "embed-x", input_tokens: 667, output_tokens: 0, usd: 0.001 }]);
 
   // over the cap: the estimate says it will be refused, in the POST's words, and the POST then refuses with exactly them
   c.config.dashboard.daily_spend_cap_usd = 0.000001;
@@ -398,4 +399,38 @@ test("GET estimate: the calls each POST charges with tokens and dollars, the tot
   expect((await est("compare", { ...compare, request_id: "rq_none" })).status).toBe(404);
   // GET writes nothing
   expect(c.db.prepare("select (select count(*) from requests) + (select count(*) from memories) + (select count(*) from save_decisions) as n").get()).toEqual(before);
+});
+
+test("GET estimate for compare and eval reads no body column on the main thread: sizes and max_tokens come from SQL (stage 5 carry)", async () => {
+  const c = await start({ memory: [{ kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null }] });
+  const [, turnA] = await c.replay(2);
+  const est = (action: string, body: unknown) => c.get(`/estimate?action=${action}&body=${encodeURIComponent(JSON.stringify(body))}`);
+  const baseline = await c.post("/annotations", { target_kind: "request", target_id: turnA.id, label: "memory_baseline" });
+  const slow = await c.post("/annotations", { target_kind: "request", target_id: turnA.id, label: "slow" });
+  const answers: Obj[] = [];
+  const sqls = await capture(c.db, async () => {
+    for (const body of ["client", "forwarded"]) answers.push((await est("compare", { request_id: turnA.id, models: ["claude-haiku-4-5"], body })).body);
+    answers.push((await est("eval", { annotation_ids: [baseline.body.id, slow.body.id] })).body);
+  });
+  // a body column appears only inside octet_length (read from the record header) or json_extract (in SQLite): never a value handed to JS
+  const bodyRefs = sqls.flatMap((s) => [...s.replace(/octet_length\(\w+\.request_json\)|json_extract\(\w+\.request_json, '\$\.max_tokens'\)/g, "").matchAll(/\b(request_json|response_json|delta_json)\b/g)].map(() => s));
+  expect(bodyRefs).toEqual([]);
+  const stored = c.db.prepare("select octet_length(request_json) as bytes, request_json from requests where id = ?").get(turnA.id) as Obj;
+  const out = JSON.parse(stored.request_json).max_tokens ?? 4096;
+  const [client, forwarded, evalEst] = answers as [Obj, Obj, Obj];
+  expect(client.parts).toEqual([{ call: "completion", model: "claude-haiku-4-5", input_tokens: Math.ceil(stored.bytes / 3), output_tokens: out, usd: expect.any(Number) }]);
+  expect(forwarded.parts[0].input_tokens).toBeGreaterThan(client.parts[0].input_tokens); // the stored memory block is counted
+  // memory_baseline: with memory (the blocks) and without, on the served model; the slow flag: one compare on the served model
+  expect(evalEst.parts.map((p: Obj) => [p.model, p.input_tokens])).toEqual([
+    ["claude-sonnet-4-5", forwarded.parts[0].input_tokens], ["claude-sonnet-4-5", client.parts[0].input_tokens], ["claude-sonnet-4-5", forwarded.parts[0].input_tokens],
+  ]);
+  // a request with no stored body: compare on the forwarded body is refused with the rebuild's reason, the client body has nothing to send
+  c.db.prepare("update requests set request_json = null where id = ?").run(turnA.id);
+  expect(await est("compare", { request_id: turnA.id, models: ["claude-haiku-4-5"], body: "forwarded" })).toMatchObject({ status: 409, body: { error: expect.stringMatching(/no stored body/) } });
+});
+
+test("GET estimate: a body param over 4,096 characters is a JSON 400 naming the field, not Node's 431", async () => {
+  const c = await start();
+  const r = await c.get(`/estimate?action=preview&body=${encodeURIComponent(JSON.stringify({ q: "x".repeat(5000) }))}`);
+  expect(r).toEqual({ status: 400, body: { error: "body: at most 4096 characters (keep the form small)" } });
 });
