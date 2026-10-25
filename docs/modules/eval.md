@@ -1,6 +1,6 @@
-# Module notes: eval, rebuild and preview search (M6 stage 3b)
+# Module notes: eval, rebuild and preview search (M6 stages 3b and 6)
 
-Files: `src/eval.ts`, `src/dashboard/rebuild.ts`, `previewSearch` / `contextQuery` / `withStoredBlocks` in `src/context.ts`, `commons eval` in `src/cli.ts`, schema version 3 in `src/db.ts`. Tests: `test/eval.test.ts` (3), `test/rebuild.test.ts` (3), two appended to `test/context.test.ts`, the memory_baseline and route tests in `test/dashboard-actions.test.ts`, the version-3 test in `test/runs.test.ts`. Plan: Tasks 14–15 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §9.4, §9.5, §13 (step 5 incl. `memory_baseline`). The HTTP side is `dashboard-api.md`.
+Files: `src/eval.ts`, `src/dashboard/rebuild.ts`, `previewSearch` / `contextQuery` / `withStoredBlocks` in `src/context.ts`, `commons eval` in `src/cli.ts`, schema version 3 in `src/db.ts`. Tests: `test/eval.test.ts` (3), `test/rebuild.test.ts` (3), two appended to `test/context.test.ts`, the memory_baseline and route tests in `test/dashboard-actions.test.ts`, the version-3 test in `test/runs.test.ts`; from stage 6 the §13 loop test in `test/eval.test.ts` and the estimate tests in `test/dashboard-actions.test.ts`; the page is `ui/pages/annotations.js` (`ui.md`). Plan: Tasks 14–15 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §9.4, §9.5, §13 (step 5 incl. `memory_baseline`). The HTTP side is `dashboard-api.md`.
 
 ## 1. What it does
 
@@ -52,13 +52,17 @@ From `src/eval.ts`:
 - **`memory_baseline` arms run one after the other in A, B order** (not in parallel), so a provider-side cache warmed by A can help B; the order is random, so neither arm is favoured on average.
 - **Schema version 3** (the annotation label rebuild) is in `db.ts` with the other migrations (`evidence.md` §2); `memory_baseline_win_rate` now joins `annotations.label` (`metrics.md` §3).
 
+Stage 6:
+- **The eval estimate sizes bodies in SQL** (stage 5 carry, `fix: estimate reads off the body columns`): `GET estimate` for compare and eval no longer calls `rebuildClientBody` or parses `request_json` on the main thread; it reads `octet_length(request_json)` (from the record header), `json_extract(request_json, '$.max_tokens')` and the sum of the conversation's stored blocks. A memory_baseline case is priced as the forwarded body (with blocks) and the client body; a compare label as the forwarded body per model. `POST compare` rebuilds the forwarded body itself after the charge. Pinned by a test that captures every SQL text of those estimates.
+- **The §13 loop test turns "add the memory" into moving it out of `_unassigned`**: a flag's `ref_id` must name a memory that exists, so the missed memory exists from the start in `_unassigned` (where reflection leaves a memory it cannot place, invisible to the request path); the fix is the Inbox triage of §13 step 2 (`POST memories/:id/move` to global). The second eval runs as `commons eval` would under a newer engine run (`0.2.0-next`), so the two runs carry two versions; keyword search only, no model call.
+
 ## 4. How to test
 
 ```bash
 npx vitest run test/eval.test.ts test/rebuild.test.ts test/dashboard-actions.test.ts test/context.test.ts
 ```
 
-Prints `Tests  34 passed (34)`. The rebuild tests replay the claude-code fixture through the real server with memory on (native, with a turn that times out and is retried, and translated) and compare each rebuilt body with the bytes the mock upstream received. `eval.test.ts` runs every label against a replayed conversation with canned reflection and judge replies, then spawns `commons eval`. `npm test` for the whole suite.
+Prints `Tests  34 passed (34)` (stage 3b; stage 6 adds the loop test to `eval.test.ts` and two estimate tests to `dashboard-actions.test.ts`). The rebuild tests replay the claude-code fixture through the real server with memory on (native, with a turn that times out and is retried, and translated) and compare each rebuilt body with the bytes the mock upstream received. `eval.test.ts` runs every label against a replayed conversation with canned reflection and judge replies, then spawns `commons eval`. `npm test` for the whole suite.
 
 ## 5. Known limits
 
@@ -67,6 +71,7 @@ Prints `Tests  34 passed (34)`. The rebuild tests replay the claude-code fixture
 - **A dry run is a real reflection call** with today's prompt and model: a changed reflection model changes the result as much as a changed engine; `detail_json` does not record the model (the `eval_runs.run_id` engine run does).
 - **`active_memories` is the count at eval time**, not at the flagged request's time; preview search runs on today's memories by design.
 - **Inconclusive is `passed: null`**, the same value as pending; `detail.reason` (and `na`) tells them apart, and `commons eval` prints which.
+- **The estimate counts bytes, not characters**, and every stored block of the conversation for a forwarded body: an upper bound that reads high on non-ASCII bodies and long conversations. `run` and `dry_run` estimates still build the transcript (`buildTranscript` reads `response_json`) on the main thread; only compare and eval were moved off the body columns.
 - **No per-case spend check:** the dashboard estimates the whole eval up front (`dashboard-api.md` §3); the CLI is not capped.
 
 ## 6. What the next stage needs to know
@@ -75,3 +80,4 @@ Prints `Tests  34 passed (34)`. The rebuild tests replay the claude-code fixture
 - The Inbox's baseline sample (`inbox.baseline_sample`) gives request ids to flag with `memory_baseline`; `POST eval { annotation_ids }` runs them.
 - **The arms' own rows are blind too** (review round 1): until the verdict, `GET conversations/:id`, `requests/:id` (and `?full=1`) show those two rows with no body, usage, cost or duration and `hidden` set (`queries.ts` `blindArms`, `BLIND_ARM`); `requests/:id/forwarded` is 409 with that reason.
 - Export lines keep `request` as stage 3a shaped it and add `target`, `label`, `ref_id`, `note`, `rebuild`.
+- Stage 6: the Annotations page shows each eval run's cases in a matrix per engine version (latest 8 runs) and takes verdicts on the run's page; a memory_baseline case stays blind there until A better / B better / Same.
