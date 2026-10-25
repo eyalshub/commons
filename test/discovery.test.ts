@@ -188,6 +188,23 @@ test("start(): fetches once immediately and again after refresh_hours (fake time
   expect(calls.every((c) => !c.url.includes("other.test"))).toBe(true);
 });
 
+test("stop() aborts a fetch in flight: a hanging one resolves at once, a late answer is dropped; no event, no cache file", async () => {
+  let answer!: (r: Response) => void;
+  const late = () => new Promise<Response>((r) => (answer = r));
+  const { dir, d, events, calls } = setup(never, late);
+  const hanging = d.refresh("openrouter");
+  d.stop();
+  await expect(hanging).resolves.toBeUndefined(); // well before FETCH_TIMEOUT_MS: the test would time out otherwise
+  expect((calls[0]!.init!.signal as AbortSignal).aborted).toBe(true);
+  const answered = d.refresh("openrouter");
+  d.stop();
+  answer(await ok()());
+  await answered;
+  expect(events).toEqual([]);
+  expect(d.models("openrouter")).toEqual([]);
+  expect(readCache(dir, "openrouter")).toBeNull();
+});
+
 test("cachePath rejects '../x', 'a/b', '' ", () => {
   for (const bad of ["../x", "a/b", "", "a\\b", ".."]) expect(() => cachePath("/data", bad)).toThrow(/provider name/);
   const p = cachePath("/data", "openrouter");

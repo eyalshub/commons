@@ -87,6 +87,7 @@ export class Discovery {
   private readonly now: () => number;
   private readonly lists = new Map<string, DiscoveredModel[]>();
   private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly inflight = new Set<AbortController>(); // fetches stop() aborts; a result whose controller left the set is dropped
 
   constructor(config: Config, deps: { fetch?: typeof fetch; event?: (e: EventInput) => void; now?: () => number } = {}) {
     this.config = config;
@@ -126,9 +127,12 @@ export class Discovery {
     this.timer.unref();
   }
 
+  /** Ends the timer and aborts every fetch in flight: a late result emits nothing and writes no cache. */
   stop(): void {
     clearInterval(this.timer);
     this.timer = undefined;
+    for (const a of this.inflight) a.abort(new Error("discovery stopped"));
+    this.inflight.clear();
   }
 
   /** One fetch of `<url>/models`, no key sent; resolves (never rejects) within FETCH_TIMEOUT_MS. */
@@ -138,6 +142,7 @@ export class Discovery {
     const failed = (reason: string): void => void this.event({ kind: "discovery", code: "discovery.failed", json: { provider, reason } });
     let models: DiscoveredModel[];
     const abort = new AbortController();
+    this.inflight.add(abort);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (!p.url) throw new Error("provider has no url");
@@ -147,6 +152,8 @@ export class Discovery {
           abort.abort(e);
           reject(e);
         }, FETCH_TIMEOUT_MS);
+        timer.unref(); // a hanging fetch never holds the process open on close
+        abort.signal.addEventListener("abort", () => reject(abort.signal.reason)); // stop() ends the race at once
       });
       // the race also covers a fetch that ignores the signal, and the body read
       models = await Promise.race([
@@ -164,10 +171,12 @@ export class Discovery {
         timeout,
       ]);
     } catch (e) {
+      if (!this.inflight.delete(abort)) return; // stopped meanwhile
       return failed(reasonOf(e));
     } finally {
       clearTimeout(timer);
     }
+    if (!this.inflight.delete(abort)) return;
     this.lists.set(provider, models);
     try {
       const path = cachePath(this.config.data_dir, provider);

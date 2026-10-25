@@ -16,7 +16,7 @@ From `src/discovery.ts` (Stage 2 wires it into `serve` and the dashboard reader)
 - `parseOpenRouter(json: unknown): DiscoveredModel[]`: drops entries whose `architecture.output_modalities` lacks `"text"` and entries without a string `id`; `pricing.prompt/completion/input_cache_read/input_cache_write` (USD per token strings) ×1e6 → `in/out/cache_read/cache_write`; a missing, negative or non-numeric string → that field absent; `:free` ids → `in 0, out 0`; `tools` = `supported_parameters` includes `"tools"`; `context` = `context_length` or null. Throws when the body has no `data` array.
 - `cachePath(dataDir, provider): string` → `<dataDir>/models/<provider>.json`; throws on a name outside `/^[a-z0-9_-]+$/i`.
 - `readCache(dataDir, provider): { fetchedAt, models } | null`: null when missing, not JSON or not the cache shape (zod-checked).
-- `class Discovery`: `constructor(config, { fetch?, event?, now? })`; `load()` (sync, cache → memory, never fetches); `start()` (refresh each discovering provider now, not awaited, then every `refresh_hours`; calls `stop()` first); `stop()`; `refresh(provider): Promise<void>` (never rejects; a provider absent or without `discover: true` is a no-op); `models(provider)` (`[]` when none); `find(provider, id)`.
+- `class Discovery`: `constructor(config, { fetch?, event?, now? })`; `load()` (sync, cache → memory, never fetches); `start()` (refresh each discovering provider now, not awaited, then every `refresh_hours`; calls `stop()` first); `stop()` (also aborts every fetch in flight; a result that arrives after it emits no event and writes no cache, Stage 2 review); `refresh(provider): Promise<void>` (never rejects; a provider absent or without `discover: true` is a no-op); `models(provider)` (`[]` when none); `find(provider, id)`.
 
 Events (kind `discovery`, `json` only): `discovery.ok { provider, count }`, `discovery.failed { provider, reason }` (`HTTP 500`, `invalid JSON: …`, `no answer within 10000 ms`, `provider has no url`, `cache write: …`), `discovery.cache_ignored { provider, reason }` (a cache file exists but does not read).
 
@@ -52,7 +52,7 @@ Passing: `Tests  636 passed (636)` at Stage 1 (618 before; 9 discovery, 1 config
 - Only OpenRouter's list shape is parsed; a `discover: true` on another provider runs `parseOpenRouter` on whatever it returns (an OpenAI `/models` has no prices, so its models get `price: {}`).
 - `find` is a linear scan (467 entries); fine per request, not a hot path for thousands.
 - Refreshes are not serialised: a timer refresh overlapping a slow one may finish first; the later finisher's list wins.
-- `price_json` snapshots are keyed by model name only: the same name on two providers with different prices shares one key per run (first one used wins).
+- **Prices are keyed by name, not by provider.** A yaml `price:` is looked up by model name across all providers, so a scoped request for another provider's catalog name (`/p/openrouter` with `gpt-5-codex`) is priced at that entry's yaml price, not OpenRouter's. Within one run the first price used for a name is kept for every row of that name (the `price_json` key is the name only; `addRunPrice` never replaces a key), so the same name on two providers with different prices shares one price per run.
 - Two processes writing the same cache file race on `<path>.tmp`; only `serve` refreshes (the reader only loads), so this does not arise today.
 - No event is cleared or deduplicated: an offline machine adds one `discovery.failed` per provider per refresh (4 a day at 6 h), under the events cap.
 
