@@ -29,6 +29,14 @@ export function priceSnapshot(config: Config): Record<string, Price> {
   return Object.fromEntries(config.models.filter((m) => m.price).map((m) => [m.name, m.price!]));
 }
 
+/** Adds a used discovered price to a run's snapshot; an existing key is never changed, so a run's cost never changes after the fact (C3). */
+export function addRunPrice(db: DatabaseSync, runId: string, model: string, price: Price): void {
+  const path = `$.${JSON.stringify(model)}`; // a quoted label: '.', ':', '/' and '"' in a model name stay part of the key
+  db.prepare("update engine_runs set price_json = json_set(price_json, ?, json(?)) where id = ? and json_type(price_json, ?) is null").run(
+    path, JSON.stringify(price), runId, path,
+  );
+}
+
 const root = new URL("../", import.meta.url);
 const read = (path: string): string | null => {
   try {

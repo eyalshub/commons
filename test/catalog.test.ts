@@ -1,6 +1,8 @@
 import { test, expect } from "vitest";
-import { Catalog, CatalogError } from "../src/catalog.ts";
+import { readFileSync } from "node:fs";
+import { Catalog, CatalogError, type DiscoveredSource, type Format } from "../src/catalog.ts";
 import type { Config } from "../src/config.ts";
+import { parseOpenRouter, type DiscoveredModel } from "../src/discovery.ts";
 
 const config: Config = {
   port: 4000,
@@ -94,4 +96,90 @@ test("has: true for a catalog name, false for an alias or unknown name", () => {
   expect(cat.has("claude-opus-5")).toBe(true);
   expect(cat.has("commons-auto")).toBe(false);
   expect(cat.has("gpt-x")).toBe(false);
+});
+
+// M6.5: a discovered source next to the catalog
+const FIXTURE = parseOpenRouter(JSON.parse(readFileSync(new URL("./fixtures/openrouter-models.json", import.meta.url), "utf8")));
+const lists: Record<string, DiscoveredModel[]> = {
+  openrouter: [
+    ...FIXTURE,
+    { id: "z-ai/glm-5.3", price: { in: 0.5, out: 2 }, context: 200000, tools: true },
+    { id: "claude-sonnet-5", price: { in: 99, out: 99 }, context: null, tools: true }, // an anthropic catalog entry's name, also on openrouter
+    { id: "deepseek/deepseek-v4-flash", price: { in: 0.1, out: 0.2 }, context: null, tools: true }, // a catalog entry without a yaml price
+  ],
+};
+const source: DiscoveredSource = { models: (p) => lists[p] ?? [], find: (p, id) => lists[p]?.find((m) => m.id === id) };
+const discConfig: Config = { ...config, providers: { ...config.providers, openrouter: { ...config.providers.openrouter!, discover: true } } };
+const dcat = new Catalog(discConfig, source);
+
+test("price: a yaml price wins over a discovered one for the same name; an uncatalogued discovered name gets its discovered price; unknown name → undefined", () => {
+  expect(dcat.price("claude-sonnet-5")).toEqual({ in: 2, out: 10 });
+  expect(dcat.price("claude-sonnet-5", "openrouter")).toEqual({ in: 2, out: 10 });
+  expect(dcat.price("z-ai/glm-5.3")).toEqual({ in: 0.5, out: 2 });
+  expect(dcat.price("z-ai/glm-5.3", "openrouter")).toEqual({ in: 0.5, out: 2 });
+  expect(dcat.price("z-ai/glm-5.3", "anthropic")).toBeUndefined();
+  expect(dcat.price("deepseek/deepseek-v4-flash")).toEqual({ in: 0.1, out: 0.2 }); // catalog entry, no price: line
+  expect(dcat.price("gpt-x")).toBeUndefined();
+  expect(dcat.price("gpt-x", "openrouter")).toBeUndefined();
+  // without a provider only providers with discover: true are asked
+  expect(new Catalog(config, source).price("z-ai/glm-5.3")).toBeUndefined();
+  expect(new Catalog(discConfig).price("z-ai/glm-5.3")).toBeUndefined();
+});
+
+test("price of nvidia/nemotron-3-ultra-550b-a55b:free is { in: 0, out: 0 }, not undefined", () => {
+  expect(dcat.price("nvidia/nemotron-3-ultra-550b-a55b:free")).toEqual({ in: 0, out: 0 });
+  expect(dcat.price("nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter")).toEqual({ in: 0, out: 0 });
+});
+
+test("resolveIn('openrouter', 'commons-auto', 'openai') equals resolve('commons-auto', 'openai')", () => {
+  const oa = new Catalog({ ...discConfig, models: [{ name: "gpt-6", provider: "openrouter", tier: "balanced" }, ...config.models] }, source);
+  expect(oa.resolveIn("openrouter", "commons-auto", "openai")).toEqual(oa.resolve("commons-auto", "openai"));
+  expect(dcat.resolveIn("openrouter", "commons-fixed", "anthropic")).toEqual(dcat.resolve("commons-fixed", "anthropic"));
+  expect(dcat.resolveIn("anthropic", "commons-auto", "anthropic")).toEqual(dcat.resolve("commons-auto", "anthropic")); // an alias may leave the scope (C1)
+});
+
+test("resolveIn('openrouter', 'claude-sonnet-5', 'openai') with that name a catalog entry of provider anthropic → passthrough on openrouter", () => {
+  const r = dcat.resolveIn("openrouter", "claude-sonnet-5", "openai");
+  expect(r).toEqual({ requested: "claude-sonnet-5", model: "claude-sonnet-5", providerName: "openrouter", provider: discConfig.providers.openrouter, entry: undefined, source: "passthrough" });
+  expect(dcat.resolveIn("openrouter", "deepseek/deepseek-v4-flash", "openai")).toMatchObject({ providerName: "openrouter", entry: config.models[2], source: "catalog" });
+  expect(dcat.resolveIn("anthropic", "claude-sonnet-5", "anthropic")).toMatchObject({ providerName: "anthropic", entry: config.models[0], source: "catalog" });
+  expect(dcat.resolveIn("openrouter", "never/listed", "anthropic")).toMatchObject({ model: "never/listed", providerName: "openrouter", entry: undefined, source: "passthrough" });
+});
+
+test("resolveIn('nope', …) → CatalogError 'no provider named nope'", () => {
+  expect(() => dcat.resolveIn("nope", "claude-sonnet-5", "openai")).toThrow(CatalogError);
+  expect(() => dcat.resolveIn("nope", "commons-auto", "anthropic")).toThrow("no provider named nope");
+  expect(() => dcat.resolveIn("toString", "x", "openai")).toThrow("no provider named toString");
+});
+
+test("providerModels('openrouter'): the catalog's openrouter entries in file order, then discovered ids A→Z, no duplicates", () => {
+  const two = new Catalog({ ...discConfig, models: [{ name: "z-last/in-file", provider: "openrouter", tier: "deep" }, ...config.models] }, source);
+  const list = two.providerModels("openrouter");
+  expect(list.slice(0, 2)).toEqual(["z-last/in-file", "deepseek/deepseek-v4-flash"]);
+  const rest = list.slice(2);
+  expect(rest).toEqual([...rest].sort());
+  expect(rest).toEqual(expect.arrayContaining(["z-ai/glm-5.3", "claude-sonnet-5", "nvidia/nemotron-3-ultra-550b-a55b:free"]));
+  expect(new Set(list).size).toBe(list.length);
+  expect(list).toHaveLength(2 + FIXTURE.length + 2);
+  expect(two.providerModels("anthropic")).toEqual(["claude-sonnet-5", "claude-opus-5"]);
+  expect(new Catalog(discConfig).providerModels("openrouter")).toEqual(["deepseek/deepseek-v4-flash"]);
+  expect(two.providerModels("nope")).toEqual([]);
+});
+
+test("resolve() and has() results for every catalog name and alias of the M6 test config are unchanged with a discovered source attached", () => {
+  const plain = new Catalog(discConfig);
+  const outcome = (c: Catalog, name: string, format: Format) => {
+    try {
+      return c.resolve(name, format);
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const names = [...config.models.map((m) => m.name), ...Object.keys(config.aliases), "z-ai/glm-5.3", "gpt-x"];
+  for (const name of names)
+    for (const format of ["anthropic", "openai"] as const) {
+      expect(outcome(dcat, name, format)).toEqual(outcome(plain, name, format));
+      expect(dcat.has(name)).toBe(plain.has(name));
+    }
+  expect(dcat.has("z-ai/glm-5.3")).toBe(false);
 });

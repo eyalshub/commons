@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { openDb, SCHEMA_VERSION } from "../src/db.ts";
-import { backfill, BACKFILL_KIND_SQL, configHash, LEGACY_RUN, priceSnapshot, startRun } from "../src/runs.ts";
+import { addRunPrice, backfill, BACKFILL_KIND_SQL, configHash, LEGACY_RUN, priceSnapshot, startRun } from "../src/runs.ts";
 import { RecordStore } from "../src/record.ts";
 import type { Config } from "../src/config.ts";
 
@@ -219,4 +219,23 @@ test("schema version 3: a version-2 database rebuilds annotations with the widen
   expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 3 });
   expect((again.prepare("select sql from sqlite_master where name = 'annotations'").get() as Obj).sql).toBe(sql);
   expect(again.prepare("select count(*) as n from annotations").get()).toEqual({ n: 3 });
+});
+
+test("addRunPrice adds a missing model; a second call with another price leaves the first value; another run's snapshot is untouched (Review Focus 5)", () => {
+  const db = openDb(":memory:");
+  const c = config();
+  const a = startRun(db, c, "serve", null);
+  const b = startRun(db, c, "serve", null);
+  const prices = (id: string) => JSON.parse((db.prepare("select price_json from engine_runs where id = ?").get(id) as Obj).price_json);
+  addRunPrice(db, a.id, "x/model:free", { in: 1, out: 1 });
+  addRunPrice(db, a.id, "x/model:free", { in: 2, out: 2 }); // a refresh brought a new price: run A keeps 1
+  addRunPrice(db, a.id, "claude-haiku-4-5", { in: 9, out: 9 }); // a yaml price already in the snapshot is never changed
+  addRunPrice(db, a.id, 'we"ird\name', { in: 0.5 });
+  expect(prices(a.id)).toEqual({ ...priceSnapshot(c), "x/model:free": { in: 1, out: 1 }, 'we"ird\name': { in: 0.5 } });
+  expect(prices(b.id)).toEqual(priceSnapshot(c));
+  addRunPrice(db, b.id, "x/model:free", { in: 2, out: 2 });
+  expect(prices(b.id)["x/model:free"]).toEqual({ in: 2, out: 2 });
+  expect(prices(a.id)["x/model:free"]).toEqual({ in: 1, out: 1 });
+  addRunPrice(db, "run_missing", "x/model:free", { in: 3 }); // no such run: nothing to do, no throw
+  expect(db.prepare("select count(*) n from engine_runs where id = 'run_missing'").get()).toEqual({ n: 0 });
 });

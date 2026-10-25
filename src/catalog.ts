@@ -1,4 +1,5 @@
 import type { Config, ModelEntry, Price, Provider } from "./config.ts";
+import type { Discovery } from "./discovery.ts";
 
 export type Format = "anthropic" | "openai";
 export type Resolved = {
@@ -10,14 +11,19 @@ export type Resolved = {
   source: "catalog" | "alias" | "passthrough";
 };
 
+/** What the catalog reads of discovered lists (M6.5); a `Discovery` or a test double. */
+export type DiscoveredSource = Pick<Discovery, "models" | "find">;
+
 export class CatalogError extends Error {
   override name = "CatalogError";
 }
 
 export class Catalog {
   private readonly config: Config;
-  constructor(config: Config) {
+  private readonly discovered: DiscoveredSource | undefined;
+  constructor(config: Config, discovered?: DiscoveredSource) {
     this.config = config;
+    this.discovered = discovered;
   }
 
   resolve(name: string, format: Format): Resolved {
@@ -49,13 +55,42 @@ export class Catalog {
     return { requested: name, model: name, providerName, provider: providers[providerName], entry: undefined, source: "passthrough" };
   }
 
+  /**
+   * A name on a provider's own URL: an alias resolves as everywhere (C1); a catalog entry of that provider is "catalog";
+   * anything else passes through to that provider, even a catalog entry of another one (the provider judges its names).
+   */
+  resolveIn(providerName: string, name: string, format: Format): Resolved {
+    const { models, aliases, providers } = this.config;
+    if (!Object.hasOwn(providers, providerName)) throw new CatalogError(`no provider named ${providerName}`);
+    if (Object.hasOwn(aliases, name)) return this.resolve(name, format);
+    const entry = models.find((m) => m.name === name && m.provider === providerName);
+    return { requested: name, model: name, providerName, provider: providers[providerName]!, entry, source: entry ? "catalog" : "passthrough" };
+  }
+
+  /** A provider's catalog entries in file order (the featured set), then its discovered ids not already listed, A→Z (G3). */
+  providerModels(provider: string): string[] {
+    const listed = this.config.models.filter((m) => m.provider === provider).map((m) => m.name);
+    const seen = new Set(listed);
+    const rest = new Set((this.discovered?.models(provider) ?? []).map((m) => m.id).filter((id) => !seen.has(id)));
+    return [...listed, ...[...rest].sort()];
+  }
+
   /** A catalog entry with exactly that name (aliases and passthrough names are not entries). */
   has(model: string): boolean {
     return this.config.models.some((m) => m.name === model);
   }
 
-  price(model: string): Price | undefined {
-    return this.config.models.find((m) => m.name === model)?.price;
+  /** A `price:` in the yaml wins (G4); else the discovered price on `provider`, or on each discovering provider in config order. */
+  price(model: string, provider?: string): Price | undefined {
+    const own = this.config.models.find((m) => m.name === model)?.price;
+    if (own || !this.discovered) return own;
+    const { providers } = this.config;
+    const names = provider === undefined ? Object.keys(providers).filter((n) => providers[n]!.discover) : [provider];
+    for (const p of names) {
+      const found = this.discovered.find(p, model);
+      if (found) return found.price;
+    }
+    return undefined;
   }
 
   /** A configured provider by name (the embedding provider is named, not resolved through a model). */
