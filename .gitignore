@@ -5,3 +5,4 @@ commons.yaml
 .env
 .env.*
 !.env.example
+deploy/chat-uis/.env

@@ -1,0 +1,20 @@
+# LibreChat through Commons. The project name stays `lcspike`: the volumes `lcspike_lc-mongo` (accounts, chats) and `lcspike_lc-meili` are reused.
+name: lcspike
+services:
+  api:
+    image: ghcr.io/danny-avila/librechat:latest
+    ports: ["127.0.0.1:3080:3080"]
+    env_file: .env
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: [mongodb, meilisearch]
+    volumes: ["./librechat.yaml:/app/librechat.yaml:ro"]
+  mongodb:
+    image: mongo:8.0
+    command: mongod --noauth
+    volumes: ["lc-mongo:/data/db"]
+  meilisearch:
+    image: getmeili/meilisearch:v1.12.3
+    env_file: .env
+    environment: ["MEILI_NO_ANALYTICS=true"]
+    volumes: ["lc-meili:/meili_data"]
+volumes: { lc-mongo: {}, lc-meili: {} }

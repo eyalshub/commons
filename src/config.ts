@@ -200,7 +200,7 @@ data_dir: ~/.commons
 providers:
   ${an}anthropic:  { kind: anthropic, key: $ANTHROPIC_API_KEY }
   ${oa}openai:     { kind: openai,    key: $OPENAI_API_KEY }
-  ${or}openrouter: { kind: openai,    key: $OPENROUTER_API_KEY, url: https://openrouter.ai/api/v1 }
+  ${or}openrouter: { kind: openai,    key: $OPENROUTER_API_KEY, url: https://openrouter.ai/api/v1, discover: true }
   ollama:     { kind: openai,    url: http://localhost:11434/v1 }
 
 models:

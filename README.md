@@ -146,6 +146,10 @@ npx commons eval --status open     # re-run every open flag on this engine; or -
 
 LibreChat and Open WebUI both work through Commons, side by side: each gets its own token, so Commons knows which UI sent a request, gives each chat its own conversation and turns, puts memory into chat turns, and reflects on quiet chats like on agent sessions. Both share the project `personal`, so a memory learned in one is seen in the other (`memory move --global` makes one visible everywhere). Claude Code keeps working exactly as before: a request that carries no profile token is an agent request.
 
+The daily setup lives in [`deploy/chat-uis/`](deploy/chat-uis/README.md): LibreChat's `docker-compose.yml`, `librechat.yaml` and `.env.example`, and the Open WebUI `docker run` line with its connections. Secrets go in `deploy/chat-uis/.env` (gitignored).
+
+**One menu per provider.** A provider with `discover: true` (OpenRouter's whole list: `openrouter: { …, discover: true }`) is also served at `http://localhost:4000/p/<provider>/v1`, for example `/p/openrouter/v1`: its `/models` lists the featured catalog models of that provider first, then the rest of its list, and a request there goes to that provider only. Point a second connection of the UI at it (LibreChat: endpoint `OpenRouter`; Open WebUI: a connection with prefix id `openrouter`). Every other rule (tokens, profiles, recording) is the same as on `/v1`. The featured models and their prices: [`docs/model-options.md`](docs/model-options.md).
+
 ### Commons side
 
 ```yaml
