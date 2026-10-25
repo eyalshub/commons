@@ -21,7 +21,7 @@ From `src/translate/anthropic.ts`:
 
 From `src/translate/stream.ts`:
 - `type StreamTranslator = { feed(ev: Record<string, any> | "[DONE]"): string[] }`
-- `anthropicStream(model: string, dropped?: string[]): StreamTranslator`: one per response (M6: pushes `reasoning` once when a delta carries reasoning; frames unchanged). `feed` takes one event parsed as `forward` parses it and returns complete frames `event: <type>\ndata: <json>\n\n` in the plan's pinned order: `message_start`; then text and tool_use blocks (start → deltas → stop, indexes 0, 1, 2…, one open at a time); then `message_delta` and `message_stop`, but only on `[DONE]`. An upstream `error` object emits `event: error` and ends the stream. Used by `forward` (stage 2) on the SSE path.
+- `anthropicStream(model: string, dropped?: string[]): StreamTranslator`: one per response (M6: pushes `reasoning` once when a delta carries reasoning; frames unchanged). `feed` takes one event parsed as `forward` parses it and returns complete frames `event: <type>\ndata: <json>\n\n` in the plan's pinned order: `message_start`; then blocks (start → deltas → stop, indexes 0, 1, 2…, one open at a time); then `message_delta` and `message_stop`, but only on `[DONE]`. **Text streams live; every tool call is collected** (M7 §9): text deltas open and feed a text block as they arrive, while each tool call, the first included, is collected under its key (upstream `index`, else `id:` + id, else the last key) with its id, name and argument pieces, and nothing of it is written while the stream runs. At `[DONE]`, or on an upstream `error` object, the open text block is closed and every collected call is emitted whole in upstream order: `content_block_start` (`tool_use` with its id and name, `input: {}`), one `content_block_delta` (`input_json_delta` with the joined arguments, skipped when they are empty), `content_block_stop`; then `message_delta` and `message_stop` (or the `error` frame, which ends the stream). No tool id is ever sent twice, and every emitted call carries its complete arguments whatever the interleaving with other calls or with text. Tool calls do not run before `message_stop`, so emitting them at the end costs no latency a client can see. Used by `forward` (stage 2) on the SSE path.
 
 ## 3. Decisions not in the plan, and why
 
@@ -30,11 +30,12 @@ From `src/translate/stream.ts`:
 - **An unknown `tool_choice.type` emits no `tool_choice` key.** `disable_parallel_tool_use: true` still maps to `parallel_tool_calls: false`.
 - **A `tool_result` without `content`** becomes `""` (or `"Error: "` when `is_error` is true).
 - **`toAnthropicError` cuts `raw` to 500 characters** when it is not JSON, and also when it is JSON without a string `error.message`.
-- **Stream: an `input_json_delta` is emitted only for a non-empty `arguments` piece.** OpenAI's first tool chunk usually carries `arguments: ""`.
-- **Stream: in the generated id `toolu_<n>_<message id>`, the message id is the Anthropic `msg_…` id**, the same one `message_start` sent (for example `toolu_1_msg_chatcmpl_s`). A tool call without `function.name` starts with `name: ""`.
+- **Stream: an `input_json_delta` is emitted only when the joined `arguments` are non-empty.** OpenAI's first tool chunk usually carries `arguments: ""`; a call whose pieces are all empty gets start and stop only.
+- **Stream: in the generated id `toolu_<n>_<message id>`, `n` is the block index the call is emitted at and the message id is the Anthropic `msg_…` id**, the same one `message_start` sent (for example `toolu_1_msg_chatcmpl_s`). A tool call without `function.name` starts with `name: ""`.
 - **Stream: the `error` frame's message** is `error.message`, or the error object as JSON when there is none.
 - **A `tool_use` without `input` sends `arguments: "{}"`** (review round 1). It never sends a missing key.
-- **Stream: a tool call entry with no `index`** is keyed by its `id`, so a new id opens a new block. An entry with neither `index` nor `id` continues the last call (review round 1). Some OpenAI-compatible servers, such as older Ollama builds, send no index.
+- **Stream: a tool call entry with no `index`** is keyed by its `id`, so a new id is a new call. An entry with neither `index` nor `id` continues the last call (review round 1). Some OpenAI-compatible servers, such as older Ollama builds, send no index.
+- **Stream: the open text block is closed before the `error` frame too** (M7). The spec asks for the same close-and-flush on `[DONE]` and on the error frame; forward's assembler takes a `content_block_stop` before `error` without a parse fault.
 - **The message id uses `?? "translated"` on both the stream and JSON paths**, so an empty upstream id gives `msg_` on both (review round 1).
 - **The last Task 3 test needs forward's assembler and runs without exporting it.** It calls `forward()` against a local `node:http` upstream of kind `anthropic` that sends the translated frames. `Captured.responseBody`, which is the private assembler's output, must equal `toAnthropicMessage` of the same answer. Nothing was deferred to stage 2.
 
@@ -44,7 +45,7 @@ From `src/translate/stream.ts`:
 npx vitest run test/translate.test.ts
 ```
 
-A passing run prints `Tests  24 passed (24)`: 9 for Task 1, 5 for Task 2, 7 for Task 3 and 3 from review round 1. The full `npm test` prints `Tests  393 passed (393)`. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
+A passing run prints `Tests  29 passed (29)`: 9 for Task 1, 5 for Task 2, 7 for Task 3, 3 from review round 1, 2 from M6 and 3 from M7 Task 2 (interleaved `A,B,A,text,B,A`; three parallel calls; one call in three pieces). The full `npm test` prints `Tests  613 passed (613)` at M7 Stage 1. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
 
 ```bash
 node -e "import('./src/translate/openai.ts').then(()=>import('./src/translate/anthropic.ts')).then(()=>import('./src/translate/stream.ts'))"
@@ -62,14 +63,14 @@ The Task 1 tests run on the requests rebuilt from `fixtures/claude-code-loop.jso
 - **A tool call without an id gets a generated one** (`toolu_<n>_<message id>`). The record's summary, which forward builds from the provider frames, does not have it, so the join for that call is lost.
 - **An assistant message with no text and no `tool_use`** (for example one holding only `thinking`) becomes `{ role: "assistant", content: null }` with no `tool_calls`. Some OpenAI-compatible servers reject that message.
 - **`n > 1` is not handled**: only `choices[0]` is read.
-- **Interleaved tool-call streams are not supported.** An argument piece for an earlier upstream tool index, arriving after a later tool's block has opened, is emitted as a delta on that closed block's index, which breaks the one-open-block rule. OpenAI streams tool calls one after another.
+- **A stream that dies before `[DONE]` loses its collected tool calls.** They are held until the terminal frame, so the client gets the text frames that arrived and nothing of any tool call (before M7 it got the partial tool frames, equally unusable). `forward` records `upstream.stream_closed` as before.
 - **`stop_sequence` is always null**, because OpenAI does not say which stop string matched.
 - **Tool arguments are re-serialized** with `JSON.stringify(input)` in the client's key order. Two clients that send equal inputs with different key orders get different bytes.
 
 ## 6. What the next stage needs to know
 
 - `toOpenAIRequest` copies `model` and `stream`. `prepareBody` still has to set `model`, `stream_options.include_usage` and OpenRouter's `usage.include` on the translated body, as for passthrough.
-- Create one `anthropicStream(req.body.model)` per response and pass every parsed event to it, including `"[DONE]"`. Write each returned frame to the sink immediately. If the stream dies before `[DONE]`, nothing closes: there is no `content_block_stop` and no `message_stop`, which Review Focus 3 requires.
+- Create one `anthropicStream(req.body.model)` per response and pass every parsed event to it, including `"[DONE]"`. Write each returned frame to the sink immediately. If the stream dies before `[DONE]`, nothing closes: there is no `content_block_stop` and no `message_stop`, which Review Focus 3 requires, and the collected tool calls are never sent. The tool_use frames all arrive in the `[DONE]` batch, so a client sees the whole text first and then every tool block at once.
 - `toAnthropicMessage` and `anthropicUsage` produce what the client sees. The row must keep the provider's own usage and answer from forward's assembler (provider kind).
 - `toAnthropicError` only reshapes the body. Status and `retry-after` pass through as they do today.
 - Tool ids pass through unchanged in every direction: `tool_calls[].id` becomes `tool_use.id`, and `tool_result.tool_use_id` becomes `tool_call_id`. `TurnTracker` joins a translated loop by the same ids.
