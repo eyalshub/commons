@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { Catalog, type Format } from "./catalog.ts";
+import { Discovery } from "./discovery.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf, type ContextDeps } from "./context.ts";
@@ -128,7 +129,10 @@ function serve(): void {
   const { dbPath, opts } = storage(config);
   mkdirSync(opts.trajectoriesDir, { recursive: true });
   const { db, store, runId, sink } = openRun(config, dbPath, opts);
-  const catalog = new Catalog(config);
+  // the cached lists now, a fetch only after listen: discovery never holds the port or a request (M6.5 §4)
+  const discovery = new Discovery(config, { event: sink.event });
+  discovery.load();
+  const catalog = new Catalog(config, discovery);
   const log = sink.log;
   // each request-path embedding is recorded in the conversation it served (context passes the id); cv_commons only without one
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
@@ -142,7 +146,7 @@ function serve(): void {
   // the dashboard's reflection, judge and embedding calls carry the "dashboard." purpose prefix, so the daily spend cap counts them
   const dashboardWorker = config.memory.enabled ? workerDeps(config, store, sink, runId, DASHBOARD_PURPOSE) : undefined;
   const deps: ServerDeps = {
-    config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event,
+    config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event, runId,
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   };
@@ -150,10 +154,14 @@ function serve(): void {
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (§4)
   const reader = startReader(dbPath, { config, catalog });
-  server.on("close", () => void reader.close());
+  server.on("close", () => {
+    discovery.stop();
+    void reader.close();
+  });
   warmUp(reader);
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     if (worker) startWorker(worker);
+    discovery.start();
     const port = (server.address() as AddressInfo).port;
     // the dashboard lives on this listener only (§10.1); its Host check needs the bound port
     deps.dashboard = createDashboard({
@@ -203,6 +211,7 @@ function cost(): void {
       if (Number.isNaN(Number(v))) fail(`--${flag}: ${v} is not a number`);
       override[k] = Number(v);
     }
+    // no discovered source: a row without a run snapshot is priced from the yaml only, never at today's live list (M6.5)
     process.stdout.write(renderCostTable(priceRequests(store.pricedRows(id), new Catalog(config), Object.keys(override).length ? override : undefined)));
   } catch (e) {
     fail((e as Error).message);

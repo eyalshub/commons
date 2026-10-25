@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { Catalog } from "../../src/catalog.ts";
+import { Catalog, type DiscoveredSource } from "../../src/catalog.ts";
 import type { Config, ModelEntry } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
@@ -158,6 +158,8 @@ export async function startCommons(
     uiDir?: string; // M6: mount the dashboard as serve does, serving this directory
     worker?: WorkerDeps; // M6 stage 3b: the dashboard's reflection deps
     reader?: Reader; // M6 stage 3c: the dashboard's reader; by default a file db gets one, as serve does, and :memory: reads inline
+    providers?: (mockUrl: string) => Config["providers"]; // M6.5: added to the two mock providers
+    discovered?: DiscoveredSource; // M6.5: the catalog's discovered lists
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -165,7 +167,7 @@ export async function startCommons(
   const config: Config = {
     port: 0,
     data_dir: dir,
-    providers: { anthropic: { kind: "anthropic", key: PROVIDER_KEYS.anthropic, url: mock.url }, openai: { kind: "openai", key: PROVIDER_KEYS.openai, url: `${mock.url}/v1` } },
+    providers: { anthropic: { kind: "anthropic", key: PROVIDER_KEYS.anthropic, url: mock.url }, openai: { kind: "openai", key: PROVIDER_KEYS.openai, url: `${mock.url}/v1` }, ...opts.providers?.(mock.url) },
     models: [
       { name: "claude-sonnet-4-5", provider: "anthropic", tier: "code", price: { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 } },
       { name: "claude-haiku-4-5", provider: "anthropic", tier: "fast", price: { in: 1, out: 5, cache_read: 0.1, cache_write: 1.25 } },
@@ -194,7 +196,7 @@ export async function startCommons(
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
-  const deps: ServerDeps = { config, catalog: new Catalog(config), store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest };
+  const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest };
   const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

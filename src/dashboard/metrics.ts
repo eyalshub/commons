@@ -98,7 +98,7 @@ const turnRows = (db: DatabaseSync, w: Window) =>
       from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
 
 /** §8 error_rate: request-path codes logged by the server and context with owner commons (worker and CLI errors are not the request path). */
-export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "record.write_failed", "record.turn_failed", "record.context_items_failed", "server.internal"];
+export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "record.write_failed", "record.turn_failed", "record.context_items_failed", "record.price_failed", "server.internal"];
 
 /**
  * §6.2 conversation_splits, from meta and turns only (no body): pairs (A, B) of one profile, B started within 24 h after A's last request, where

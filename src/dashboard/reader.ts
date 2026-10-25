@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { Catalog } from "../catalog.ts";
+import { Discovery } from "../discovery.ts";
 import type { Config } from "../config.ts";
 import { ApiError, Download, readRoutes } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
@@ -80,7 +81,10 @@ if (!isMainThread && workerData?.commonsReader) {
   keepHours(db); // window reads keep closed hours in memory (queries.ts)
   const config = workerData.config as Config;
   // only db, config and catalog are read by the GET routes the reader answers (memories/preview stays on the main thread)
-  const routes = new Map(readRoutes({ config, catalog: new Catalog(config), db } as DashboardDeps).map((r) => [r.path, r]));
+  // the cached lists as of this worker's start; shortcut: a refresh in serve reaches the reader only when the worker restarts, watch it if estimates drift
+  const discovery = new Discovery(config);
+  discovery.load();
+  const routes = new Map(readRoutes({ config, catalog: new Catalog(config, discovery), db } as DashboardDeps).map((r) => [r.path, r]));
   parentPort!.on("message", async ({ id, route, params, query }: Ask) => {
     let answer: Answer;
     try {

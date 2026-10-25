@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { PROVIDER_KEYS, startCommons, type MockOptions } from "./helpers/mock-upstream.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Catalog } from "../src/catalog.ts";
+import { Catalog, type DiscoveredSource } from "../src/catalog.ts";
 import { requestEmbedOf } from "../src/context.ts";
 import { COMMONS_CONVERSATION } from "../src/llm.ts";
+import { renderCostTable, priceRequests } from "../src/cost.ts";
 import type { EmbedOf } from "../src/memory/search.ts";
 
 type Obj = Record<string, any>;
@@ -688,4 +689,131 @@ test("ui_memory: a system prompt with the UI's memory block sets request_meta.ui
   ];
   for (const [b, headers] of cases) await (await post("/v1/chat/completions", JSON.stringify(b), headers)).text();
   expect(meta(c.db).map((m) => `${m.profile}:${m.ui_memory}`).sort()).toEqual(["null:0", "openwebui:0", "openwebui:1"]);
+});
+
+// --- provider URLs /p/<provider>/v1 (M6.5 Task 3) ---------------------------------------
+
+const OR_LIST = [
+  { id: "z-ai/glm-5", price: { in: 0.5, out: 2 }, context: null, tools: true },
+  { id: "or-featured", price: { in: 4, out: 8 }, context: null, tools: true },
+  { id: "deepseek/deepseek-v4", price: { in: 0.3, out: 1.2 }, context: null, tools: true },
+];
+const OR_SOURCE: DiscoveredSource = {
+  models: (p) => (p === "openrouter" ? OR_LIST : []),
+  find: (p, id) => (p === "openrouter" ? OR_LIST.find((m) => m.id === id) : undefined),
+};
+const OR_KEY = "sk-or-fake3";
+/** An openai-kind openrouter provider on the mock, with two catalog entries (one featured without a price) and a discovered list. */
+const startOr = (over: Parameters<typeof startCommons>[1] = {}) =>
+  startCommons(script, {
+    providers: (url) => ({ openrouter: { kind: "openai", key: OR_KEY, url: `${url}/v1`, discover: true } }),
+    models: [{ name: "or-featured", provider: "openrouter", tier: "deep" }, { name: "or-priced", provider: "openrouter", tier: "deep", price: { in: 1, out: 1 } }],
+    aliases: { "commons-task": { model: "gpt-5-codex" } },
+    discovered: OR_SOURCE,
+    ...over,
+  });
+const oaChat = (model: string) => JSON.stringify({ model, stream: false, messages: [{ role: "user", content: "hi" }] });
+const runPrices = () => JSON.parse((c.db.prepare("select price_json from engine_runs where id = ?").get(c.run.id) as Obj).price_json) as Obj;
+/** A GET with the path sent as written (fetch would collapse the dot segment). */
+const rawGet = (path: string) =>
+  new Promise<number>((resolve, reject) => {
+    const u = new URL(c.base);
+    httpRequest({ host: u.hostname, port: u.port, path, method: "GET" }, (res) => {
+      res.resume();
+      resolve(res.statusCode!);
+    }).on("error", reject).end();
+  });
+
+test("GET /p/openrouter/v1/models (openai shape): catalog openrouter entries first in file order, then discovered A→Z; no aliases; anthropic shape; an anthropic provider's list is empty for openai clients", async () => {
+  await c.close();
+  c = await startOr();
+  const ids = ["or-featured", "or-priced", "deepseek/deepseek-v4", "z-ai/glm-5"];
+  const openai = await fetch(`${c.base}/p/openrouter/v1/models`);
+  expect(openai.status).toBe(200);
+  expect(await openai.json()).toEqual({ object: "list", data: ids.map((id) => ({ id, object: "model", owned_by: "commons" })) });
+  const anthropic = await fetch(`${c.base}/p/openrouter/v1/models`, { headers: { "anthropic-version": "2023-06-01" } });
+  expect(await anthropic.json()).toEqual({ data: ids.map((id) => ({ id, type: "model", display_name: id })), has_more: false });
+  expect(await (await fetch(`${c.base}/p/anthropic/v1/models`)).json()).toEqual({ object: "list", data: [] });
+  const own = await (await fetch(`${c.base}/p/anthropic/v1/models`, { headers: { "anthropic-version": "2023-06-01" } })).json();
+  expect(own.data.map((m: Obj) => m.id)).toEqual(["claude-sonnet-4-5", "claude-haiku-4-5"]);
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+});
+
+test("GET /v1/models is byte-identical to M6's for the same config with discovery attached", async () => {
+  await c.close();
+  c = await startOr({ discovered: undefined });
+  const plain = await (await fetch(`${c.base}/v1/models`)).text();
+  await c.close();
+  c = await startOr();
+  expect(await (await fetch(`${c.base}/v1/models`)).text()).toBe(plain);
+  expect(plain).not.toContain("z-ai/glm-5");
+});
+
+test("POST /p/openrouter/v1/chat/completions with an uncatalogued discovered model: upstream sees that model on the openrouter provider; the run snapshot gains its price; the row's served_model is the name", async () => {
+  await c.close();
+  c = await startOr();
+  const res = await post("/p/openrouter/v1/chat/completions", oaChat("z-ai/glm-5"));
+  expect(res.status).toBe(200);
+  await res.text();
+  expect(c.mock.calls.map((x) => [x.url, (x.body as Obj).model, (x.headers as Obj).authorization])).toEqual([["/v1/chat/completions", "z-ai/glm-5", `Bearer ${OR_KEY}`]]);
+  expect(rows().map((r) => r.served_model)).toEqual(["z-ai/glm-5"]);
+  expect(runPrices()["z-ai/glm-5"]).toEqual({ in: 0.5, out: 2 });
+  // a catalog name of another provider on this URL passes through to openrouter (Review Focus 3); its yaml price key stays as it was
+  await (await post("/p/openrouter/v1/chat/completions", oaChat("gpt-5-codex"))).text();
+  expect((c.mock.calls[1]!.headers as Obj).authorization).toBe(`Bearer ${OR_KEY}`);
+  expect(runPrices()["gpt-5-codex"]).toEqual({ in: 1.25, out: 10, cache_read: 0.125 });
+});
+
+test("a featured catalog entry with no price: line and a discovered price is priced: the run snapshot has it and cost shows a cost, not unknown", async () => {
+  await c.close();
+  c = await startOr();
+  expect(runPrices()["or-featured"]).toBeUndefined();
+  await (await post("/v1/chat/completions", oaChat("or-featured"))).text(); // unscoped: the catalog entry, priced from its provider's list
+  expect(runPrices()["or-featured"]).toEqual({ in: 4, out: 8 });
+  const [row] = rows();
+  // as `commons cost` builds it: the yaml catalog only, the run snapshot decides
+  const table = renderCostTable(priceRequests(c.store.pricedRows(row!.conversation_id), new Catalog(c.config)));
+  expect(table).toContain("or-featured");
+  expect(table).not.toContain("unknown");
+});
+
+test("POST /p/openrouter/v1/chat/completions with model commons-task: resolves the alias, and a chat profile with side_models [commons-task] records it as a side call", async () => {
+  await c.close();
+  c = await startOr({ clients: CHAT_CLIENTS });
+  const res = await post("/p/openrouter/v1/chat/completions", oaChat("commons-task"), LC);
+  expect(res.status).toBe(200);
+  await res.text();
+  expect(c.mock.calls.map((x) => [(x.body as Obj).model, (x.headers as Obj).authorization])).toEqual([["gpt-5-codex", `Bearer ${PROVIDER_KEYS.openai}`]]);
+  expect(rows().map((r) => [r.requested_model, r.served_model, r.purpose])).toEqual([["commons-task", "gpt-5-codex", "side"]]);
+  expect(meta(c.db)[0]).toMatchObject({ profile: "librechat", route_source: "alias" });
+});
+
+test("POST /p/nope/v1/chat/completions → 404 not_found 'no provider named nope', no row, mock saw nothing; /p/openrouter → 404; /p/../v1/models → 404", async () => {
+  await c.close();
+  c = await startOr();
+  const oa = await post("/p/nope/v1/chat/completions", oaChat("z-ai/glm-5"));
+  expect(oa.status).toBe(404);
+  expect(await oa.json()).toEqual({ error: { message: "no provider named nope", type: "invalid_request_error", code: "not_found" } });
+  const an = await post("/p/nope/v1/messages", JSON.stringify(body()));
+  expect(await an.json()).toEqual({ type: "error", error: { type: "not_found", message: "no provider named nope" } });
+  expect((await fetch(`${c.base}/p/toString/v1/models`)).status).toBe(404);
+  expect((await fetch(`${c.base}/p/OPENROUTER/v1/models`)).status).toBe(404); // provider names are exact
+  expect((await fetch(`${c.base}/p/openrouter`)).status).toBe(404);
+  expect((await fetch(`${c.base}/p/openrouter/health`)).status).toBe(404);
+  expect(await rawGet("/p/../v1/models")).toBe(404);
+  expect(await rawGet("/p/a%2Fb/v1/models")).toBe(404);
+  expect(rows()).toHaveLength(0);
+  expect(c.mock.calls).toHaveLength(0);
+  expect(c.events().filter((e) => e.kind === "refusal").map((e) => e.message).slice(0, 3)).toEqual(["no provider named nope", "no provider named nope", "no provider named toString"]);
+});
+
+test("require_token true: /p/openrouter/v1/models without a token → 401 like /v1/models", async () => {
+  await c.close();
+  c = await startOr({ clients: CHAT_CLIENTS, requireToken: true });
+  expect((await fetch(`${c.base}/p/openrouter/v1/models`)).status).toBe(401);
+  expect((await fetch(`${c.base}/p/nope/v1/models`)).status).toBe(401); // the token first: an unknown provider is not told apart
+  const ok = await fetch(`${c.base}/p/openrouter/v1/models`, { headers: { authorization: "Bearer lc-token-0001" } });
+  expect(ok.status).toBe(200);
+  expect(c.mock.calls).toHaveLength(0);
 });

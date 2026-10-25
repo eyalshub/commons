@@ -12,6 +12,7 @@ import { firstPersonText, identify, type Identity } from "./identity.ts";
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
+import { addRunPrice } from "./runs.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
 type Log = (e: TypedError, ids?: { conversationId?: string; requestId?: string }) => void;
@@ -20,6 +21,7 @@ export type ServerDeps = {
   event?: (e: EventInput) => void; // refusals before any row (M6 Task 2)
   onRequest?: (status: number, rec: RequestRecord) => void;
   dashboard?: Dashboard; // /_commons/, mounted only by serve on its 127.0.0.1 listener (M6 §10.1)
+  runId?: string; // the engine run whose price snapshot gains each used discovered price (M6.5 C3)
 };
 
 const BODY_LIMIT = 20 * 1024 * 1024;
@@ -47,7 +49,15 @@ export function modelList(config: Config, catalog: Catalog, format: Format): Rec
       return false; // an alias whose model or tier is missing
     }
   };
-  const ids = [...new Set([...Object.keys(config.aliases), ...config.models.map((m) => m.name)])].filter(servable);
+  return listBody([...new Set([...Object.keys(config.aliases), ...config.models.map((m) => m.name)])].filter(servable), format);
+}
+
+/** GET /p/<provider>/v1/models (M6.5 C1): that provider's models only, no aliases; empty for openai clients of an anthropic provider. */
+export function providerModelList(catalog: Catalog, provider: string, format: Format): Record<string, unknown> {
+  return listBody(format === "openai" && catalog.provider(provider)?.kind === "anthropic" ? [] : catalog.providerModels(provider), format);
+}
+
+function listBody(ids: string[], format: Format): Record<string, unknown> {
   return format === "openai"
     ? { object: "list", data: ids.map((id) => ({ id, object: "model", owned_by: "commons" })) }
     : { data: ids.map((id) => ({ id, type: "model", display_name: id })), has_more: false };
@@ -101,7 +111,11 @@ const typed = (e: unknown, code: string): TypedError => {
 const defaultLog = (e: TypedError) => console.error(JSON.stringify(e));
 
 async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const url = (req.url ?? "").split("?")[0]!;
+  let url = (req.url ?? "").split("?")[0]!;
+  // /p/<provider>/v1/...: the same routes scoped to one provider (M6.5); the name never reaches a path or file
+  const prefixed = /^\/p\/([a-z0-9_-]+)(\/v1\/.*)$/i.exec(url);
+  const scope = prefixed?.[1];
+  if (prefixed) url = prefixed[2]!;
   // a pre-forward refusal: no row, one refusal event
   const refuse = (format: Format, status: number, code: string, message: string, conversationId?: string) => {
     deps.event?.({ kind: "refusal", code, owner: "client", message, ...(conversationId ? { conversationId } : {}) });
@@ -118,9 +132,12 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     deps.event?.({ kind: "auth", code: "auth", owner: "client", message: `no client profile matches the token of ${req.method} ${url}` });
     return reply(res, format, 401, "auth", "a client profile token is required (require_token)");
   }
+  if (scope !== undefined && !Object.hasOwn(deps.config.providers, scope))
+    return refuse(ROUTES[url]?.format ?? (req.headers["anthropic-version"] ? "anthropic" : "openai"), 404, "not_found", `no provider named ${scope}`);
   if (req.method === "GET" && url === "/v1/models") {
+    const listFormat = req.headers["anthropic-version"] ? "anthropic" : "openai";
     res.writeHead(200, JSON_HDR);
-    return void res.end(JSON.stringify(modelList(deps.config, deps.catalog, req.headers["anthropic-version"] ? "anthropic" : "openai")));
+    return void res.end(JSON.stringify(scope === undefined ? modelList(deps.config, deps.catalog, listFormat) : providerModelList(deps.catalog, scope, listFormat)));
   }
   const route = req.method === "POST" ? ROUTES[url] : undefined;
   if (!route) return refuse("anthropic", 404, "not_found", `no route for ${req.method} ${url}`);
@@ -171,7 +188,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
         log({ code: "route.binding_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
       }
     }
-    resolved ??= deps.catalog.resolve(body.model, format);
+    resolved ??= scope === undefined ? deps.catalog.resolve(body.model, format) : deps.catalog.resolveIn(scope, body.model, format);
   } catch (e) {
     return refuse(format, 400, "model_unresolved", e instanceof Error ? e.message : String(e), identity.conversationId);
   }
@@ -239,11 +256,20 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   } catch (e) {
     log(typed(e, "record.turn_failed"), ids);
   }
+  // a used discovered price joins this run's snapshot (C3), also for a catalog entry with no yaml price; an existing key never changes
+  const price = deps.runId ? deps.catalog.price(resolved.model, resolved.providerName) : undefined;
+  if (price) {
+    try {
+      addRunPrice(deps.store.db, deps.runId!, resolved.model, price);
+    } catch (e) {
+      log({ code: "record.price_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) }, ids);
+    }
+  }
   if (captured.error) log(captured.error, ids);
   if (captured.parseFault) log(captured.parseFault, ids);
 }
 
-/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; /_commons/ when deps.dashboard is set. Not listening yet. */
+/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; each /v1 route also under /p/<provider>; /_commons/ when deps.dashboard is set. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
   const log = deps.log ?? defaultLog;
   return createHttpServer((req, res) => {

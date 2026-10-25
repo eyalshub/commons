@@ -824,3 +824,38 @@ test("cli: dashboard prints the link from data_dir/dashboard.token; without one 
   expect(run(dir, "dashboard", "--config", config)).toMatchObject({ status: 0, stdout: "http://127.0.0.1:0/_commons/?t=tok_abc123\n" });
   expect(run(dir, "dashboard", "extra", "--config", config).status).toBe(2);
 });
+
+test("serve answers /health while the first discovery fetch hangs (a provider that accepts and never answers)", async () => {
+  const sockets: import("node:net").Socket[] = [];
+  const hang = createNetServer((s) => void sockets.push(s)); // reads nothing, answers nothing
+  await new Promise<void>((r) => hang.listen(0, "127.0.0.1", r));
+  const dir = tmp();
+  const config = configWith(dir);
+  const hangUrl = `http://127.0.0.1:${(hang.address() as AddressInfo).port}/api/v1`;
+  writeFileSync(
+    config,
+    readFileSync(config, "utf8").replace("providers:\n", `providers:\n  openrouter: { kind: openai, key: fake-key-value-2, url: "${hangUrl}", discover: true }\n`) +
+      "aliases: {}\n",
+  );
+  const child = spawn("node", [cli, "serve", "--config", config], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  try {
+    const port = await new Promise<string>((resolve, reject) => {
+      child.stdout.on("data", (c) => {
+        out += c;
+        const m = /commons listening on http:\/\/localhost:(\d+)/.exec(out);
+        if (m) resolve(m[1]!);
+      });
+      child.on("exit", (code) => reject(new Error(`exited ${code}`)));
+    });
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0)); // the list fetch is in flight
+    const res = await fetch(`http://127.0.0.1:${port}/health`);
+    expect(await res.json()).toEqual({ ok: true });
+    // no cache yet: the provider URL lists nothing but answers
+    expect(await (await fetch(`http://127.0.0.1:${port}/p/openrouter/v1/models`)).json()).toEqual({ object: "list", data: [] });
+  } finally {
+    child.kill();
+    for (const s of sockets) s.destroy();
+    hang.close();
+  }
+});
