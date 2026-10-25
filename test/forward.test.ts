@@ -21,6 +21,8 @@ type Script = {
 let server: Server;
 let base: string;
 let script: Script = {};
+let byModel: Record<string, Script> | null = null; // M7 fallback: a script per requested model, over `script`
+const models: string[] = []; // the model of every call, in order
 let received: { url: string; headers: IncomingMessage["headers"]; body: unknown } | null = null;
 
 beforeAll(async () => {
@@ -29,14 +31,17 @@ beforeAll(async () => {
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       received = { url: req.url ?? "", headers: req.headers, body: raw ? JSON.parse(raw) : null };
+      const model = (received.body as { model?: string } | null)?.model ?? "";
+      models.push(model);
+      const s = byModel?.[model] ?? script;
       setTimeout(() => {
-        res.writeHead(script.status ?? 200, { "content-type": script.contentType ?? "application/json", ...script.headers });
-        if (script.body !== undefined) res.write(script.body);
-        for (const f of script.frames ?? []) res.write(f);
-        if (script.hang) return;
-        if (script.dieAfterFrames) setTimeout(() => res.destroy(), 30); // headers and frames are flushed first
+        res.writeHead(s.status ?? 200, { "content-type": s.contentType ?? "application/json", ...s.headers });
+        if (s.body !== undefined) res.write(s.body);
+        for (const f of s.frames ?? []) res.write(f);
+        if (s.hang) return;
+        if (s.dieAfterFrames) setTimeout(() => res.destroy(), 30); // headers and frames are flushed first
         else res.end();
-      }, script.delayMs ?? 0);
+      }, s.delayMs ?? 0);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -538,4 +543,99 @@ test("translated non-stream body cut mid-way: the client still gets one head, a 
   expect(s.headers["content-type"]).toBe("application/json");
   expect(JSON.parse(s.text())).toMatchObject({ type: "error", error: { type: "upstream.unreachable" } });
   expect(s.ended).toBe(true);
+});
+
+// --- M7 Task 4: one fallback attempt before anything is headed --------------------------------------------------
+
+const ok = (text: string) => ({ status: 200, body: JSON.stringify({ id: "msg_2", type: "message", role: "assistant", model: "fallback-model", content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 3, output_tokens: 2 } }) });
+const fallbackReq = (over: Partial<UpstreamRequest> & { url?: string } = {}) =>
+  req({ fallback: { ...resolved("anthropic"), model: "fallback-model" }, ...over });
+const fresh = () => { byModel = null; models.length = 0; script = {}; };
+
+test("429 on the first attempt with fallback set: the client gets the fallback's 200 body, servedModel = fallback, attempts = [{ reason rate_limited, status 429, retryAfter '2' }], the mock saw both models once", async () => {
+  fresh();
+  byModel = { "served-model": { status: 429, body: '{"type":"error","error":{"type":"rate_limit_error","message":"slow"}}', headers: { "retry-after": "2" } }, "fallback-model": ok("from b") };
+  const s = sink();
+  const cap = await forward(fallbackReq(), s);
+  expect(models).toEqual(["served-model", "fallback-model"]);
+  expect(s.status).toBe(200);
+  expect(s.headers["retry-after"]).toBeUndefined();
+  expect(JSON.parse(s.text())).toMatchObject({ content: [{ type: "text", text: "from b" }] });
+  expect(s.ended).toBe(true);
+  expect(cap.status).toBe(200);
+  expect(cap.error).toBeNull();
+  expect(cap.servedModel).toBe("fallback-model");
+  expect(cap.summary.text).toBe("from b");
+  expect(cap.usage).toMatchObject({ input: 3, output: 2 });
+  expect(cap.attempts).toEqual([{ model: "served-model", provider: "anthropic", reason: "rate_limited", status: 429, retryAfter: "2", ms: expect.any(Number) }]);
+});
+
+test("refused connection then 200: attempts [{ reason unreachable, status null }]", async () => {
+  fresh();
+  script = ok("from b");
+  const s = sink();
+  const cap = await forward(fallbackReq({ url: "http://127.0.0.1:1", fallback: { ...resolved("anthropic", base), model: "fallback-model" } }), s);
+  expect(models).toEqual(["fallback-model"]);
+  expect(s.status).toBe(200);
+  expect(cap.status).toBe(200);
+  expect(cap.error).toBeNull();
+  expect(cap.servedModel).toBe("fallback-model");
+  expect(cap.attempts).toEqual([{ model: "served-model", provider: "anthropic", reason: "unreachable", status: null, retryAfter: null, ms: expect.any(Number) }]);
+});
+
+test("503 then 503: the client gets the second 503, attempts has one entry, no third call", async () => {
+  fresh();
+  const err = (text: string) => ({ status: 503, body: JSON.stringify({ type: "error", error: { type: "api_error", message: text } }) });
+  byModel = { "served-model": err("first"), "fallback-model": err("second") };
+  const s = sink();
+  const cap = await forward(fallbackReq(), s);
+  expect(models).toEqual(["served-model", "fallback-model"]);
+  expect(s.status).toBe(503);
+  expect(JSON.parse(s.text()).error.message).toBe("second");
+  expect(cap.status).toBe(503);
+  expect(cap.error).toMatchObject({ code: "upstream.http_503", retry: "backoff" });
+  expect(cap.servedModel).toBe("fallback-model");
+  expect(cap.attempts).toHaveLength(1);
+  expect(cap.attempts[0]).toMatchObject({ model: "served-model", reason: "unavailable", status: 503, retryAfter: null });
+});
+
+test("400 with fallback set: passed through, attempts [], one call", async () => {
+  fresh();
+  script = { status: 400, body: '{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}' };
+  const s = sink();
+  const cap = await forward(fallbackReq(), s);
+  expect(models).toEqual(["served-model"]);
+  expect(s.status).toBe(400);
+  expect(JSON.parse(s.text()).error.message).toBe("bad");
+  expect(cap.error).toMatchObject({ code: "upstream.http_400", retry: "never" });
+  expect(cap.servedModel).toBe("served-model");
+  expect(cap.attempts).toEqual([]);
+});
+
+test("stream that closes after its first byte: upstream.stream_closed, attempts [], one call", async () => {
+  fresh();
+  script = { contentType: "text/event-stream", frames: anthropicScript.slice(0, 2), dieAfterFrames: true };
+  const s = sink();
+  const cap = await forward(fallbackReq({ body: { model: "x", stream: true, messages: [] } }), s);
+  expect(models).toEqual(["served-model"]);
+  expect(s.status).toBe(200);
+  expect(cap.error).toMatchObject({ code: "upstream.stream_closed" });
+  expect(cap.servedModel).toBe("served-model");
+  expect(cap.attempts).toEqual([]);
+});
+
+test("no fallback set: a 429 is passed through exactly as before (existing assertions)", async () => {
+  fresh();
+  const body = '{"type":"error","error":{"type":"rate_limit_error","message":"slow"}}';
+  script = { status: 429, body, headers: { "retry-after": "7" } };
+  const s = sink();
+  const cap = await forward(req({}), s);
+  expect(models).toEqual(["served-model"]);
+  expect(s.status).toBe(429);
+  expect(s.headers["retry-after"]).toBe("7");
+  expect(s.text()).toBe(body);
+  expect(cap.error).toEqual({ code: "upstream.http_429", owner: "provider", retry: "backoff", status: 429 });
+  expect(cap.servedModel).toBe("served-model");
+  expect(cap.attempts).toEqual([]);
+  fresh();
 });

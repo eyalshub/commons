@@ -27,6 +27,7 @@ import { maintain, reflectNow, reflectQuiet, startWorker, type WorkerDeps } from
 import { ownSecrets } from "./profiles.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { startRun } from "./runs.ts";
+import { Cooldowns } from "./fallback.ts";
 import { createServer, type ServerDeps } from "./server.ts";
 import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
@@ -146,7 +147,7 @@ function serve(): void {
   // the dashboard's reflection, judge and embedding calls carry the "dashboard." purpose prefix, so the daily spend cap counts them
   const dashboardWorker = config.memory.enabled ? workerDeps(config, store, sink, runId, DASHBOARD_PURPOSE) : undefined;
   const deps: ServerDeps = {
-    config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event, runId,
+    config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event, runId, cooldowns: new Cooldowns(),
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   };

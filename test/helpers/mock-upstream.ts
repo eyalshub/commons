@@ -11,6 +11,7 @@ import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
 import { startReader, warmUp, type Reader } from "../../src/dashboard/reader.ts";
 import { errorBody } from "../../src/errors.ts";
 import { eventSink } from "../../src/events.ts";
+import type { Cooldowns } from "../../src/fallback.ts";
 import type { EmbedOf } from "../../src/memory/search.ts";
 import { MemoryStore, type MemoryInput } from "../../src/memory/store.ts";
 import type { WorkerDeps } from "../../src/memory/worker.ts";
@@ -26,6 +27,7 @@ export type MockOptions = {
   hold?: (body: Obj) => Promise<void> | undefined; // awaited after the first streamed frame
   onRequest?: ServerDeps["onRequest"];
   frames?: (frames: string[]) => string[]; // rewrites a streamed answer's frames (M6: a frame Commons cannot parse)
+  statusByModel?: Record<string, { status: number; headers?: Record<string, string> }>; // M7: this model answers that status instead of the line's; read per call
 };
 
 const JSON_HDR = { "content-type": "application/json" };
@@ -90,17 +92,19 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
       const openai = (req.url ?? "").includes("/chat/completions");
       const cache = simulateCache(prev.get(body.model), body);
       prev.set(body.model, body);
-      if ((req.url ?? "").endsWith("/count_tokens")) {
+      const over = opts.statusByModel?.[body.model];
+      const status = over?.status ?? line.response.status;
+      if ((req.url ?? "").endsWith("/count_tokens") && status === 200) {
         res.writeHead(200, JSON_HDR);
         send(JSON.stringify({ input_tokens: cache.input + cache.cache_read + cache.cache_write }));
         return res.end();
       }
-      const { status, content } = line.response;
+      const { content } = line.response;
       const blocks = openai && (content[0] as Obj | undefined)?.type !== undefined; // an Anthropic fixture line asked in OpenAI format
       const message: Obj = blocks ? messageOf(content as Obj[]) : ((content[0] as Obj) ?? {});
       const stopReason = blocks ? (FINISH[line.response.stopReason ?? ""] ?? line.response.stopReason) : line.response.stopReason;
       if (status !== 200) {
-        res.writeHead(status, JSON_HDR);
+        res.writeHead(status, { ...JSON_HDR, ...over?.headers });
         send(errorBody(openai ? "openai" : "anthropic", status, codeFor(status), `mock upstream answered ${status}`));
         return res.end();
       }
@@ -160,6 +164,8 @@ export async function startCommons(
     reader?: Reader; // M6 stage 3c: the dashboard's reader; by default a file db gets one, as serve does, and :memory: reads inline
     providers?: (mockUrl: string) => Config["providers"]; // M6.5: added to the two mock providers
     discovered?: DiscoveredSource; // M6.5: the catalog's discovered lists
+    routing?: Config["routing"]; // M7: default { fallback: true }
+    cooldowns?: Cooldowns; // M7: the test's own, pre-cooled
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -184,6 +190,7 @@ export async function startCommons(
     listen_extra: [],
     dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
     discovery: { refresh_hours: 6 },
+    routing: opts.routing ?? { fallback: true },
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
@@ -196,7 +203,7 @@ export async function startCommons(
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
-  const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest };
+  const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest, ...(opts.cooldowns ? { cooldowns: opts.cooldowns } : {}) };
   const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

@@ -13,6 +13,7 @@ import { requestEmbedOf } from "../src/context.ts";
 import { COMMONS_CONVERSATION } from "../src/llm.ts";
 import { renderCostTable, priceRequests } from "../src/cost.ts";
 import type { EmbedOf } from "../src/memory/search.ts";
+import { Cooldowns } from "../src/fallback.ts";
 
 type Obj = Record<string, any>;
 
@@ -816,4 +817,143 @@ test("require_token true: /p/openrouter/v1/models without a token → 401 like /
   const ok = await fetch(`${c.base}/p/openrouter/v1/models`, { headers: { authorization: "Bearer lc-token-0001" } });
   expect(ok.status).toBe(200);
   expect(c.mock.calls).toHaveLength(0);
+});
+
+// --- M7 Task 4: fallback on a tier alias, with a cooldown ---------------------------------------------------------
+
+const OA_BAL: ModelEntry = { name: "gpt-bal", provider: "openai", tier: "balanced" };
+const servedOf = (db: typeof c.db) => (db.prepare("select served_model from requests order by at, seq").all() as Obj[]).map((r) => r.served_model);
+const fallbackEvents = (x: Awaited<ReturnType<typeof startCommons>>) =>
+  x.events().filter((e) => e.kind === "fallback").map((e) => ({ code: e.code, request_id: e.request_id, conversation_id: e.conversation_id, json: JSON.parse(e.json) }));
+const called = (x: Awaited<ReturnType<typeof startCommons>>) => x.mock.calls.map((m) => (m.body as Obj).model);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("commons-auto on tier balanced with A (429, Retry-After 2) and B (200): served_model B, one fallback.rate_limited event {from A, to B, status 429}; conversation still bound to A; next request: no call to A, served by B, fallback.cooldown event; after 2 s A answers again", async () => {
+  const statusByModel: NonNullable<MockOptions["statusByModel"]> = { "claude-a": { status: 429, headers: { "retry-after": "2" } } };
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], statusByModel });
+  try {
+    const first = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(first.status).toBe(200);
+    expect((await first.json()).content[0].text).toBe("hello");
+    expect(called(a)).toEqual(["claude-a", "claude-b"]);
+    expect(servedOf(a.db)).toEqual(["claude-b"]);
+    expect(autoRows(a.db)[0]).toMatchObject({ requested_model: "commons-auto", served_model: "claude-b", switched_from: null });
+    const id = a.db.prepare("select id, conversation_id from requests").get() as Obj;
+    expect(fallbackEvents(a)).toEqual([{ code: "fallback.rate_limited", request_id: id.id, conversation_id: id.conversation_id, json: { from: "claude-a", to: "claude-b", status: 429, retry_after: "2", tier: "balanced" } }]);
+    expect(a.events().filter((e) => e.kind === "error")).toEqual([]); // the request succeeded: its row is not an error
+    expect(a.db.prepare("select bound_model from conversations where id = ?").get(id.conversation_id)).toEqual({ bound_model: "claude-a" });
+    expect(meta(a.db)[0]).toMatchObject({ route_source: "alias", provider_kind: "anthropic", translated: 0 });
+
+    const second = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(second.status).toBe(200);
+    await second.text();
+    expect(called(a)).toEqual(["claude-a", "claude-b", "claude-b"]);
+    expect(servedOf(a.db)).toEqual(["claude-b", "claude-b"]);
+    const ids = a.db.prepare("select id from requests order by at, seq").all() as Obj[];
+    expect(fallbackEvents(a)[1]).toEqual({ code: "fallback.cooldown", request_id: ids[1]!.id, conversation_id: id.conversation_id, json: { from: "claude-a", to: "claude-b", status: null, retry_after: null, tier: "balanced" } });
+    expect(a.db.prepare("select bound_model from conversations where id = ?").get(id.conversation_id)).toEqual({ bound_model: "claude-a" });
+
+    await sleep(2_100);
+    delete statusByModel["claude-a"];
+    const third = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(third.status).toBe(200);
+    await third.text();
+    expect(called(a)).toEqual(["claude-a", "claude-b", "claude-b", "claude-a"]);
+    expect(servedOf(a.db)).toEqual(["claude-b", "claude-b", "claude-a"]);
+    expect(fallbackEvents(a)).toHaveLength(2);
+  } finally {
+    await a.close();
+  }
+}, 10_000);
+
+test("a named catalog model and an alias with model: get no fallback on 429", async () => {
+  const a = await startCommons([line()], { aliases: { ...AUTO.aliases, "sonnet-a": { model: "claude-a" } }, models: [BAL("claude-a"), BAL("claude-b")], statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(a.base, body({ model: "claude-a" }))).status).toBe(429);
+    expect((await postTo(a.base, body({ model: "sonnet-a" }))).status).toBe(429);
+    expect((await postTo(a.base, body({ model: "commons-auto" }), "/p/anthropic/v1/messages")).status).toBe(429); // a provider's own URL is the user's call too
+    expect(called(a)).toEqual(["claude-a", "claude-a", "claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+    expect(a.events().map((e) => e.code)).toEqual(["upstream.http_429", "upstream.http_429", "upstream.http_429"]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("the only model of a tier: 429 passed through, no cooldown, no event", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a")], statusByModel: { "claude-a": { status: 429, headers: { "retry-after": "60" } } } });
+  try {
+    const res = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("60");
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(429);
+    expect(called(a)).toEqual(["claude-a", "claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+    expect(servedOf(a.db)).toEqual(["claude-a", "claude-a"]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("count_tokens on commons-auto: no fallback", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(a.base, body({ model: "commons-auto" }), "/v1/messages/count_tokens")).status).toBe(429);
+    expect(called(a)).toEqual(["claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(200); // not cooled: the messages call goes to A first
+    expect(called(a)[1]).toBe("claude-a");
+  } finally {
+    await a.close();
+  }
+});
+
+test("all candidates cool: the bound model is called anyway (no event of kind cooldown)", async () => {
+  const cooldowns = new Cooldowns();
+  cooldowns.coolDown("claude-a", "60");
+  cooldowns.coolDown("claude-b", "60");
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], cooldowns });
+  try {
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(200);
+    expect(called(a)).toEqual(["claude-a"]);
+    expect(servedOf(a.db)).toEqual(["claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("agent mode (no profile), tier balanced = A (anthropic, 429) + B (openai kind): no fallback, the 429 passes through, no cooldown, no event; the same catalog through a chat profile falls back to B, translated", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), OA_BAL], clients: CHAT_CLIENTS, statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(429);
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(429);
+    expect(called(a)).toEqual(["claude-a", "claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+
+    const chat = await fetch(`${a.base}/v1/messages`, { method: "POST", headers: LC, body: JSON.stringify(body({ model: "commons-auto" })) });
+    expect(chat.status).toBe(200);
+    expect((await chat.json()).content[0].text).toBe("hello");
+    expect(called(a)).toEqual(["claude-a", "claude-a", "claude-a", "gpt-bal"]);
+    expect(a.mock.calls[3]!.url).toContain("/chat/completions");
+    expect(servedOf(a.db)).toEqual(["claude-a", "claude-a", "gpt-bal"]);
+    expect(meta(a.db)[2]).toMatchObject({ profile: "librechat", translated: 1, provider_kind: "openai", route_source: "alias" });
+    expect(fallbackEvents(a)).toEqual([expect.objectContaining({ code: "fallback.rate_limited", json: { from: "claude-a", to: "gpt-bal", status: 429, retry_after: null, tier: "balanced" } })]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("routing.fallback false: A 429 passed through, no cooldown, no event, one call", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], routing: { fallback: false }, statusByModel: { "claude-a": { status: 429, headers: { "retry-after": "60" } } } });
+  try {
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(429);
+    expect(called(a)).toEqual(["claude-a"]);
+    expect((await postTo(a.base, body({ model: "commons-auto" }))).status).toBe(429);
+    expect(called(a)).toEqual(["claude-a", "claude-a"]);
+    expect(fallbackEvents(a)).toEqual([]);
+    expect(a.events().map((e) => e.kind)).toEqual(["error", "error"]);
+  } finally {
+    await a.close();
+  }
 });

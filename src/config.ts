@@ -33,6 +33,7 @@ export type Config = {
   listen_extra: string[]; // always []: a non-empty list is refused (Stage 0: a container reaches 127.0.0.1)
   dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
   discovery: { refresh_hours: number }; // default 6 (M6.5)
+  routing: { fallback: boolean }; // default true (M7 D2): one fallback on the tier of an alias with `pick`
 };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
 export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
@@ -109,6 +110,7 @@ const schema = z
       .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
       .default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
+    routing: z.object({ fallback: z.boolean().default(true) }).default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>
@@ -230,5 +232,8 @@ memory:
 trajectory:
   store_bodies: full      # full | delta | none
   mask_secrets: true
+
+routing:
+  fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
 `;
 }

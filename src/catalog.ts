@@ -1,4 +1,4 @@
-import type { Config, ModelEntry, Price, Provider } from "./config.ts";
+import type { Config, ModelEntry, Price, Provider, Tier } from "./config.ts";
 import type { Discovery } from "./discovery.ts";
 
 export type Format = "anthropic" | "openai";
@@ -65,6 +65,24 @@ export class Catalog {
     if (Object.hasOwn(aliases, name)) return this.resolve(name, format);
     const entry = models.find((m) => m.name === name && m.provider === providerName);
     return { requested: name, model: name, providerName, provider: providers[providerName]!, entry, source: entry ? "catalog" : "passthrough" };
+  }
+
+  /** The tier when `name` is an alias with `pick` (M7 fallback: a tier alias may be swapped); undefined for a catalog name, a passthrough, or an alias with `model:`. */
+  aliasPick(name: string): Tier | undefined {
+    const alias = this.config.aliases[name];
+    return alias && !alias.model ? alias.pick : undefined;
+  }
+
+  /**
+   * The yaml catalog models of `tier` in file order, as `resolve` would give them (source "alias"): openai-format clients get openai-kind providers only;
+   * with `kind`, that provider kind only (agent mode). Discovered models have no tier and are never candidates.
+   */
+  ofTier(tier: Tier, format: Format, kind?: Provider["kind"]): Resolved[] {
+    const { models, providers } = this.config;
+    const want = kind ?? (format === "openai" ? "openai" : undefined);
+    return models
+      .filter((m) => m.tier === tier && (want === undefined || providers[m.provider]?.kind === want))
+      .map((m) => ({ requested: m.name, model: m.name, providerName: m.provider, provider: providers[m.provider]!, entry: m, source: "alias" as const }));
   }
 
   /** A provider's catalog entries in file order (the featured set), then its discovered ids not already listed, A→Z (G3). */

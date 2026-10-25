@@ -1,4 +1,5 @@
 import type { Format, Resolved } from "./catalog.ts";
+import { reasonOf, type Attempt } from "./fallback.ts";
 import type { TypedError, Usage } from "./record.ts";
 import { sseEvents } from "./sse.ts";
 import { toAnthropicError, toAnthropicMessage } from "./translate/anthropic.ts";
@@ -13,6 +14,7 @@ export type UpstreamRequest = {
   headers: Record<string, string>;
   signal: AbortSignal;
   endpoint?: "messages" | "count_tokens"; // anthropic only; default messages
+  fallback?: Resolved; // M7: tried once when `resolved` fails before its first byte (429, 5xx, no connection); never after
 };
 
 export type Captured = {
@@ -21,7 +23,9 @@ export type Captured = {
   summary: ResponseSummary;
   usage: Usage;
   costUsd: number | null;
+  servedModel: string; // the model of the attempt that answered
   servedProvider: string;
+  attempts: Attempt[]; // the failed first attempt, when the fallback ran
   firstByteMs: number | null;
   responseBody: unknown | null;
   error: TypedError | null;
@@ -149,17 +153,34 @@ function assembler(kind: Format) {
   };
 }
 
+/**
+ * One upstream call for `req.resolved`, the response streamed to `sink`. With `req.fallback`, a first attempt that fails before its first byte
+ * (reasonOf ≠ null, client not aborted) is drained and the same path runs once more for the fallback; the client is headed only after that decision.
+ */
 export async function forward(req: UpstreamRequest, sink: Sink): Promise<Captured> {
+  const t0 = Date.now();
+  const first = await attempt(req, sink, t0, req.fallback !== undefined);
+  if ("reason" in first) {
+    const cap = (await attempt({ ...req, resolved: req.fallback! }, sink, t0, false)) as Captured;
+    cap.attempts = [first];
+    return cap;
+  }
+  return first;
+}
+
+/** The call for `req.resolved`; with `mayFallBack`, a fallback-class failure returns the Attempt instead of answering the client. */
+async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack: boolean): Promise<Captured | Attempt> {
   const kind = req.resolved.provider.kind;
   const stream = req.body.stream === true;
   const translated = translating(req);
   const clientModel = req.body.model as string;
   const cap: Captured = {
     status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
-    servedProvider: req.resolved.providerName, firstByteMs: null, responseBody: null, error: null, parseFault: null,
+    servedModel: req.resolved.model, servedProvider: req.resolved.providerName, attempts: [], firstByteMs: null, responseBody: null, error: null, parseFault: null,
     translated, droppedFields: [],
   };
-  const t0 = Date.now();
+  const failed = (status: number | null, retryAfter: string | null): Attempt =>
+    ({ model: req.resolved.model, provider: req.resolved.providerName, reason: reasonOf(status, status === null)!, status, retryAfter, ms: Date.now() - t0 });
   let headed = false;
   const head = (status: number, headers: Record<string, string>) => { headed = true; sink.writeHead(status, headers); };
   const fault = () => { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; };
@@ -167,6 +188,10 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
   try {
     const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: req.signal });
     cap.status = res.status;
+    if (mayFallBack && reasonOf(res.status, false) && !aborted()) {
+      await res.arrayBuffer().catch(() => undefined); // the failed body is drained, never sent
+      return failed(res.status, res.headers.get("retry-after"));
+    }
     const outHeaders: Record<string, string> = {};
     for (const name of ["content-type", "retry-after", "request-id", "x-request-id"]) { const v = res.headers.get(name); if (v) outHeaders[name] = v; }
     const isSse = stream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream");
@@ -219,6 +244,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
       }
     }
   } catch (e) {
+    if (mayFallBack && cap.status === 0 && !aborted()) return failed(null, null); // the fetch itself threw: nothing was headed
     cap.error = aborted() ?? { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: e instanceof Error ? e.message : String(e) };
     if (!headed && !aborted()) {
       if (cap.status === 0) cap.status = 502;

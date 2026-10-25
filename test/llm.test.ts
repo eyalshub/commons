@@ -91,7 +91,7 @@ function config(): Config {
     defaults: { anthropic: "anthropic", openai: "openai" },
     memory: { enabled: true, quiet_minutes: 15, judge_model: "claude-haiku-4-5", reflection_model: "claude-haiku-4-5", embedding: { provider: "openai", model: "text-embedding-3-small" }, max_memories_per_pass: 5, inject_limit: 5, withheld_tools: [] },
     trajectory: { store_bodies: "full", mask_secrets: true },
-    clients: {}, require_token: false, timezone: "UTC", listen_extra: [], dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 }, discovery: { refresh_hours: 6 },
+    clients: {}, require_token: false, timezone: "UTC", listen_extra: [], dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 }, discovery: { refresh_hours: 6 }, routing: { fallback: true },
   };
 }
 

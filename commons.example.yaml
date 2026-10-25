@@ -34,3 +34,6 @@ memory:
 trajectory:
   store_bodies: full      # full | delta | none
   mask_secrets: true
+
+routing:
+  fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection

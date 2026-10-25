@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import type { Dashboard } from "./dashboard/http.ts";
 import { errorBody } from "./errors.ts";
+import { Cooldowns, pickFallback } from "./fallback.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
 import { firstPersonText, identify, type Identity } from "./identity.ts";
@@ -22,6 +23,7 @@ export type ServerDeps = {
   onRequest?: (status: number, rec: RequestRecord) => void;
   dashboard?: Dashboard; // /_commons/, mounted only by serve on its 127.0.0.1 listener (M6 §10.1)
   runId?: string; // the engine run whose price snapshot gains each used discovered price (M6.5 C3)
+  cooldowns?: Cooldowns; // M7: the per-model cooldown; serve builds one, tests pass their own
 };
 
 const BODY_LIMIT = 20 * 1024 * 1024;
@@ -198,6 +200,19 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (format === "openai" && kind === "anthropic") return refuse(format, 400, "format_unsupported", `${body.model} is served by an anthropic provider; OpenAI clients are not translated`, identity.conversationId);
   if (endpoint === "count_tokens" && kind === "openai") return refuse(format, 404, "not_found_error", `count_tokens is not available for ${body.model}: its provider is openai-kind`, identity.conversationId);
 
+  // 3b. fallback (M7 §8): only a tier alias (pick:), not on a provider's own URL and not count_tokens; agent mode stays on the provider kind.
+  // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
+  const cool = (deps.cooldowns ??= new Cooldowns());
+  const tier = deps.config.routing.fallback && scope === undefined && endpoint !== "count_tokens" ? deps.catalog.aliasPick(body.model) : undefined;
+  const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind) : [];
+  let fallback: Resolved | undefined;
+  let skipped: Resolved | undefined;
+  if (tier) {
+    const alt = pickFallback(all, resolved.model, cool);
+    if (alt && cool.isCool(resolved.model)) [skipped, resolved] = [resolved, alt];
+    else fallback = alt;
+  }
+
   // 4. context: memory blocks go into user messages of the forwarded copy only; the record keeps the client's body
   let ctx: ContextResult | undefined;
   if (deps.config.memory.enabled && deps.context && !side) {
@@ -222,17 +237,18 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
   const commonsMs = Math.ceil(since(arrival));
-  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages" }, res);
+  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback }, res);
+  const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
   const rec: RequestRecord = {
     identity, at: new Date(t0).toISOString(), endpoint, origin: "client", ...(side ? { purpose: "side" } : {}),
-    requestedModel: body.model, servedModel: resolved.model, servedProvider: captured.servedProvider, stream: captured.stream,
+    requestedModel: body.model, servedModel: captured.servedModel, servedProvider: captured.servedProvider, stream: captured.stream,
     requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
     meta: {
-      profile: matched?.name ?? null, identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: kind,
+      profile: matched?.name ?? null, identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: served.provider.kind,
       translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
       commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null, lostRace: ctx?.lostRace ?? false,
       uiMemory: !!chat && uiMemory(body, format),
@@ -257,13 +273,19 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     log(typed(e, "record.turn_failed"), ids);
   }
   // a used discovered price joins this run's snapshot (C3), also for a catalog entry with no yaml price; an existing key never changes
-  const price = deps.runId ? deps.catalog.price(resolved.model, resolved.providerName) : undefined;
+  const price = deps.runId ? deps.catalog.price(served.model, served.providerName) : undefined;
   if (price) {
     try {
       addRunPrice(deps.store.db, deps.runId!, resolved.model, price);
     } catch (e) {
       log({ code: "record.price_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) }, ids);
     }
+  }
+  // M7 §8: one event per attempt that did not answer, on the request's row; a failed model is cooled only when the tier has another candidate
+  if (skipped) deps.event?.({ kind: "fallback", code: "fallback.cooldown", ...ids, json: { from: skipped.model, to: resolved.model, status: null, retry_after: null, tier } });
+  for (const a of captured.attempts) {
+    if (all.length > 1) cool.coolDown(a.model, a.retryAfter);
+    deps.event?.({ kind: "fallback", code: `fallback.${a.reason}`, ...ids, json: { from: a.model, to: captured.servedModel, status: a.status, retry_after: a.retryAfter, tier } });
   }
   if (captured.error) log(captured.error, ids);
   if (captured.parseFault) log(captured.parseFault, ids);
