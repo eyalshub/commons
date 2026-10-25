@@ -33,6 +33,12 @@ M6 stage 1b (Tasks 4, 6):
 - `buildTranscript(db, conversationId, afterTurn, toTurn?)` — through `toTurn` when given (dry runs over a fixed range); unchanged without it.
 - `promptHash(system): string` — sha256 hex of the reflection system prompt.
 - `ReflectDeps.ask(conversationId, system, user, runId)` and `saveDeps(conversationId, runId)`: `cli.ts` binds the run id into the own-call deps (`request_meta.reflection_run_id` on the reflection, judge and embedding rows) and the save deps (`source: "reflection"`, `reflectionRunId`, `onDecision` writing `save_decisions`).
+M7 Stage 2 (Task 3; spec §5):
+
+- `type Transcript` gains `withheld: { count: number; names: string[] }`: the number of `tool_calls` rows whose result was withheld, and their distinct names in first-seen order (`{ count: 0, names: [] }` when none).
+- `buildTranscript(db, conversationId, afterTurn, toTurn?, withheldTools: string[] = [])`: a row whose `name` is in `withheldTools` (exact, case-sensitive `includes`) renders as `TOOL <name>: [result withheld: web content]` (`WITHHELD_LINE`) and counts in `withheld`; the row itself is untouched (the dashboard and `rebuild` still show `result_text`). Without the list nothing changes.
+- `ReflectDeps` gains `withheldTools: string[]` (`memory.withheld_tools`; required) and `event?: (e: EventInput) => void` (`eventSink().event`). `reflectConversation` passes the list to `buildTranscript` and, after the run-row transaction commits, when `withheld.count > 0`, emits one `{ kind: "reflection", code: "reflection.results_withheld", refId: run.id, conversationId, json: { count, names } }`; nothing when the list is empty or no listed tool ran. `cli.ts` `workerDeps` passes `config.memory.withheld_tools` and `sink.event`; `eval.ts` `dryRun` passes `deps.withheldTools` to `buildTranscript`, so a dry run sees the same transcript a run does.
+
 - `Parsed` ok gains `invalidItems: { item, reason }[]` (non-enumerable; `invalid` is its length; the reason is zod's issues, `path: message`, joined by `; `). Each invalid item is a decision `invalid` with `reflection.invalid_item` and the run id, written before the saves.
 - Each run writes `reflection_run_meta(reflection_run_id, prompt_hash, raw_reply_path)` in the run row's transaction.
 - See `evidence.md` §3 for the two pinned names kept at M3's (`ref_` ids, the first raw reply file's name).
@@ -59,6 +65,7 @@ Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memo
 ## 5. Known limits
 
 - **Finding the JSON:** the object around each `"memories"` text is tried in order, so prose mentioning `"memories"` or an earlier `{"memories":"none"}` does not hide the real object. The candidate is the nearest `{` before the key, so a `memories` key nested in another object (`{"result":{"memories":[…]}}`) is found through its inner object. When no candidate holds an array, the fallback (first `{` to last `}`) fails if the prose has other braces too; the retry nudge is the remedy.
+- **A web tool under a name not in `memory.withheld_tools` is not withheld** (M7 Task 3): matching is exact and case-sensitive, so `Search_Web` or an MCP tool (`mcp__<server>__<tool>`) keeps its result until its exact name is added; nothing in the transcript marks it as web text. Tool results were already cut to 300 characters by `turns.ts`, so what the guard closes is the first 300 characters of a listed tool's result, never a whole page. The event fires also when the run itself failed (`call`, `parse`), since the transcript was built either way.
 - **The head/tail cut is by character**, so it can split a line or a surrogate pair; the `…` marker shows where.
 - **OpenAI replies whose `message.content` is an array of parts** give no ASSISTANT line (only a string content is read). Stored M1 bodies are assembled non-stream shapes, where it is a string.
 - **Only assistant text reaches the transcript**: tool-call arguments (`tool_calls.arguments_json`) are not included, only the tool's name and result.
