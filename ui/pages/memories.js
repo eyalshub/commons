@@ -80,9 +80,12 @@ export class Preview extends Dialog {
       const q = String(f.get("q") ?? "");
       const project = String(f.get("project") ?? "").trim();
       this.setState({ q, project, step: "confirm", error: null, est: null, estError: null });
-      get("estimate", { action: "preview", body: JSON.stringify({ q, ...(project ? { project } : {}) }) }).then((est) => this.setState({ est }), (err) => this.setState({ estError: err }));
+      void this.ask("preview", { q, ...(project ? { project } : {}) });
     };
-    this.cancel = () => this.setState({ step: "form", error: null, busy: false });
+    this.cancel = () => {
+      this.asked = null;
+      this.setState({ step: "form", error: null, busy: false });
+    };
     this.escape = onEscape(this.cancel);
     this.run = async () => {
       this.setState({ busy: true, error: null });

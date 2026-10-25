@@ -438,3 +438,137 @@ describe("memory pages", () => {
     expect(actionRequest("flag", "m1", { label: "memory_wrong", note: "" })).toEqual({ path: "annotations", body: { target_kind: "memory", target_id: "m1", label: "memory_wrong" } });
   });
 });
+
+import { vi } from "vitest";
+import { FLAG_LABELS, SPENDING } from "../ui/pages/memory.js";
+import { maintenanceTable, outcomeOf as runOutcome, parkedTable, runDecisionTable, runQuery, runTable } from "../ui/pages/reflection.js";
+import { costSeries, costTable, priceTable, unknownTable } from "../ui/pages/cost.js";
+import { aliasTable, bindingTable, catalogTable, compareTable, groupTable, statsTable } from "../ui/pages/models.js";
+import { errorTable, sampleTable, trendSeries } from "../ui/pages/errors.js";
+
+describe("stage 6 pages", () => {
+  const T = "2026-10-25T10:00:00.000Z";
+
+  test("stage 6 actions: each POST as the pages build it, the spending ones priced by GET estimate, flags by target kind", () => {
+    expect(actionRequest("run", "cv1", {})).toEqual({ path: "reflection/run", body: { conversation_id: "cv1" } });
+    expect(actionRequest("run", null, { conversation_id: "cv2" })).toEqual({ path: "reflection/run", body: { conversation_id: "cv2" } });
+    expect(actionRequest("dry_run", "cv1", { from_turn: "2", to_turn: "" })).toEqual({ path: "reflection/dry-run", body: { conversation_id: "cv1", from_turn: 2 } });
+    expect(actionRequest("compare", "rq1", { models: "claude-haiku-4-5, gpt-5-codex  x", body: "forwarded", annotation_id: "" })).toEqual({ path: "compare", body: { request_id: "rq1", models: ["claude-haiku-4-5", "gpt-5-codex", "x"], body: "forwarded" } });
+    expect(actionRequest("compare", null, { request_id: "rq2", models: "m", annotation_id: "an_1" }).body).toEqual({ request_id: "rq2", models: ["m"], body: "client", annotation_id: "an_1" });
+    expect(actionRequest("eval", "an_1", {})).toEqual({ path: "eval", body: { annotation_ids: ["an_1"] } });
+    expect(actionRequest("eval", null, { status: "resolved" })).toEqual({ path: "eval", body: { status: "resolved" } });
+    expect(actionRequest("resolve", "an_1", { status: "wont_fix", resolution: "" })).toEqual({ path: "annotations/an_1/resolve", body: { status: "wont_fix" } });
+    expect(actionRequest("flag", "rq1", { label: "missed_memory", ref_id: "mem_1", note: "should have come" }, "request")).toEqual({
+      path: "annotations", body: { target_kind: "request", target_id: "rq1", label: "missed_memory", ref_id: "mem_1", note: "should have come" },
+    });
+    expect(actionRequest("flag", "m1", { label: "memory_wrong" }).body.target_kind).toBe("memory");
+    for (const a of ["run", "dry_run", "compare", "eval"]) expect(SPENDING.has(a)).toBe(true);
+    expect(FLAG_LABELS.request).toContain("memory_baseline");
+    expect(Object.keys(FLAG_LABELS).sort()).toEqual(["conversation", "memory", "reflection_run", "request", "turn"]);
+    // each says what happens and which models it may call; dry-run saves nothing
+    expect(confirmText("run", { id: "cv1", input: {} })).toMatch(/cv1.*reflection model.*judge.*maintenance/);
+    expect(confirmText("dry_run", { id: "cv1", input: { from_turn: "2", to_turn: "4" } })).toMatch(/turns 2 to 4 of conversation cv1.*saves nothing/);
+    expect(confirmText("compare", { id: "rq1", input: { models: "a, b", body: "forwarded", annotation_id: "an_1" } })).toMatch(/rebuilt forwarded body.*rq1 to a, b.*flag an_1/);
+    expect(confirmText("eval", { id: null, input: { status: "open" } })).toMatch(/every open flag.*memory_baseline by two calls/);
+    expect(confirmText("flag", { id: "rq1", kind: "reflection_run", input: { label: "other" } })).toMatch(/on this reflection run/);
+    expect(confirmText("resolve", { id: "an_1", input: { status: "resolved", resolution: "fixed" } })).toMatch(/Undo/);
+  });
+
+  test("a late estimate reply never lands on a cancelled and reopened dialog: only the latest ask's reply is shown", async () => {
+    const replies: ((v: unknown) => void)[] = [];
+    vi.stubGlobal("fetch", () => new Promise((ok) => replies.push(ok)));
+    try {
+      const act = new Act({ action: "compare", id: "rq1", onDone: () => {} });
+      act.setState = ((p: any) => Object.assign(act.state, typeof p === "function" ? p(act.state) : p)) as never;
+      const answer = (est: unknown) => ({ ok: true, json: async () => est });
+      const settle = () => new Promise((r) => setTimeout(r, 0));
+      act.check({ models: "a" });
+      act.close();
+      act.check({ models: "b" });
+      expect(replies).toHaveLength(2);
+      replies[0]!(answer({ parts: [], total_usd: 1, spent_today: 0, cap: 1, refusal: null, which: "a" }));
+      await settle();
+      expect(act.state.est).toBeNull();
+      replies[1]!(answer({ parts: [], total_usd: 2, spent_today: 0, cap: 1, refusal: null, which: "b" }));
+      await settle();
+      expect(act.state.est.which).toBe("b");
+      // cancelled with nothing reopened: the reply is dropped too
+      act.close();
+      act.check({ models: "c" });
+      act.close();
+      replies[2]!(answer({ which: "c" }));
+      await settle();
+      expect(act.state.est).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("reflection models: runs with outcome (failure, partial, ok), usage and links; parked; maintenance; a run's decisions", () => {
+    const run = { id: "ref1", conversation_id: "cv1", at: T, from_turn: 1, to_turn: 3, memories_returned: 3, saved: 1, unchanged: 1, failed: 1, failure: null, partial: true, model: "claude-haiku-4-5", usage_input: 1000, usage_output: null, ms: 2000, prompt_hash: "abc" };
+    const runs = [run, { ...run, id: "ref2", failure: "parse", partial: false }, { ...run, id: "ref3", failed: 0, partial: false }];
+    const t = runTable(runs, "UTC");
+    expect(t.rows[0]!.href).toBe("#/reflection/ref1");
+    expect(cells(t.rows[0])).toEqual(["2026-10-25 10:00", "cv1", "1–3", "3", "1", "1", "1", "partial", "claude-haiku-4-5", "1,000 / —", "2,000 ms", "abc"]);
+    expect(runs.map(runOutcome)).toEqual(["partial", "parse", "ok"]);
+    expect(t.rows.map((r) => r.cls)).toEqual(["warn", "warn", undefined]);
+    expect(t.rows[0]!.cells[1]).toEqual({ text: "cv1", href: "#/conversations/cv1" });
+    expect(runQuery({ failure: "parse", cursor: "c" })).toEqual({ failure: "parse", cursor: "c", limit: 50 });
+    expect(cells(parkedTable([{ id: "cv9", project: null, last_failure: "save", reflected_through: 4, last_at: T }], "UTC").rows[0])).toEqual(["cv9", "—", "save", "4", "2026-10-25 10:00"]);
+    const m = maintenanceTable([{ id: "e1", at: T, code: "maintenance.failed", ref_id: "mem1", message: "locked", json: null }], "UTC");
+    expect(m.rows[0]!.cls).toBe("warn");
+    expect(m.rows[0]!.cells[2]).toEqual({ text: "mem1", href: "#/memories/mem1" });
+    expect(parkedTable([], "UTC").empty).toMatch(/Run now/);
+    const d = runDecisionTable([{ id: "sd1", at: T, memory_id: "mem1", outcome: "created", relationship: "distinct", judge: "distinct", judge_ms: 30, candidates: 2, best_json: null, error_code: null }], "UTC");
+    expect(cells(d.rows[0])).toEqual(["2026-10-25 10:00", "mem1", "created", "distinct", "distinct", "30 ms", "2", "—", "—"]);
+  });
+
+  test("cost models: groups with the total beside unknown rows (never $0), unknown rows with the reason, prices per engine run, the chart's series", () => {
+    const groups = [{ key: "claude-haiku-4-5", agent: 0.5, side: 0, overhead: 0.0012345, unknown_rows: 0, total: 0.5012345, reported: 0.5, priced: 0.0012345 }, { key: "mystery", agent: 0, side: 0, overhead: 0, unknown_rows: 3, total: 0, reported: 0, priced: 0 }];
+    const t = costTable(groups, "model");
+    expect(t.columns).toEqual(["Model", "Agent", "Side", "Overhead", "Total", "Reported", "Priced", "Unknown rows"]);
+    expect(cells(t.rows[0])).toEqual(["claude-haiku-4-5", "$0.50", "$0.00", "$0.001235", "$0.50", "$0.50", "$0.001235", "0"]);
+    expect(cells(t.rows[1])[4]).toBe("unknown (3 rows)");
+    const u = unknownTable([{ request_id: "rq1", conversation_id: "cv1", at: T, model: "mystery", reason: "no_price" }, { request_id: "rq2", conversation_id: "cv1", at: T, model: "m", reason: "null_usage" }], "UTC");
+    expect(u.rows.map((r) => cells(r)[3])).toEqual(["no price for the model", "usage not reported"]);
+    expect(u.rows[0]!.href).toBe("#/conversations/cv1");
+    const p = priceTable([{ id: "run_a", version: "0.1.0", started_at: T, prices: { "claude-haiku-4-5": { in: 1, out: 5, cache_read: 0.1 } } }], "UTC");
+    expect(cells(p.rows[0])).toEqual(["run_a", "0.1.0", "2026-10-25 10:00", "claude-haiku-4-5", "$1", "$5", "$0.1", "—"]);
+    const day = costSeries({ group: "day", range: { from: "2026-10-23", to: "2026-10-25" }, groups: [{ key: "2026-10-24", agent: 1, side: 2, overhead: 3 }] });
+    expect(day).toEqual({ labels: ["2026-10-23", "2026-10-24", "2026-10-25"], series: [{ name: "agent", values: [0, 1, 0] }, { name: "side", values: [0, 2, 0] }, { name: "overhead", values: [0, 3, 0] }] });
+    expect(costSeries({ group: "model", range: { from: "x", to: "x" }, groups }).labels).toEqual(["claude-haiku-4-5", "mystery"]);
+  });
+
+  test("models models: catalog with prices and aliases, aliases, bindings, latency per model and provider, compare groups side by side", () => {
+    const aliases = { sonnet: { model: "claude-sonnet-4-5" }, fast: { pick: "fast" } };
+    const c = catalogTable([{ name: "claude-sonnet-4-5", provider: "anthropic", kind: "anthropic", tier: "code", price: { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 } }, { name: "local", provider: "ollama", kind: null, tier: "code", price: null }], aliases);
+    expect(cells(c.rows[0])).toEqual(["claude-sonnet-4-5", "anthropic", "anthropic", "code", "$3", "$15", "$0.3", "$3.75", "sonnet"]);
+    expect(cells(c.rows[1]).slice(2)).toEqual(["—", "code", "—", "—", "—", "—", "—"]);
+    expect(aliasTable(aliases).rows.map(cells)).toEqual([["sonnet", "claude-sonnet-4-5"], ["fast", "the fast tier's pick"]]);
+    expect(bindingTable([{ conversation_id: "cv1", bound_model: "m", bound_at: T }], "UTC").rows[0]!.href).toBe("#/conversations/cv1");
+    const s = statsTable([{ model: "m", provider: "p", requests: 10, errors: 1, error_rate: 0.1, switches: 2, translated: 3, native: 7, ttfb_ms_p50: 100, ttfb_ms_p95: null, duration_ms_p95: 900 }]);
+    expect(cells(s.rows[0])).toEqual(["m", "p", "10", "1", "10.0%", "2", "7", "3", "100 ms", "—", "900 ms"]);
+    expect(s.rows[0]!.cls).toBe("warn");
+    expect(groupTable([{ id: "cmp_1", requests: 2, first_at: T }], "UTC").rows[0]!.href).toBe("#/models/cmp_1");
+    const side = compareTable([
+      { id: "rq1", requested_model: "a", served_model: "a", served_provider: "p", ok: true, usage_input: 10, usage_output: 5, cache_read: null, cache_write: null, cost: null, cost_unknown_reason: "no_price", first_byte_ms: 50, duration_ms: 90, stop_reason: "end_turn" },
+      { id: "rq2", requested_model: "b", served_model: "b", served_provider: "q", ok: false, error: { code: "upstream.http_529" }, cost: 0.02, duration_ms: 10 },
+    ]);
+    expect(side.columns).toEqual(["", "a", "b"]);
+    expect(side.rows.find((r) => r.key === "Cost")!.cells).toEqual(["Cost", "unknown (no price)", "$0.02"]);
+    expect(side.rows.find((r) => r.key === "Outcome")!.cells).toEqual(["Outcome", "ok", "upstream.http_529"]);
+  });
+
+  test("errors models: groups by code, owner and retry with first and last seen and the per-day counts; the trend's six largest; samples", () => {
+    const range = { from: "2026-10-23", to: "2026-10-25" };
+    const g = { code: "upstream.http_529", kind: "error", owner: "provider", retry: "unknown", count: 3, first_seen: "2026-09-01T00:00:00.000Z", last_at: T, by_day: { "2026-10-23": 1, "2026-10-25": 2 }, samples: [{ at: T, conversation_id: "cv1", request_id: "rq1", message: "overloaded" }] };
+    const t = errorTable([g], range, "UTC");
+    expect(cells(t.rows[0])).toEqual(["upstream.http_529", "error", "provider", "unknown", "3", "2026-09-01 00:00", "2026-10-25 10:00", "1 · 0 · 2"]);
+    const groups = Array.from({ length: 8 }, (_, i) => ({ ...g, code: `c${i}` }));
+    const trend = trendSeries(groups, range);
+    expect(trend.series).toHaveLength(6);
+    expect(trend.series[0]).toEqual({ name: "c0 (provider)", values: [1, 0, 2] });
+    expect(sampleTable(g.samples, "UTC").rows[0]!.href).toBe("#/conversations/cv1");
+  });
+
+});

@@ -7,6 +7,9 @@ import { get, href } from "../lib/api.js";
 import { link } from "../lib/url.js";
 import { money, ms, num, when } from "../lib/format.js";
 import { bodyView, jsonView } from "../lib/json-view.js";
+import { Act } from "./memory.js";
+
+const quiet = () => {}; // an action's answer stays in its panel; the timeline is not reloaded under the reader
 
 /**
  * Pages of `conversations/:id` as one timeline: a turn split across pages is one turn; requests, tool calls appended; `next` from the last page.
@@ -92,6 +95,10 @@ export function requestView(r, tz) {
     ])}
     ${r.error ? html`<p class="error">${`${r.error.code} · owner ${r.error.owner ?? "unknown"}${r.error.retry ? " · retryable" : ""}: `}<span dir="auto">${r.error.message ?? ""}</span></p>` : null}
     ${r.context_items?.length ? html`<h4>Context candidates</h4>${candidates(r.context_items)}` : null}
+    <div class="actions row">
+      <${Act} action="flag" id=${r.id} kind="request" onDone=${quiet} />
+      <${Act} action="compare" id=${r.id} defaults=${{ models: r.served_model ?? "" }} onDone=${quiet} />
+    </div>
     <${RequestBodies} id=${r.id} tz=${tz} />
   </div></details>`;
 }
@@ -208,11 +215,16 @@ export class Conversation extends Component {
     return html`<p><a href=${link("conversations")}>← Conversations</a></p>
       <h1 dir="auto">${d.conversation.id}</h1>
       ${header(d.conversation, tz)}
+      <div class="actions row">
+        <${Act} action="flag" id=${d.conversation.id} kind="conversation" onDone=${quiet} />
+        <${Act} action="run" id=${d.conversation.id} onDone=${quiet} />
+      </div>
       <h2>Timeline</h2>
       ${d.turns.length || d.unturned.length ? null : empty("No request recorded in this conversation yet.")}
       ${d.turns.map((t) => html`<section class="turn">
         <h3>${`Turn ${t.idx}`} <span class="tag">${t.status}</span></h3>
         <p class="prompt" dir="auto">${t.prompt_text ?? ""}</p>
+        <div class="actions row"><${Act} action="flag" id=${t.id} kind="turn" onDone=${quiet} /></div>
         ${t.requests.map((/** @type {any} */ r) => requestView(r, tz))}
       </section>`)}
       ${d.unturned.length ? html`<section class="turn"><h3>Outside turns</h3><p class="muted">Side calls, Commons' own calls, count_tokens and failed requests.</p>${d.unturned.map((r) => requestView(r, tz))}</section>` : null}

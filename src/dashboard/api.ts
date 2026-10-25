@@ -146,6 +146,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     get("/memories/:id", ({ id }) => found(q.memoryDetail(db(), id!), `memory ${id}`)),
     get("/reflection/runs", (_, query) => q.listReflectionRuns(db(), parse(z.object({ failure: z.enum(["parse", "save", "call", "partial", "none"]).optional(), cursor, limit }), query))),
     get("/reflection/runs/:id", ({ id }) => found(q.reflectionRunDetail(db(), id!), `reflection run ${id}`)),
+    get("/reflection/status", () => q.reflectionStatus(db())),
     get("/cost", (_, query) => {
       const p = parse(z.object({ range, tz, group: z.enum(["day", "model", "provider", "profile", "project", "purpose"]).default("day") }), query);
       return q.cost(db(), q.rangeWindow(p.range, p.tz), p.group);
@@ -160,7 +161,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       return q.errors(db(), q.rangeWindow(p.range, p.tz));
     }),
     get("/annotations", (_, query) =>
-      q.listAnnotations(db(), parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text, target_kind: text, cursor, limit }), query)),
+      q.listAnnotations(db(), parse(z.object({ id: text, status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text, target_kind: text, cursor, limit }), query)),
     ),
     get("/annotations/export.jsonl", (_, query) => {
       const p = parse(z.object({ status: z.enum(["open", "resolved", "wont_fix"]).optional(), label: text }), query);

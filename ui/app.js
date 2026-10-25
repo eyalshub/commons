@@ -10,11 +10,15 @@ import { Conversations } from "./pages/conversations.js";
 import { Conversation } from "./pages/conversation.js";
 import { Memories } from "./pages/memories.js";
 import { Memory } from "./pages/memory.js";
+import { Reflection } from "./pages/reflection.js";
+import { Cost } from "./pages/cost.js";
+import { Models } from "./pages/models.js";
+import { Errors } from "./pages/errors.js";
 
 /** @typedef {{ id: string | null, state: Record<string, string>, tz: string }} PageProps */
 
-/** A page a later stage builds. @param {string} what @param {number} stage */
-const later = (what, stage) => () => html`<h1>${what}</h1><p class="empty">This page comes with stage ${stage} of M6; its API already answers under /_commons/api/v1/.</p>`;
+/** A page a later task builds. @param {string} what */
+const later = (what) => () => html`<h1>${what}</h1><p class="empty">This page comes with Task 21 of M6; its API already answers under /_commons/api/v1/.</p>`;
 
 /** @type {{ key: string, title: string, view: (p: PageProps) => any }[]} */
 export const PAGES = [
@@ -22,12 +26,12 @@ export const PAGES = [
   { key: "inbox", title: "Inbox", view: Inbox },
   { key: "conversations", title: "Conversations", view: (p) => (p.id === null ? html`<${Conversations} ...${p} />` : html`<${Conversation} id=${p.id} tz=${p.tz} />`) },
   { key: "memories", title: "Memory", view: (p) => (p.id === null ? html`<${Memories} ...${p} />` : html`<${Memory} ...${p} id=${p.id} />`) },
-  { key: "reflection", title: "Reflection", view: later("Reflection", 6) },
-  { key: "cost", title: "Cost", view: later("Cost", 6) },
-  { key: "models", title: "Models & routing", view: later("Models & routing", 6) },
-  { key: "errors", title: "Errors", view: later("Errors", 6) },
-  { key: "annotations", title: "Annotations & eval", view: later("Annotations & eval", 6) },
-  { key: "settings", title: "Settings", view: later("Settings", 6) },
+  { key: "reflection", title: "Reflection", view: Reflection },
+  { key: "cost", title: "Cost", view: Cost },
+  { key: "models", title: "Models & routing", view: Models },
+  { key: "errors", title: "Errors", view: Errors },
+  { key: "annotations", title: "Annotations & eval", view: later("Annotations & eval") },
+  { key: "settings", title: "Settings", view: later("Settings") },
 ];
 
 const tz = browserTz();

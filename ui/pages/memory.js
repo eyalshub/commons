@@ -78,10 +78,22 @@ export function actionsFor(d) {
   return ["delete", "flag"];
 }
 
-const LABELS = /** @type {Record<string, string>} */ ({ add: "Add", correct: "Correct", move: "Move", delete: "Delete", restore: "Restore this value", undelete: "Undelete", flag: "Flag" });
+const LABELS = /** @type {Record<string, string>} */ ({
+  add: "Add", correct: "Correct", move: "Move", delete: "Delete", restore: "Restore this value", undelete: "Undelete", flag: "Flag",
+  run: "Run now", dry_run: "Dry-run", compare: "Compare", eval: "Run eval", resolve: "Resolve",
+});
 
-/** The actions that may call a model: their confirmation shows `GET estimate` (D5, §10.7). */
-export const SPENDING = new Set(["add", "correct", "preview"]);
+/** The actions that may call a model: their confirmation shows `GET estimate` (D5, §10.7); the names are the estimate's actions. */
+export const SPENDING = new Set(["add", "correct", "preview", "run", "dry_run", "compare", "eval"]);
+
+/** The flag labels offered per target (the eval labels that take that target, plus the general ones). */
+export const FLAG_LABELS = /** @type {Record<string, string[]>} */ ({
+  memory: ["memory_wrong", "memory_should_not_exist", "good_example", "other"],
+  request: ["bad_answer", "missed_memory", "wrong_memory_injected", "memory_baseline", "slow", "too_expensive", "wrong_model", "good_example", "other"],
+  turn: ["bad_answer", "missed_memory", "wrong_memory_injected", "memory_baseline", "slow", "too_expensive", "wrong_model", "good_example", "other"],
+  conversation: ["bad_answer", "slow", "too_expensive", "wrong_model", "good_example", "other"],
+  reflection_run: ["memory_wrong", "good_example", "other"],
+});
 
 /**
  * The server's estimate as one sentence: the total (unknown, never $0, when a call has no price) or the refusal the action would get,
@@ -103,7 +115,7 @@ export function estimateText(e) {
   });
   const head = e.refusal
     ? `It will be refused before any call: ${e.refusal}.`
-    : e.parts.length ? `Estimated cost: at most ${e.total_usd === null ? "unknown" : money(e.total_usd)} (input at 3 characters a token, the whole output budget).` : "No model call: no embedder or judge is set up, so this costs $0.00.";
+    : e.parts.length ? `Estimated cost: at most ${e.total_usd === null ? "unknown" : money(e.total_usd)} (input at 3 characters a token, the whole output budget).` : "No model call: nothing to call (no embedder or judge set up, or no case that calls one), so this costs $0.00.";
   return `${head}${calls.length ? ` Calls: ${calls.join("; ")}.` : ""} Dashboard actions spent ${money(e.spent_today)} today of the ${money(e.cap)} daily cap (dashboard.daily_spend_cap_usd).`;
 }
 /** @param {any} input */
@@ -111,7 +123,7 @@ const target = (input) => (input.global ? "global (every project reads it)" : `p
 
 /**
  * What an action will do and what it may cost, before it asks (§7.2).
- * @param {string} action @param {{ memory?: any, chain?: any[], input?: any, id?: string | null }} ctx
+ * @param {string} action @param {{ memory?: any, chain?: any[], input?: any, id?: string | null, kind?: string }} ctx
  */
 export function confirmText(action, ctx) {
   const m = ctx.memory;
@@ -138,12 +150,31 @@ export function confirmText(action, ctx) {
     case "undelete":
       return `Brings back ${ctx.id} and the rows deleted with it, as they were before the delete (source dashboard). No model call.`;
     case "flag":
-      return `Adds an open flag "${input.label}" on this memory${input.note ? ` with the note "${input.note}"` : ""}; it waits in the Inbox until it is resolved. No model call.`;
+      return `Adds an open flag "${input.label}" on this ${(ctx.kind ?? "memory").replace("_", " ")}${input.ref_id ? ` naming memory ${input.ref_id}` : ""}${input.note ? ` with the note "${input.note}"` : ""}; it waits in the Inbox until it is resolved. No model call.`;
     case "preview":
       return `Runs the request path's search for this text in ${input.project ? `project ${input.project}` : "global memories only"} and shows what would be injected and what fell below the floor; nothing is saved. It calls the embedding model once when memory.embedding is set.`;
+    case "run":
+      return `Reflects conversation ${ctx.id ?? input.conversation_id} now, exactly as commons reflect --now: it un-parks it, reads the turns not yet reflected, calls the reflection model (once more with a nudge if the reply does not parse), saves what it returns (each save may call the judge and the embedding model), then runs maintenance (promotions and expiries). Refused while the worker holds this conversation.`;
+    case "dry_run": {
+      const range = input.from_turn || input.to_turn ? `turns ${input.from_turn || "1"} to ${input.to_turn || "the last"}` : "the turns not yet reflected";
+      return `Builds the transcript of ${range} of conversation ${ctx.id ?? input.conversation_id} and calls the reflection model with the current prompt, once more with a nudge if the reply does not parse. Shows the items it returns; saves nothing, writes no run.`;
+    }
+    case "compare": {
+      const body = input.body === "forwarded" ? "rebuilt forwarded body (with its memory blocks)" : "client's recorded body";
+      return `Sends the ${body} of request ${ctx.id ?? input.request_id} to ${modelsOf(input).join(", ") || "the models you name"}, one call each, and records each answer in the request's conversation (purpose dashboard.compare) as one compare group to read side by side.${input.annotation_id ? ` The group is stored on flag ${input.annotation_id}.` : ""} An OpenAI body to an Anthropic-only model is refused (commons.format_mismatch).`;
+    }
+    case "eval":
+      return `Runs the eval (§13 step 5) of ${ctx.id ? `flag ${ctx.id}` : `every ${input.status ?? "open"} flag`} on the current engine and keeps one result per case under this engine version: missed or wrong memory by a preview search (one embedding call), memory_wrong by a dry run and the judge, memory_baseline by two calls on the served model (with and without memory, shown blind as A and B), bad_answer / slow / too_expensive / wrong_model by a compare on the rebuilt body. Baseline and compare cases wait for your verdict.`;
+    case "resolve":
+      return `Marks flag ${ctx.id} ${input.status ?? "resolved"}${input.resolution ? ` with "${input.resolution}"` : ""}. No model call. Undo: resolve it again as open.`;
   }
   return action;
 }
+
+/** The models of a compare form: comma or space separated. @param {any} input @returns {string[]} */
+const modelsOf = (input) => String(input.models ?? "").split(/[\s,]+/).filter(Boolean);
+/** A turn number from a form field, or nothing. @param {any} v */
+const turnOf = (v) => (v === undefined || v === "" ? undefined : Number(v));
 
 /** @param {any} input */
 const where = (input) => (input.global ? { global: true } : { project: input.project });
@@ -151,10 +182,11 @@ const where = (input) => (input.global ? { global: true } : { project: input.pro
 const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ""));
 
 /**
- * The POST an action sends (§9.3): the page and the Review Focus 5 test both build it here.
- * @param {string} action @param {string | null} id @param {any} input @returns {{ path: string, body: Record<string, any> }}
+ * The POST an action sends (§9.3): the pages and the Review Focus 5 test build it here. `id` is the action's target (a memory, a flag's
+ * target of `kind`, a conversation for run and dry-run, a request for compare, a flag for eval and resolve); with none, the form names it.
+ * @param {string} action @param {string | null} id @param {any} input @param {string} [kind] @returns {{ path: string, body: Record<string, any> }}
  */
-export function actionRequest(action, id, input) {
+export function actionRequest(action, id, input, kind = "memory") {
   const at = `memories/${encodeURIComponent(String(id))}`;
   switch (action) {
     case "add":
@@ -169,7 +201,17 @@ export function actionRequest(action, id, input) {
     case "undelete": // the server dispatches as the CLI does: a row still here is restored, a missing one undeleted
       return { path: `${at}/restore`, body: {} };
     case "flag":
-      return { path: "annotations", body: given({ target_kind: "memory", target_id: id, label: input.label, note: input.note }) };
+      return { path: "annotations", body: given({ target_kind: kind, target_id: id, label: input.label, ref_id: input.ref_id, note: input.note }) };
+    case "run":
+      return { path: "reflection/run", body: { conversation_id: id ?? input.conversation_id } };
+    case "dry_run":
+      return { path: "reflection/dry-run", body: given({ conversation_id: id ?? input.conversation_id, from_turn: turnOf(input.from_turn), to_turn: turnOf(input.to_turn) }) };
+    case "compare":
+      return { path: "compare", body: given({ request_id: id ?? input.request_id, models: modelsOf(input), body: input.body || "client", annotation_id: input.annotation_id }) };
+    case "eval":
+      return { path: "eval", body: id ? { annotation_ids: [id] } : { status: input.status || "open" } };
+    case "resolve":
+      return { path: `annotations/${encodeURIComponent(String(id))}/resolve`, body: given({ status: input.status || "resolved", resolution: input.resolution }) };
   }
   throw new Error(`no action ${action}`);
 }
@@ -199,10 +241,23 @@ export class Dialog extends Component {
     /** @type {HTMLElement | null} */
     this.box = null;
     this.setBox = (/** @type {HTMLElement | null} */ el) => void (this.box = el);
+    /** The estimate asked last; a reply for any other (a cancelled and reopened dialog) is dropped. @type {string | null} */
+    this.asked = null;
+  }
+  /** Asks `GET estimate` for this action and body; only the reply to the latest ask lands. @param {string} action @param {any} body */
+  ask(action, body) {
+    const key = `${action} ${JSON.stringify(body)}`;
+    this.asked = key;
+    this.setState({ est: null, estError: null });
+    return get("estimate", { action, body: JSON.stringify(body) }).then(
+      (est) => void (this.asked === key && this.setState({ est })),
+      (err) => void (this.asked === key && this.setState({ estError: err })),
+    );
   }
   /** @param {any} _ @param {{ step: string }} prev */
   componentDidUpdate(_, prev) {
-    if (prev.step !== /** @type {any} */ (this.state).step) /** @type {HTMLElement | null | undefined} */ (this.box?.querySelector("input, select, button"))?.focus();
+    // the first enabled control: a spending confirmation's Yes is disabled until its estimate lands, so Cancel takes the focus
+    if (prev.step !== /** @type {any} */ (this.state).step) /** @type {HTMLElement | null | undefined} */ (this.box?.querySelector("input:enabled, select:enabled, button:enabled"))?.focus();
   }
   componentWillUnmount() {
     if (this.box?.contains(document.activeElement)) document.getElementById("main")?.focus();
@@ -223,8 +278,9 @@ export { estimateView };
 /**
  * One action: a button, then its form (when it takes input), then what it will do and cost with Yes / Cancel, then the server's answer.
  * A refusal (a 409 naming the live memory, the spend cap) is shown as the server wrote it, and the action can be tried again or cancelled.
- * A spending action (add, correct) shows the server's estimate (`GET estimate`) before Yes, and Yes stays off while it is missing or says refused.
- * @typedef {{ action: string, id: string | null, memory?: any, chain?: any[], project?: string, onDone: (result: any) => void }} ActProps
+ * A spending action shows the server's estimate (`GET estimate`) before Yes, and Yes stays off while it is missing or says refused.
+ * `kind` is a flag's target kind (default memory); `defaults` pre-fill the form (turn range, models, request).
+ * @typedef {{ action: string, id: string | null, kind?: string, defaults?: Record<string, string>, memory?: any, chain?: any[], project?: string, onDone: (result: any) => void }} ActProps
  * @typedef {{ step: string, input: any, busy: boolean, result: any, error: Error | null, est: any, estError: Error | null }} ActState
  */
 export class Act extends Dialog {
@@ -235,8 +291,11 @@ export class Act extends Dialog {
     this.props = props;
     /** @type {ActState} */
     this.state = { step: "closed", input: {}, busy: false, result: null, error: null, est: null, estError: null };
-    this.open = () => this.setState({ step: ["delete", "restore", "undelete"].includes(this.props.action) ? "confirm" : "form", input: {}, error: null });
-    this.close = () => this.setState({ step: "closed", error: null, busy: false });
+    this.open = () => (this.formless() ? this.check({}) : this.setState({ step: "form", input: {}, error: null }));
+    this.close = () => {
+      this.asked = null;
+      this.setState({ step: "closed", error: null, busy: false });
+    };
     this.escape = onEscape(() => (this.state.step === "done" ? this.finish() : this.close()));
     /** @param {SubmitEvent} e */
     this.review = (e) => {
@@ -244,15 +303,10 @@ export class Act extends Dialog {
       /** @type {Record<string, any>} */
       const input = {};
       for (const [k, v] of new FormData(/** @type {HTMLFormElement} */ (e.currentTarget))) if (typeof v === "string") input[k] = k === "global" ? v === "on" : v.trim();
-      this.setState({ step: "confirm", input, error: null, est: null, estError: null });
-      if (!SPENDING.has(this.props.action)) return;
-      get("estimate", { action: this.props.action, body: JSON.stringify(actionRequest(this.props.action, this.props.id, input).body) }).then(
-        (est) => this.setState({ est }),
-        (err) => this.setState({ estError: err }),
-      );
+      this.check(input);
     };
     this.confirm = async () => {
-      const { path, body } = actionRequest(this.props.action, this.props.id, this.state.input);
+      const { path, body } = actionRequest(this.props.action, this.props.id, this.state.input, this.props.kind);
       this.setState({ busy: true, error: null });
       try {
         this.setState({ step: "done", result: await post(path, body), busy: false });
@@ -267,8 +321,31 @@ export class Act extends Dialog {
     };
   }
 
+  /** An action that needs no input goes straight to its confirmation. */
+  formless() {
+    const { action, id } = this.props;
+    return ["delete", "restore", "undelete"].includes(action) || ((action === "run" || action === "eval") && id !== null);
+  }
+
+  /** The confirmation for this input, with the estimate when the action may spend. @param {Record<string, any>} input */
+  check(input) {
+    this.setState({ step: "confirm", input, error: null, est: null, estError: null });
+    if (SPENDING.has(this.props.action)) void this.ask(this.props.action, actionRequest(this.props.action, this.props.id, input, this.props.kind).body);
+  }
+
   fields() {
-    const { action, memory, project } = this.props;
+    const { action, memory, project, id, kind = "memory", defaults = {} } = this.props;
+    const d = (/** @type {string} */ k) => defaults[k] ?? "";
+    if (action === "run") return field("conversation_id", "Conversation", { required: true, value: d("conversation_id"), size: 30 });
+    if (action === "dry_run")
+      return html`${id === null ? field("conversation_id", "Conversation", { required: true, value: d("conversation_id"), size: 30 }) : null}
+        ${field("from_turn", "From turn (blank: after the last reflected)", { type: "number", min: 1, value: d("from_turn") })} ${field("to_turn", "To turn (blank: the last)", { type: "number", min: 1, value: d("to_turn") })}`;
+    if (action === "compare")
+      return html`${id === null ? field("request_id", "Request", { required: true, value: d("request_id"), size: 30 }) : null}
+        ${field("models", "Models (comma separated, up to 8)", { required: true, value: d("models"), size: 40, maxLength: 1000 })}
+        ${choice("body", "Body", ["client", "forwarded"])} ${field("annotation_id", "Store the group on flag (optional)", { value: d("annotation_id"), size: 24 })}`;
+    if (action === "eval") return choice("status", "Flags with status", ["open", "resolved", "wont_fix"]);
+    if (action === "resolve") return html`${choice("status", "Status", ["resolved", "wont_fix", "open"])} ${field("resolution", "What changed", { maxLength: 2000, size: 40 })}`;
     if (action === "add")
       return html`${choice("kind", "Kind", KINDS)} ${field("title", "Title", { required: true, maxLength: 200 })} ${field("content", "Content", { required: true, maxLength: 1000, size: 60 })}
         ${field("project", "Project", { value: project ?? "" })} <label><input type="checkbox" name="global" /> global (every project)</label> ${field("valid_from", "Valid from", { type: "date" })}`;
@@ -276,7 +353,9 @@ export class Act extends Dialog {
       return html`${field("content", /[\r\n]/.test(memory?.content ?? "") ? "Corrected content (its line breaks become spaces)" : "Corrected content", { required: true, maxLength: 1000, size: 60, value: oneLine(memory?.content ?? "") })} ${field("title", "Title (blank keeps it)", { maxLength: 200, placeholder: memory?.title ?? "" })}
         ${field("valid_from", "Valid from (blank: today)", { type: "date" })}`;
     if (action === "move") return html`${field("project", "To project")} <label><input type="checkbox" name="global" /> global (every project)</label>`;
-    if (action === "flag") return html`${choice("label", "Label", ["memory_wrong", "memory_should_not_exist", "good_example", "other"])} ${field("note", "Note", { maxLength: 2000, size: 40 })}`;
+    if (action === "flag")
+      return html`${choice("label", "Label", FLAG_LABELS[kind] ?? ["other"])}
+        ${kind === "request" || kind === "turn" ? field("ref_id", "Memory it concerns (missed_memory, wrong_memory_injected)", { size: 24 }) : null} ${field("note", "Note", { maxLength: 2000, size: 40 })}`;
     return null;
   }
 
@@ -285,7 +364,7 @@ export class Act extends Dialog {
   }
 
   step() {
-    const { action, id, memory, chain } = this.props;
+    const { action, id, memory, chain, kind } = this.props;
     const { step, input, busy, result, error, est, estError } = this.state;
     const spending = SPENDING.has(action);
     const label = LABELS[action] ?? action;
@@ -295,18 +374,24 @@ export class Act extends Dialog {
         <button type="submit">Review</button> <button type="button" onClick=${this.close}>Cancel</button></form>`;
     if (step === "confirm")
       return html`<div class="action" role="group" aria-label=${`${label}: confirm`}>
-        <p dir="auto">${confirmText(action, { memory, chain, input, id })}</p>
+        <p dir="auto">${confirmText(action, { memory, chain, input, id, kind })}</p>
         ${spending ? estimateView(est, estError) : null}
         <${ErrorBox} error=${error} />
         <button type="button" onClick=${this.confirm} disabled=${busy || (spending && (!est || !!est.refusal))}>${busy ? "Working…" : `Yes, ${label.toLowerCase()}`}</button> <button type="button" onClick=${this.close}>Cancel</button>
       </div>`;
     return html`<div class="action" role="status">
       <p>${`${label}: done. The server answered:`}</p>
-      ${result?.memoryId ? html`<p><a href=${link("memories", result.memoryId)}>${`Open ${result.memoryId}`}</a></p>` : null}
+      ${answerLink(result)}
       ${jsonView(result)}
       <button type="button" onClick=${this.finish}>Close and reload</button>
     </div>`;
   }
+}
+
+/** Where an action's answer can be read next: the new memory, the compare group, the eval run, the reflection run. @param {any} r */
+function answerLink(r) {
+  const to = r?.memoryId ? ["memories", r.memoryId] : r?.group ? ["models", r.group] : r?.evalRunId ? ["annotations", r.evalRunId] : r?.run?.id ? ["reflection", r.run.id] : null;
+  return to ? html`<p><a href=${link(to[0], to[1])}>${`Open ${to[1]}`}</a></p>` : null;
 }
 
 /** @param {any} a @param {string} tz */

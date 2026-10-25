@@ -175,3 +175,64 @@ describe("XSS (Review Focus 4)", () => {
     }
   });
 });
+
+import { listView as reflectionList, runView } from "../ui/pages/reflection.js";
+import { view as costView } from "../ui/pages/cost.js";
+import { view as modelsView, groupView } from "../ui/pages/models.js";
+import { view as errorsView } from "../ui/pages/errors.js";
+
+describe("XSS through the stage 6 pages (Review Focus 4)", () => {
+  const T = "2026-10-25T10:00:00.000Z";
+  const P = PAYLOADS;
+
+  test("Reflection: runs, parked, maintenance events, a run's decisions and own calls, run now / dry-run / flag dialogs", () => {
+    const run = { id: P[2], conversation_id: P[0], at: T, from_turn: 1, to_turn: 2, turns: 2, memories_returned: 1, saved: 0, unchanged: 0, failed: 1, failure: all, partial: false, parse_ok: 0, attempts: 2, model: P[1], usage_input: 1, usage_output: 1, ms: 5, prompt_hash: all, raw_reply_path: P[3] };
+    const status = { parked: [{ id: P[0], project: all, last_failure: P[1], reflected_through: 1, last_at: T }], maintenance: [{ id: "e1", at: T, kind: "maintenance", code: P[0], message: all, ref_id: P[2], json: JSON.stringify({ x: P[1] }) }] };
+    expectTextOnly(reflectionList({ items: [run], next: "c2" }, status, { failure: P[3]!, cursor: "c1" }, "UTC"));
+    const own = { id: "r1", seq: 1, at: T, origin: "commons", purpose: all, served_model: P[1], ok: false, error: { code: P[0], owner: "provider", message: all }, context_items: [], cost: null, cost_unknown_reason: "error", cache_break: false };
+    const d = { run, decisions: [{ id: "sd1", at: T, memory_id: P[2], outcome: P[0], relationship: P[1], judge: P[3], judge_ms: 1, candidates: 1, best_json: all, error_code: all }], requests: [own] };
+    expectTextOnly(runView(d, "UTC", () => {}));
+  });
+
+  test("Cost, Models (catalog, aliases, bindings, latency, compare groups and a group side by side) and Errors", () => {
+    expectTextOnly(costView({
+      group: "model", range: { from: "2026-10-19", to: "2026-10-25", tz: "UTC" }, spend: { agent: 1, side: 0, overhead: 0, unknown_rows: 1 },
+      groups: [{ key: all, agent: 1, side: 0, overhead: 0, total: 1, reported: 1, priced: 0, unknown_rows: 1 }],
+      unknown: [{ request_id: P[0], conversation_id: P[2], at: T, model: P[1], reason: all }],
+      runs: [{ id: P[3], version: all, started_at: T, prices: { [all]: { in: 1, out: 2 } } }],
+    }, "UTC"));
+    expectTextOnly(modelsView({
+      range: { from: "2026-09-26", to: "2026-10-25", tz: "UTC" },
+      catalog: [{ name: P[0], provider: P[1], kind: P[3], tier: all, price: null }], aliases: { [P[2]!]: { model: P[0] }, [all]: { pick: "fast" } },
+      bindings: [{ conversation_id: P[2], bound_model: all, bound_at: T }],
+      stats: [{ model: all, provider: P[1], requests: 1, errors: 1, error_rate: 1, switches: 0, translated: 0, native: 1, ttfb_ms_p50: null, ttfb_ms_p95: null, duration_ms_p95: 10 }],
+      compare_groups: [{ id: all, requests: 2, first_at: T }],
+    }, "UTC"));
+    const answer = { id: P[2], seq: 3, at: T, origin: "commons", purpose: "dashboard.compare", requested_model: all, served_model: P[1], served_provider: P[0], ok: false, error: { code: P[3], owner: "provider", message: all }, stop_reason: all, context_items: [], cost: null, cost_unknown_reason: all, cache_break: false };
+    expectTextOnly(groupView({ id: all, requests: [answer], annotations: [{ id: P[0], target_kind: "request", target_id: P[2], label: P[1], note: all, status: P[3] }] }, "UTC"));
+    expectTextOnly(errorsView({
+      range: { from: "2026-10-24", to: "2026-10-25", tz: "UTC" },
+      groups: [{ code: all, kind: P[0], owner: P[1], retry: P[3], count: 2, first_seen: T, last_at: T, by_day: { "2026-10-25": 2 }, samples: [{ at: T, conversation_id: P[2], request_id: P[0], message: all }] }],
+    }, "UTC"));
+  });
+
+  test("every stage 6 action's dialog: form, confirmation with typed payloads and the estimate, the answer and a refusal, as text", () => {
+    const cases: [string, string | null, string | undefined][] = [
+      ["flag", P[2]!, "request"], ["flag", P[2]!, "conversation"], ["flag", P[2]!, "turn"], ["flag", P[2]!, "reflection_run"],
+      ["run", P[2]!, undefined], ["run", null, undefined], ["dry_run", P[2]!, undefined], ["compare", P[2]!, undefined], ["compare", null, undefined], ["eval", P[2]!, undefined], ["eval", null, undefined], ["resolve", P[2]!, undefined],
+    ];
+    for (const [action, id, kind] of cases) {
+      const act = new Act({ action, id, kind, defaults: { models: all, request_id: P[0]!, conversation_id: P[1]!, from_turn: "1" }, onDone: () => {} });
+      expect(walk(act.render()).length).toBeGreaterThan(0);
+      act.state = { ...act.state, step: "form" };
+      expect(walk(act.render()).length).toBeGreaterThan(0);
+      const input = { label: "other", note: all, ref_id: P[1], models: all, request_id: P[0], conversation_id: P[3], from_turn: "1", to_turn: "2", body: "forwarded", annotation_id: P[3], status: "open", resolution: all };
+      act.state = { ...act.state, step: "confirm", input, est: { parts: [{ call: "completion", model: P[0], input_tokens: 1, output_tokens: 1, usd: null }], total_usd: null, spent_today: 0, cap: 1, refusal: all }, estError: null };
+      expectTextOnly(act.render(), [all]);
+      act.state = { ...act.state, step: "done", result: { run: { id: P[2] }, group: all, evalRunId: P[0], note: all }, error: null };
+      expectTextOnly(act.render(), [all]);
+      act.state = { ...act.state, step: "confirm", result: null, est: null, error: new Error(`409: ${all}`) };
+      expectTextOnly(act.render(), [all]);
+    }
+  });
+});

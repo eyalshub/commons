@@ -570,6 +570,14 @@ export function reflectionRunDetail(db: DatabaseSync, id: string) {
   };
 }
 
+/** The Reflection page's state (§7.1): parked conversations (as the Inbox lists them) and the latest 50 maintenance events. */
+export function reflectionStatus(db: DatabaseSync) {
+  return {
+    parked: db.prepare("select id, project, last_failure, reflected_through, last_at from conversations where last_failure = 'save' order by last_at desc").all(),
+    maintenance: db.prepare("select id, at, kind, code, message, ref_id, json from events where kind = 'maintenance' order by at desc limit 50").all(),
+  };
+}
+
 // ---- cost ------------------------------------------------------------------------------------------------
 
 export type CostGroup = "day" | "model" | "provider" | "profile" | "project" | "purpose";
@@ -586,7 +594,7 @@ export function cost(db: DatabaseSync, w: Window, group: CostGroup) {
   // one pass, in row order: each key's spend and its reported and priced sums (rounded once at the end, as before)
   const spend = spendOf([]);
   const byKey = new Map<string, { spend: Spend; reported: number; priced: number }>();
-  const unknown: { request_id: string; at: string; model: string; reason: RowCost["reason"] }[] = [];
+  const unknown: { request_id: string; conversation_id: string; at: string; model: string; reason: RowCost["reason"] }[] = [];
   for (const r of rows) {
     const c = costs(r);
     if (!c) continue;
@@ -596,10 +604,13 @@ export function cost(db: DatabaseSync, w: Window, group: CostGroup) {
     addCost(g.spend, c);
     g.reported += c.reported ? c.cost! : 0;
     g.priced += !c.reported && c.cost !== null ? c.cost : 0;
-    if (c.cost === null && unknown.length < 200) unknown.push({ request_id: r.id, at: r.at, model: r.served_model, reason: c.reason });
+    if (c.cost === null && unknown.length < 200) unknown.push({ request_id: r.id, conversation_id: r.conversation_id, at: r.at, model: r.served_model, reason: c.reason });
   }
   const groups = [...byKey].map(([k, g]) => ({ key: k, ...g.spend, total: total(g.spend), reported: round(g.reported), priced: round(g.priced) })).sort((a, b) => a.key.localeCompare(b.key));
-  return { range: { from: w.from, to: w.to, tz: w.tz }, group, spend, groups, unknown };
+  // §7.1 "prices as of each engine run": the snapshot each run priced its rows with (the latest 20 runs started before the window's end)
+  const runs = (db.prepare("select id, version, started_at, price_json from engine_runs where started_at < ? order by started_at desc limit 20").all(w.toIso) as Record<string, any>[])
+    .map(({ price_json, ...r }) => ({ ...r, prices: JSON.parse(price_json) as Record<string, unknown> }));
+  return { range: { from: w.from, to: w.to, tz: w.tz }, group, spend, groups, unknown, runs };
 }
 
 // ---- models, compare, errors -----------------------------------------------------------------------------
@@ -668,10 +679,10 @@ export function errors(db: DatabaseSync, w: Window) {
 
 // ---- annotations and eval --------------------------------------------------------------------------------
 
-export function listAnnotations(db: DatabaseSync, f: { status?: string; label?: string; target_kind?: string; cursor?: { at: string; id: string }; limit: number }): Page<Record<string, unknown>> {
+export function listAnnotations(db: DatabaseSync, f: { id?: string; status?: string; label?: string; target_kind?: string; cursor?: { at: string; id: string }; limit: number }): Page<Record<string, unknown>> {
   const where: string[] = [];
   const args: string[] = [];
-  for (const k of ["status", "label", "target_kind"] as const) if (f[k]) where.push(`a.${k} = ?`), args.push(f[k]!);
+  for (const k of ["id", "status", "label", "target_kind"] as const) if (f[k]) where.push(`a.${k} = ?`), args.push(f[k]!);
   if (f.cursor) where.push(after("a.created_at", "a.id")), args.push(f.cursor.at, f.cursor.at, f.cursor.id);
   const rows = db.prepare(`select a.* from annotations a ${where.length ? `where ${where.join(" and ")}` : ""} order by a.created_at desc, a.id desc limit ?`).all(...args, f.limit + 1) as Record<string, unknown>[];
   return pageOf(rows, f.limit, "created_at");

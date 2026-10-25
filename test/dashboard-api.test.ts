@@ -51,7 +51,7 @@ async function start(opts: { seeded?: boolean; memory?: MemoryInput[] } = {}) {
 const ROUTES = [
   "/overview", "/overview?range=1d&tz=Asia/Jerusalem", "/overview?range=30d", "/inbox", "/conversations", "/conversations/cv_seed_1", "/requests/rq_seed_5",
   "/requests/rq_seed_5?full=1", "/requests/rq_seed_5/forwarded", "/memories", "/memories/mem_seed_1", "/reflection/runs", "/reflection/runs/ref_seed_0", "/cost", "/cost?group=model&range=30d",
-  "/models", "/compare/groups/cg_seed_0", "/errors", "/annotations", "/annotations/export.jsonl", "/eval/runs", "/eval/runs/ev_run_seed", "/settings",
+  "/models", "/compare/groups/cg_seed_0", "/errors", "/annotations", "/annotations/export.jsonl", "/eval/runs", "/eval/runs/ev_run_seed", "/settings", "/reflection/status",
   "/metrics", "/metrics?names=error_rate,cache_breaks&group=profile&range=30d&tz=Asia/Jerusalem",
 ];
 
@@ -427,3 +427,20 @@ test("conversations/:id pages its timeline by seq: the pages hold every request 
   expect((await c.api("/settings")).body.tables).toEqual(first);
   expect(counts).toEqual([]);
 }, 30_000);
+
+test("stage 6 reads: reflection/status lists parked conversations and maintenance events; annotations?id finds one flag; cost carries each engine run's price snapshot", async () => {
+  const c = await start();
+  c.db.prepare("update conversations set last_failure = 'save' where id = 'cv_seed_2'").run();
+  const status = (await c.api("/reflection/status")).body;
+  expect(status.parked.map((p: Obj) => p.id)).toContain("cv_seed_2");
+  expect(status.parked.every((p: Obj) => p.last_failure === "save")).toBe(true);
+  expect(status.maintenance.length).toBeGreaterThan(0);
+  expect(status.maintenance.every((e: Obj) => e.kind === "maintenance" && "message" in e && "json" in e)).toBe(true);
+  const ats = status.maintenance.map((e: Obj) => e.at);
+  expect(ats).toEqual([...ats].sort().reverse());
+  expect((await c.api("/annotations?id=an_seed_1")).body.items.map((a: Obj) => a.id)).toEqual(["an_seed_1"]);
+  const runs = (await c.api("/cost?range=30d")).body.runs;
+  expect(runs.length).toBeGreaterThan(0);
+  expect(runs[0]).toEqual({ id: expect.any(String), version: expect.any(String), started_at: expect.any(String), prices: expect.any(Object) });
+  expect(runs.find((r: Obj) => r.id === c.run.id).prices["claude-sonnet-4-5"]).toMatchObject({ in: 3, out: 15 });
+});
