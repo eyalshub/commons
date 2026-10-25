@@ -8,6 +8,8 @@ import { Overview } from "./pages/overview.js";
 import { Inbox } from "./pages/inbox.js";
 import { Conversations } from "./pages/conversations.js";
 import { Conversation } from "./pages/conversation.js";
+import { Memories } from "./pages/memories.js";
+import { Memory } from "./pages/memory.js";
 
 /** @typedef {{ id: string | null, state: Record<string, string>, tz: string }} PageProps */
 
@@ -19,7 +21,7 @@ export const PAGES = [
   { key: "overview", title: "Overview", view: Overview },
   { key: "inbox", title: "Inbox", view: Inbox },
   { key: "conversations", title: "Conversations", view: (p) => (p.id === null ? html`<${Conversations} ...${p} />` : html`<${Conversation} id=${p.id} tz=${p.tz} />`) },
-  { key: "memories", title: "Memory", view: later("Memory", 5) },
+  { key: "memories", title: "Memory", view: (p) => (p.id === null ? html`<${Memories} ...${p} />` : html`<${Memory} ...${p} id=${p.id} />`) },
   { key: "reflection", title: "Reflection", view: later("Reflection", 6) },
   { key: "cost", title: "Cost", view: later("Cost", 6) },
   { key: "models", title: "Models & routing", view: later("Models & routing", 6) },

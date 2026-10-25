@@ -7,6 +7,8 @@ import { conversationTable } from "../ui/pages/conversations.js";
 import { Conversation, eventView, requestView, toolView } from "../ui/pages/conversation.js";
 import { view as overviewView } from "../ui/pages/overview.js";
 import { inboxSections, sectionView } from "../ui/pages/inbox.js";
+import { listView, Preview } from "../ui/pages/memories.js";
+import { Act, detailView } from "../ui/pages/memory.js";
 import { textOf, texts, walk } from "./helpers/vnodes.ts";
 
 const PAYLOADS = ["<script>alert(1)</script>", '<img src=x onerror="alert(2)">', "javascript:alert(3)", "</textarea><b>x</b>"];
@@ -111,6 +113,42 @@ describe("XSS (Review Focus 4)", () => {
       }),
       [PAYLOADS[0]!, PAYLOADS[1]!, all],
     );
+  });
+
+  test("XSS through the Memory pages: list, preview, detail (value, chain, audit diff, decisions, retrievals) and every action's dialog and answer", () => {
+    const memory = {
+      id: PAYLOADS[2], kind: "fact", project: PAYLOADS[3], title: PAYLOADS[0], content: all, state: "active", valid_from: "2026-10-01", superseded_by: null, confidence: 55,
+      source_conversation_id: "cv1", recorded_by: PAYLOADS[1], has_embedding: false, created_at: "2026-10-25T10:00:00.000Z", updated_at: "2026-10-25T10:00:00.000Z", last_reviewed_at: null, source: all,
+    };
+    expectTextOnly(listView({ items: [memory], next: "c2" }, { q: all, cursor: "c1" }, "UTC"));
+    const preview = new Preview({ project: PAYLOADS[3] });
+    preview.state = { ...preview.state, q: all, project: PAYLOADS[3]!, step: "done", items: [{ ...memory, score: 0.5, cosine: 0.4, keyword: 1, injected: true }, { ...memory, id: "m2", injected: false }], error: new Error(all) };
+    expectTextOnly(preview.render());
+
+    const detail = {
+      memory, deleted: false,
+      chain: [{ ...memory, id: "m2", state: "superseded", superseded_by: PAYLOADS[2], content: all }],
+      audit: [{ id: "a1", action: "supersede", reason: all, at: "2026-10-25T10:00:00.000Z", source: PAYLOADS[1], before: { title: PAYLOADS[0], content: PAYLOADS[3], embedding: [1] }, after: { title: PAYLOADS[1], content: all, embedding: null } }],
+      decisions: [{ id: "sd1", at: "2026-10-25T10:00:00.000Z", source: PAYLOADS[0], reflection_run_id: PAYLOADS[2], outcome: PAYLOADS[1], relationship: PAYLOADS[3], judge: all, judge_ms: 3, candidates: 1, best_json: all, error_code: all }],
+      source_conversation: { id: PAYLOADS[2], client: PAYLOADS[0], project: all, first_at: null, last_at: null, profile: PAYLOADS[1] },
+      injected: [{ request_id: PAYLOADS[0], conversation_id: PAYLOADS[2], turn_id: PAYLOADS[1], at: "2026-10-25T10:00:00.000Z", rank: 1, score: 0.5, cosine: 0.4, keyword: 1, injected: true }],
+      below_floor: [{ request_id: all, conversation_id: PAYLOADS[3], turn_id: null, at: "2026-10-25T10:00:00.000Z", rank: 9, score: 0.1, cosine: 0.1, keyword: 0, injected: false }],
+    };
+    expectTextOnly(detailView(detail, "UTC", () => {}));
+    expectTextOnly(detailView({ ...detail, memory: null, deleted: true, chain: [], audit: [{ ...detail.audit[0], action: "remove" }] }, "UTC", () => {}), [PAYLOADS[0]!, PAYLOADS[3]!, all]);
+
+    // each action's form, its confirmation (with the payloads typed in) and the server's answer or refusal
+    for (const action of ["add", "correct", "move", "delete", "restore", "undelete", "flag"]) {
+      const act = new Act({ action, id: PAYLOADS[2]!, memory, chain: detail.chain, onDone: () => {} });
+      const input = { kind: "fact", title: PAYLOADS[0], content: all, project: PAYLOADS[3], label: "other", note: all };
+      expect(walk(act.render()).length).toBeGreaterThan(0);
+      act.state = { ...act.state, step: "confirm", input };
+      expectTextOnly(act.render(), []); // inputs hold typed text as values; the structure is what is checked
+      act.state = { ...act.state, step: "done", result: { live: { ...memory }, note: all }, error: null };
+      expectTextOnly(act.render());
+      act.state = { ...act.state, step: "confirm", result: null, error: new Error(`conflict: ${all}`) };
+      expectTextOnly(act.render());
+    }
   });
 
   test("no ui source writes HTML or evaluates strings", () => {

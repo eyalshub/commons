@@ -7,7 +7,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.ts";
 import { spentToday } from "../src/dashboard/spend.ts";
 import type { ReflectDeps } from "../src/memory/reflect.ts";
-import { saveMemory, writeDecision, type Judge } from "../src/memory/save.ts";
+import { correctMemory, saveMemory, writeDecision, type Judge } from "../src/memory/save.ts";
+import { actionRequest } from "../ui/pages/memory.js";
 import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
 import { claim, type WorkerDeps } from "../src/memory/worker.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
@@ -298,3 +299,48 @@ test("memory_baseline on a later turn: memory_ids lists an earlier turn's re-ins
   const arms = c.db.prepare("select id from requests where purpose = 'dashboard.eval' order by seq").all() as Obj[];
   expect([stored.with_memory.request_id, stored.without_memory.request_id].sort()).toEqual(arms.map((r) => r.id).sort());
 }, 30_000);
+
+test("the Memory page's actions, sent as the page builds them (actionRequest), leave the CLI's audit rows with source and a save decision (Review Focus 5, Task 19)", async () => {
+  const c = await start();
+  const send = async (action: string, id: string | null, input: Obj) => {
+    const { path, body } = actionRequest(action, id, input);
+    const r = await c.post(`/${path}`, body);
+    expect(r.status, `${action}: ${JSON.stringify(r.body)}`).toBe(200);
+    return r.body;
+  };
+  const id = (await send("add", null, { kind: "fact", title: "Editor", content: "uses vim", project: "personal", valid_from: "" })).memoryId as string;
+  const old = (await send("correct", id, { content: "uses helix", title: "", valid_from: "" })).superseded.id as string;
+  await send("restore", old, {});
+  await send("move", id, { global: true }); // D3: promote a chat memory to global
+  expect((await send("delete", id, {})).deleted.sort()).toEqual([id, old].sort());
+  expect((await c.get(`/memories/${id}`)).body).toMatchObject({ memory: null, deleted: true });
+  await send("undelete", id, {});
+  await send("flag", id, { label: "memory_wrong", note: "stale" });
+
+  // the CLI's path on a second database: the same store functions (correctMemory for correct, which the CLI has no command for)
+  const db = openDb(":memory:");
+  const store = new MemoryStore(db, (t) => t);
+  const deps = (source: "cli" | "correction") => ({ store, embedOf: null, judge: async () => null, today: () => TODAY, log: () => {}, source, onDecision: (x: any) => writeDecision(db, "run_cli", x) });
+  const d = await saveMemory(deps("cli"), { kind: "fact", title: "Editor", content: "uses vim", project: "personal" });
+  const out = await correctMemory(deps("correction"), d.memoryId, { content: "uses helix" });
+  store.restore((out as { superseded: { id: string } }).superseded.id, "cli");
+  store.move(d.memoryId, null, "cli");
+  store.remove(d.memoryId, "cli", "cli");
+  store.undelete(d.memoryId, "cli");
+
+  /** Audit rows with each memory id replaced by its order of first appearance (ids differ between the two databases). */
+  const rows = (x: DatabaseSync) => {
+    const seen: string[] = [];
+    return (x.prepare("select a.memory_id, a.action, a.reason, am.source from memory_audit a left join memory_audit_meta am on am.audit_id = a.id order by a.at, a.rowid").all() as Obj[]).map(({ memory_id, ...r }) => {
+      if (!seen.includes(memory_id)) seen.push(memory_id);
+      return { memory: seen.indexOf(memory_id), ...r } as Obj;
+    });
+  };
+  const cli = rows(db);
+  expect(cli.map((r) => r.action)).toEqual(["insert", "superseded", "supersede", "restore", "restore", "move", "move", "remove", "remove", "restore", "restore"]);
+  expect(rows(c.db)).toEqual(cli.map((r) => ({ ...r, reason: r.reason === "cli" ? "dashboard" : r.reason, source: r.source === "cli" ? "dashboard" : r.source })));
+  const decisions = (x: DatabaseSync) => x.prepare("select source, outcome from save_decisions order by at, rowid").all();
+  expect(decisions(c.db)).toEqual([{ source: "dashboard", outcome: "created" }, { source: "correction", outcome: "superseded" }]);
+  expect(decisions(db)).toEqual([{ source: "cli", outcome: "created" }, { source: "correction", outcome: "superseded" }]);
+  expect(c.db.prepare("select target_kind, target_id, label, note, status from annotations").all()).toEqual([{ target_kind: "memory", target_id: id, label: "memory_wrong", note: "stale", status: "open" }]);
+});

@@ -269,3 +269,146 @@ describe("edges", () => {
     }
   });
 });
+
+// ---- stage 5: Memory pages --------------------------------------------------------------------------------
+
+import { memoryQuery, memoryTable, previewTable } from "../ui/pages/memories.js";
+import { actionRequest, actionsFor, auditDiff, chainTable, confirmText, decisionTable, retrievalTable } from "../ui/pages/memory.js";
+
+const cells = (r: any) => r.cells.map((c: any) => (c && typeof c === "object" ? c.text : c));
+
+describe("memory pages", () => {
+  test("memory filters become the API query: scope global or _unassigned wins over a project, the rest as given", () => {
+    expect(memoryQuery({ project: "alpha", state: "active", kind: "fact", source: "reflection", q: "rsync", cursor: "c1" })).toEqual({ project: "alpha", state: "active", kind: "fact", source: "reflection", q: "rsync", cursor: "c1", limit: 50 });
+    expect(memoryQuery({ scope: "global", project: "alpha" })).toEqual({ global: 1, limit: 50 });
+    expect(memoryQuery({ scope: "unassigned" })).toEqual({ unassigned: 1, limit: 50 });
+    expect(memoryQuery({})).toEqual({ limit: 50 });
+  });
+
+  test("memory rows: link, global and _unassigned named, scheduled with its date, confidence, source unknown before M6, updated", () => {
+    const t = memoryTable(
+      [
+        { id: "m1", kind: "fact", project: null, title: "Deploy", content: "rsync", state: "active", valid_from: "2026-10-01", confidence: 60, source: "cli", updated_at: "2026-10-25T10:00:00.000Z" },
+        { id: "m2", kind: "preference", project: "_unassigned", title: "Editor", content: "helix", state: "scheduled", valid_from: "2099-01-01", confidence: 55, source: null, updated_at: "2026-10-24T10:00:00.000Z" },
+      ],
+      "UTC",
+    );
+    expect(t.columns).toEqual(["Memory", "Content", "Kind", "Project", "State", "Confidence", "Source", "Updated"]);
+    expect(t.rows[0]!.href).toBe("#/memories/m1");
+    expect(cells(t.rows[0])).toEqual(["Deploy", "rsync", "fact", "global", "active", "60", "cli", "2026-10-25 10:00"]);
+    expect(cells(t.rows[1])).toEqual(["Editor", "helix", "preference", "_unassigned (no project yet)", "scheduled (from 2099-01-01)", "55", "unknown (before M6)", "2026-10-24 10:00"]);
+    expect(memoryTable([], "UTC").empty).toMatch(/commons memory add|reflection/);
+  });
+
+  test("preview rows: injected or below the floor, scores, each linked to its memory", () => {
+    const t = previewTable([
+      { id: "m1", title: "Deploy", project: null, state: "active", valid_from: "2026-10-01", score: 0.81234, cosine: 0.7, keyword: 1, injected: true },
+      { id: "m2", title: "Editor", project: "alpha", state: "scheduled", valid_from: "2099-01-01", score: 0.2, cosine: 0.1, keyword: 0, injected: false },
+    ]);
+    expect(t.rows[0]!.href).toBe("#/memories/m1");
+    expect(cells(t.rows[0])).toEqual(["1", "Deploy", "global", "0.812", "0.700", "1", "injected"]);
+    expect(cells(t.rows[1])).toEqual(["2", "Editor (from 2099-01-01)", "alpha", "0.200", "0.100", "0", "below the floor"]);
+    expect(previewTable([]).empty).toMatch(/nothing would be injected/i);
+  });
+
+  test("audit diff: an insert shows every field added, a supersede only what changed, the vector summarised, a remove every field gone", () => {
+    const before = { id: "m1", kind: "fact", title: "Editor", content: "uses vim", confidence: 60, embedding: [0.1, 0.2], updated_at: "a" };
+    const after = { ...before, content: "uses helix", confidence: 55, embedding: [0.3, 0.4], updated_at: "b" };
+    expect(auditDiff(before, after)).toEqual([
+      { field: "content", before: "uses vim", after: "uses helix" },
+      { field: "confidence", before: "60", after: "55" },
+      { field: "embedding", before: "vector of 2 numbers", after: "vector of 2 numbers (changed)" },
+      { field: "updated_at", before: "a", after: "b" },
+    ]);
+    expect(auditDiff(null, { id: "m1", title: "t", embedding: null })).toEqual([
+      { field: "id", before: "—", after: "m1" }, { field: "title", before: "—", after: "t" }, { field: "embedding", before: "—", after: "none" },
+    ]);
+    expect(auditDiff({ id: "m1", project: null }, null)).toEqual([{ field: "id", before: "m1", after: "—" }, { field: "project", before: "global", after: "—" }]);
+    expect(auditDiff({ a: { x: 1 } }, { a: { x: 1 } })).toEqual([]);
+  });
+
+  test("chain rows: the live value, older superseded values and scheduled ones, each linked", () => {
+    const live = { id: "m1", state: "active", superseded_by: null };
+    const chain = [
+      { id: "m2", state: "superseded", superseded_by: "m1", title: "Editor", content: "uses vim", valid_from: "2026-01-01", updated_at: "2026-10-20T10:00:00.000Z" },
+      { id: "m3", state: "scheduled", superseded_by: "m1", title: "Editor", content: "uses zed", valid_from: "2099-01-01", updated_at: "2026-10-21T10:00:00.000Z" },
+    ];
+    const t = chainTable(chain, live, "UTC");
+    expect(t.rows.map((r: any) => r.href)).toEqual(["#/memories/m2", "#/memories/m3"]);
+    expect(cells(t.rows[0])).toEqual(["m2", "older value (superseded)", "Editor", "uses vim", "2026-01-01", "2026-10-20 10:00"]);
+    expect(cells(t.rows[1])[1]).toBe("scheduled from 2099-01-01");
+    const old = chainTable([{ id: "m1", state: "active", superseded_by: null, title: "Editor", content: "uses helix", valid_from: "2026-10-25", updated_at: "2026-10-25T10:00:00.000Z" }], { id: "m2", state: "superseded", superseded_by: "m1" }, "UTC");
+    expect(cells(old.rows[0])[1]).toBe("live value");
+  });
+
+  test("decision and retrieval rows: outcome, relationship, judge, judge_ms; injections and below-floor candidates linked to their conversation", () => {
+    const d = decisionTable([{ id: "sd1", at: "2026-10-25T10:00:00.000Z", source: "reflection", reflection_run_id: "rr1", outcome: "superseded", relationship: "conflict", judge: "conflict", judge_ms: 412, candidates: 3, error_code: null }], "UTC");
+    expect(d.columns).toEqual(["At", "Source", "Outcome", "Relationship", "Judge", "Judge time", "Candidates", "Reflection run", "Error"]);
+    expect(cells(d.rows[0])).toEqual(["2026-10-25 10:00", "reflection", "superseded", "conflict", "conflict", "412 ms", "3", "rr1", "—"]);
+    const r = retrievalTable([{ request_id: "rq1", conversation_id: "cv1", turn_id: "t1", at: "2026-10-25T10:00:00.000Z", rank: 1, score: 0.5, cosine: 0.4, keyword: 1 }], "UTC", "none");
+    expect(r.rows[0]!.href).toBe("#/conversations/cv1");
+    expect(cells(r.rows[0])).toEqual(["2026-10-25 10:00", "cv1", "t1", "rq1", "1", "0.500", "0.400", "1"]);
+  });
+
+  test("actions by state: active can be corrected, moved, deleted, flagged; superseded restored; scheduled deleted; deleted undeleted", () => {
+    const of = (memory: any, deleted = false) => actionsFor({ memory, deleted, audit: [] });
+    expect(of({ id: "m1", state: "active" })).toEqual(["correct", "move", "delete", "flag"]);
+    expect(of({ id: "m1", state: "superseded" })).toEqual(["restore", "delete", "flag"]);
+    expect(of({ id: "m1", state: "scheduled" })).toEqual(["delete", "flag"]);
+    expect(actionsFor({ memory: null, deleted: true, audit: [{ action: "insert" }, { action: "remove" }] })).toEqual(["undelete", "flag"]);
+    expect(actionsFor({ memory: null, deleted: true, audit: [{ action: "remove" }, { action: "expire" }] })).toEqual(["flag"]); // expired: gone for good
+  });
+
+  test("confirmation text says what happens, what it may cost and, for delete, how to undo", () => {
+    const memory = { id: "m1", state: "active", project: "personal", title: "Editor", content: "uses vim", superseded_by: null };
+    const chain = [{ id: "m2", state: "superseded", superseded_by: "m1" }];
+    const add = confirmText("add", { input: { kind: "fact", title: "Deploy", content: "rsync to deploy@host", project: "alpha" } });
+    expect(add).toContain("alpha");
+    expect(add).toMatch(/embedding call of about 9 tokens/); // ⌈(6 + 20) / 3⌉
+    expect(add).toMatch(/up to 3 judge calls/);
+    expect(add).toContain("dashboard.daily_spend_cap_usd");
+    expect(confirmText("add", { input: { kind: "fact", title: "t", content: "c", global: true } })).toMatch(/global/);
+
+    const correct = confirmText("correct", { memory, chain, input: { content: "uses helix" } });
+    expect(correct).toMatch(/supersede/i);
+    expect(correct).toMatch(/restor/i); // the old value stays restorable
+    expect(correct).toMatch(/embedding call of about \d+ tokens/);
+    expect(correct).toContain("dashboard.daily_spend_cap_usd");
+    expect(correct).not.toMatch(/judge/);
+    expect(confirmText("correct", { memory, chain, input: { content: "uses zed", valid_from: "2099-01-01" } })).toMatch(/schedul.*2099-01-01/i);
+
+    const move = confirmText("move", { memory, chain, input: { global: true } });
+    expect(move).toMatch(/from personal to global/);
+    expect(move).toMatch(/every project/);
+    expect(move).toMatch(/1 older or scheduled value/);
+    expect(move).toMatch(/no model call/i);
+    expect(confirmText("move", { memory, chain: [], input: { project: "alpha" } })).toMatch(/from personal to alpha/);
+
+    const del = confirmText("delete", { memory, chain });
+    expect(del).toMatch(/2 rows/);
+    expect(del).toMatch(/undo/i);
+    expect(del).toContain("commons memory restore m1");
+    expect(del).toMatch(/Undelete on this page/);
+    expect(del).toMatch(/no model call/i);
+
+    expect(confirmText("restore", { memory: { ...memory, id: "m2", state: "superseded", superseded_by: "m1" }, chain })).toMatch(/m1.*superseded row/);
+    expect(confirmText("undelete", { memory: null, chain: [], id: "m1" })).toMatch(/back.*as (it|they) w/);
+    expect(confirmText("flag", { memory, chain, input: { label: "memory_wrong" } })).toMatch(/memory_wrong.*Inbox/);
+    const preview = confirmText("preview", { input: { q: "x".repeat(30_000), project: "alpha" } });
+    expect(preview).toMatch(/about 667 tokens/); // the query is cut at 2,001 characters, as the request path does
+    expect(preview).toMatch(/nothing is saved/i);
+    expect(preview).toContain("dashboard.daily_spend_cap_usd");
+  });
+
+  test("action requests: each action's route and body, as the page sends them", () => {
+    expect(actionRequest("add", null, { kind: "fact", title: "t", content: "c", project: "alpha", valid_from: "" })).toEqual({ path: "memories", body: { kind: "fact", title: "t", content: "c", project: "alpha" } });
+    expect(actionRequest("add", null, { kind: "fact", title: "t", content: "c", global: true, project: "x" })).toEqual({ path: "memories", body: { kind: "fact", title: "t", content: "c", global: true } });
+    expect(actionRequest("correct", "m/1", { content: "c", title: "", valid_from: "2099-01-01" })).toEqual({ path: "memories/m%2F1/correct", body: { content: "c", valid_from: "2099-01-01" } });
+    expect(actionRequest("move", "m1", { project: "beta" })).toEqual({ path: "memories/m1/move", body: { project: "beta" } });
+    expect(actionRequest("move", "m1", { global: true })).toEqual({ path: "memories/m1/move", body: { global: true } });
+    expect(actionRequest("delete", "m1", {})).toEqual({ path: "memories/m1/delete", body: {} });
+    expect(actionRequest("restore", "m1", {})).toEqual({ path: "memories/m1/restore", body: {} });
+    expect(actionRequest("undelete", "m1", {})).toEqual({ path: "memories/m1/restore", body: {} });
+    expect(actionRequest("flag", "m1", { label: "memory_wrong", note: "" })).toEqual({ path: "annotations", body: { target_kind: "memory", target_id: "m1", label: "memory_wrong" } });
+  });
+});

@@ -118,6 +118,14 @@ details.request > .inner { padding: 0 0.75rem 0.75rem; }
 .tag.bad { border-color: var(--err-fg); }
 .tag.warn { border-color: var(--warn-fg); }
 .hidden-arm { background: var(--warn-bg); color: var(--warn-fg); padding: 0.4rem 0.6rem; border-radius: 4px; }
+.action { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.5rem 0; background: var(--bg); }
+.action p { max-width: 60rem; }
+.actions { margin: 0.75rem 0; }
+.act { display: contents; }
+.actions .action { flex-basis: 100%; }
+.audit { border-left: 3px solid var(--line); padding-left: 0.75rem; margin: 0.75rem 0; }
+.audit > h3 { margin: 0 0 0.25rem; font-size: 0.95rem; }
+table.list td.clip { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 section.inbox { margin-bottom: 1.25rem; }
 section.inbox h2 .count { color: var(--muted); font-weight: 400; }
