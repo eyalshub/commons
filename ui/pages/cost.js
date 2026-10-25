@@ -14,7 +14,7 @@ const cellNum = (/** @type {string} */ text) => ({ text, cls: "num" });
 
 /** One row per group key: agent, side, overhead, the total with its unknown rows, reported and priced sums. @param {any[]} groups @param {string} group @returns {import("../lib/view.js").TableModel} */
 export const costTable = (groups, group) => ({
-  columns: [group[0]?.toUpperCase() + group.slice(1), "Agent", "Side", "Overhead", "Total", "Reported", "Priced", "Unknown rows"],
+  columns: [group[0]?.toUpperCase() + group.slice(1), "Agent (known)", "Side (known)", "Overhead (known)", "Total", "Reported", "Priced", "Unknown rows"],
   rows: groups.map((g) => ({
     key: g.key,
     cells: [
@@ -69,7 +69,7 @@ export function view(cost, tz) {
     <p class="muted">Rows priced unknown are counted, never as $0. Up to 200 shown; a row opens its conversation.</p>
     ${table(unknownTable(cost.unknown, tz))}
     <h2>Prices as of each engine run</h2>
-    <p class="muted">Each row is priced with the snapshot of the engine run that served it, in dollars per million tokens; a reported cost wins over it.</p>
+    <p class="muted">The snapshots of the latest 20 engine runs started by the end of this range, in dollars per million tokens. Each request is priced with the snapshot of the run that served it; a reported cost wins over it.</p>
     ${table(priceTable(cost.runs ?? [], tz))}`;
 }
 

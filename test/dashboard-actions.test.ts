@@ -401,7 +401,7 @@ test("GET estimate: the calls each POST charges with tokens and dollars, the tot
   expect(c.db.prepare("select (select count(*) from requests) + (select count(*) from memories) + (select count(*) from save_decisions) as n").get()).toEqual(before);
 });
 
-test("GET estimate for compare and eval reads no body column on the main thread: sizes and max_tokens come from SQL (stage 5 carry)", async () => {
+test("GET estimate for compare, eval, run and dry-run reads no body column on the main thread: sizes and max_tokens come from SQL, transcripts at their longest (stage 5 carry, review round 1)", async () => {
   const c = await start({ memory: [{ kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null }] });
   const [, turnA] = await c.replay(2);
   const est = (action: string, body: unknown) => c.get(`/estimate?action=${action}&body=${encodeURIComponent(JSON.stringify(body))}`);
@@ -411,13 +411,17 @@ test("GET estimate for compare and eval reads no body column on the main thread:
   const sqls = await capture(c.db, async () => {
     for (const body of ["client", "forwarded"]) answers.push((await est("compare", { request_id: turnA.id, models: ["claude-haiku-4-5"], body })).body);
     answers.push((await est("eval", { annotation_ids: [baseline.body.id, slow.body.id] })).body);
+    for (const action of ["run", "dry_run"]) answers.push((await est(action, { conversation_id: turnA.conversation_id })).body);
   });
   // a body column appears only inside octet_length (read from the record header) or json_extract (in SQLite): never a value handed to JS
   const bodyRefs = sqls.flatMap((s) => [...s.replace(/octet_length\(\w+\.request_json\)|json_extract\(\w+\.request_json, '\$\.max_tokens'\)/g, "").matchAll(/\b(request_json|response_json|delta_json)\b/g)].map(() => s));
   expect(bodyRefs).toEqual([]);
   const stored = c.db.prepare("select octet_length(request_json) as bytes, request_json from requests where id = ?").get(turnA.id) as Obj;
   const out = JSON.parse(stored.request_json).max_tokens ?? 4096;
-  const [client, forwarded, evalEst] = answers as [Obj, Obj, Obj];
+  const [client, forwarded, evalEst, run, dry] = answers as [Obj, Obj, Obj, Obj, Obj];
+  // run and dry-run: one reflection call (both attempts) on the longest transcript reflection keeps, 12,000 characters plus the prompt
+  expect(dry.parts).toEqual([{ call: "reflection", model: "claude-haiku-4-5", input_tokens: 2 * Math.ceil(15_000 / 3), output_tokens: 4096, usd: expect.any(Number) }]);
+  expect(run.parts[0]).toEqual(dry.parts[0]);
   expect(client.parts).toEqual([{ call: "completion", model: "claude-haiku-4-5", input_tokens: Math.ceil(stored.bytes / 3), output_tokens: out, usd: expect.any(Number) }]);
   expect(forwarded.parts[0].input_tokens).toBeGreaterThan(client.parts[0].input_tokens); // the stored memory block is counted
   // memory_baseline: with memory (the blocks) and without, on the served model; the slow flag: one compare on the served model
@@ -429,7 +433,7 @@ test("GET estimate for compare and eval reads no body column on the main thread:
   expect(await est("compare", { request_id: turnA.id, models: ["claude-haiku-4-5"], body: "forwarded" })).toMatchObject({ status: 409, body: { error: expect.stringMatching(/no stored body/) } });
 });
 
-test("GET estimate: a body param over 4,096 characters is a JSON 400 naming the field, not Node's 431", async () => {
+test("GET estimate: a body param over 4,096 characters is a JSON 400 naming the field (an ASCII body; the page refuses a longer encoded one before asking, see ui-lib)", async () => {
   const c = await start();
   const r = await c.get(`/estimate?action=preview&body=${encodeURIComponent(JSON.stringify({ q: "x".repeat(5000) }))}`);
   expect(r).toEqual({ status: 400, body: { error: "body: at most 4096 characters (keep the form small)" } });

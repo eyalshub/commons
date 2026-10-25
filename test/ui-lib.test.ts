@@ -501,6 +501,13 @@ describe("stage 6 pages", () => {
       replies[2]!(answer({ which: "c" }));
       await settle();
       expect(act.state.est).toBeNull();
+      // a body whose encoding would pass Node's 16 KiB header limit (a bare 431) is refused in the page, before any request
+      act.check({ models: "א".repeat(2500) }); // 2,500 Hebrew letters: 15,000 encoded characters
+      await settle();
+      expect(replies).toHaveLength(3);
+      expect(act.state.estError.message).toMatch(/too long to send/);
+      act.check({ models: "a".repeat(2500) });
+      expect(replies).toHaveLength(4);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -528,7 +535,7 @@ describe("stage 6 pages", () => {
   test("cost models: groups with the total beside unknown rows (never $0), unknown rows with the reason, prices per engine run, the chart's series", () => {
     const groups = [{ key: "claude-haiku-4-5", agent: 0.5, side: 0, overhead: 0.0012345, unknown_rows: 0, total: 0.5012345, reported: 0.5, priced: 0.0012345 }, { key: "mystery", agent: 0, side: 0, overhead: 0, unknown_rows: 3, total: 0, reported: 0, priced: 0 }];
     const t = costTable(groups, "model");
-    expect(t.columns).toEqual(["Model", "Agent", "Side", "Overhead", "Total", "Reported", "Priced", "Unknown rows"]);
+    expect(t.columns).toEqual(["Model", "Agent (known)", "Side (known)", "Overhead (known)", "Total", "Reported", "Priced", "Unknown rows"]);
     expect(cells(t.rows[0])).toEqual(["claude-haiku-4-5", "$0.50", "$0.00", "$0.001235", "$0.50", "$0.50", "$0.001235", "0"]);
     expect(cells(t.rows[1])[4]).toBe("unknown (3 rows)");
     const u = unknownTable([{ request_id: "rq1", conversation_id: "cv1", at: T, model: "mystery", reason: "no_price" }, { request_id: "rq2", conversation_id: "cv1", at: T, model: "m", reason: "null_usage" }], "UTC");
@@ -547,7 +554,10 @@ describe("stage 6 pages", () => {
     expect(cells(c.rows[0])).toEqual(["claude-sonnet-4-5", "anthropic", "anthropic", "code", "$3", "$15", "$0.3", "$3.75", "sonnet"]);
     expect(cells(c.rows[1]).slice(2)).toEqual(["—", "code", "—", "—", "—", "—", "—"]);
     expect(aliasTable(aliases).rows.map(cells)).toEqual([["sonnet", "claude-sonnet-4-5"], ["fast", "the fast tier's pick"]]);
-    expect(bindingTable([{ conversation_id: "cv1", bound_model: "m", bound_at: T }], "UTC").rows[0]!.href).toBe("#/conversations/cv1");
+    const bound = bindingTable([{ conversation_id: "cv1", bound_model: "m", bound_at: T, expires_at: "2026-10-26T10:00:00.000Z" }, { conversation_id: "cv2", bound_model: "m", bound_at: "2026-10-01T10:00:00.000Z", expires_at: "2026-10-02T10:00:00.000Z" }], "UTC", Date.parse(T));
+    expect(bound.columns).toEqual(["Conversation", "Bound model", "Bound at", "Expires"]);
+    expect(bound.rows[0]!.href).toBe("#/conversations/cv1");
+    expect(bound.rows.map((r) => [cells(r)[3], r.cls])).toEqual([["2026-10-26 10:00", undefined], ["expired 2026-10-02 10:00", "muted"]]);
     const s = statsTable([{ model: "m", provider: "p", requests: 10, errors: 1, error_rate: 0.1, switches: 2, translated: 3, native: 7, ttfb_ms_p50: 100, ttfb_ms_p95: null, duration_ms_p95: 900 }]);
     expect(cells(s.rows[0])).toEqual(["m", "p", "10", "1", "10.0%", "2", "7", "3", "100 ms", "—", "900 ms"]);
     expect(s.rows[0]!.cls).toBe("warn");
@@ -583,6 +593,9 @@ describe("stage 6 pages", () => {
     expect(t.rows[0]!.href).toBe("#/annotations/an_1");
     expect(cells(t.rows[0])).toEqual(["2026-10-25 10:00", "an_1", "memory m1", "memory_wrong", "—", "wrong date", "open", "cmp_1", "—"]);
     expect(t.rows[0]!.cells[7]).toEqual({ text: "cmp_1", href: "#/models/cmp_1" });
+    // §7.2: a target or expected memory that is gone reads as deleted, still linked to its page (which offers undelete)
+    const gone = annotationTable([{ ...a, ref_id: "m2", target_deleted: 1, ref_deleted: 1 }], "UTC").rows[0]!;
+    expect([gone.cells[2], gone.cells[4]]).toEqual([{ text: "memory m1 (deleted)", href: "#/memories/m1" }, { text: "m2 (deleted)", href: "#/memories/m2" }]);
 
     expect(outcomeOf({ label: "missed_memory", passed: 1, detail: {} }).short).toBe("passed");
     expect(outcomeOf({ label: "missed_memory", passed: 0, detail: {} }).short).toBe("failed");

@@ -25,6 +25,9 @@ export const targetHref = (kind, id) =>
 /** The export link for the list's status and label filters (§13 step 3). @param {Record<string, string>} state */
 export const exportHref = (state) => href(`annotations/export.jsonl${writeState({ status: state.status, label: state.label })}`);
 
+/** A memory that no longer exists reads as deleted (§7.2); its page offers undelete when it can. @param {number | null | undefined} deleted */
+const gone = (deleted) => (deleted ? " (deleted)" : "");
+
 /** @param {any[]} items @param {string} tz @returns {import("../lib/view.js").TableModel} */
 export const annotationTable = (items, tz) => ({
   columns: ["Created", "Flag", "Target", "Label", "Expected", "Note", "Status", "Compare group", "Resolution"],
@@ -33,8 +36,8 @@ export const annotationTable = (items, tz) => ({
     href: link("annotations", a.id),
     cls: a.status === "open" ? undefined : "muted",
     cells: [
-      whenCell(a.created_at, tz), a.id, { text: `${a.target_kind} ${a.target_id}`, href: targetHref(a.target_kind, a.target_id) }, a.label,
-      a.ref_id ? { text: a.ref_id, href: link("memories", a.ref_id) } : "—", a.note ?? "—", a.status,
+      whenCell(a.created_at, tz), a.id, { text: `${a.target_kind} ${a.target_id}${gone(a.target_deleted)}`, href: targetHref(a.target_kind, a.target_id) }, a.label,
+      a.ref_id ? { text: `${a.ref_id}${gone(a.ref_deleted)}`, href: link("memories", a.ref_id) } : "—", a.note ?? "—", a.status,
       a.compare_group ? { text: a.compare_group, href: link("models", a.compare_group) } : "—", a.resolution ?? "—",
     ],
   })),
@@ -188,8 +191,8 @@ export function annotationView(a, runs, tz, reload) {
   return html`<p><a href=${link("annotations")}>← Annotations & eval</a></p>
     <h1>${`Flag ${a.id}`}</h1>
     ${facts([
-      ["Target", target ? html`<a href=${target}>${`${a.target_kind} ${a.target_id}`}</a>` : `${a.target_kind} ${a.target_id}`], ["Label", a.label],
-      ["Expected", a.ref_id ? html`<a href=${link("memories", a.ref_id)}>${a.ref_id}</a>` : null], ["Note", a.note], ["Status", a.status], ["Created", when(a.created_at, tz)],
+      ["Target", target ? html`<a href=${target}>${`${a.target_kind} ${a.target_id}${gone(a.target_deleted)}`}</a>` : `${a.target_kind} ${a.target_id}`], ["Label", a.label],
+      ["Expected", a.ref_id ? html`<a href=${link("memories", a.ref_id)}>${`${a.ref_id}${gone(a.ref_deleted)}`}</a>` : null], ["Note", a.note], ["Status", a.status], ["Created", when(a.created_at, tz)],
       ["Compare group", a.compare_group ? html`<a href=${link("models", a.compare_group)}>${a.compare_group}</a>` : null], ["Resolution", a.resolution], ["Resolved", when(a.resolved_at, tz)],
     ])}
     <div class="actions row">

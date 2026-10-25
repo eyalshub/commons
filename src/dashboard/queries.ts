@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Config } from "../config.ts";
 import { priceRequests, type PricedRow } from "../cost.ts";
 import { UNASSIGNED } from "../memory/store.ts";
+import { BINDING_TTL_MS } from "../router.ts";
 import { todayIn } from "../time.ts";
 import { addDays, dayStart, PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY } from "./spend.ts";
 
@@ -646,7 +647,9 @@ export function models(db: DatabaseSync, config: Config, w: Window) {
     range: { from: w.from, to: w.to, tz: w.tz },
     catalog: config.models.map((m) => ({ name: m.name, provider: m.provider, kind: config.providers[m.provider]?.kind ?? null, tier: m.tier, price: m.price ?? null })),
     aliases: config.aliases,
-    bindings: db.prepare("select id as conversation_id, bound_model, bound_at from conversations where bound_model is not null order by bound_at desc limit 200").all(),
+    // §7.1 "bindings and expiry": a binding lapses BINDING_TTL_MS after its last use (each use slides bound_at, router.ts)
+    bindings: (db.prepare("select id as conversation_id, bound_model, bound_at from conversations where bound_model is not null order by bound_at desc limit 200").all() as { bound_at: string }[])
+      .map((b) => ({ ...b, expires_at: new Date(Date.parse(b.bound_at) + BINDING_TTL_MS).toISOString() })),
     stats,
     compare_groups: db.prepare("select compare_group as id, count(*) as requests, min(at) as first_at from requests where compare_group is not null group by compare_group order by first_at desc limit 50").all(),
   };
@@ -684,7 +687,9 @@ export function listAnnotations(db: DatabaseSync, f: { id?: string; status?: str
   const args: string[] = [];
   for (const k of ["id", "status", "label", "target_kind"] as const) if (f[k]) where.push(`a.${k} = ?`), args.push(f[k]!);
   if (f.cursor) where.push(after("a.created_at", "a.id")), args.push(f.cursor.at, f.cursor.at, f.cursor.id);
-  const rows = db.prepare(`select a.* from annotations a ${where.length ? `where ${where.join(" and ")}` : ""} order by a.created_at desc, a.id desc limit ?`).all(...args, f.limit + 1) as Record<string, unknown>[];
+  // §7.2: a target or expected memory that no longer exists shows as deleted (its page offers undelete when it can)
+  const rows = db.prepare(`select a.*, case when a.target_kind = 'memory' then not exists (select 1 from memories m where m.id = a.target_id) end as target_deleted,
+      case when a.ref_id is not null then not exists (select 1 from memories m where m.id = a.ref_id) end as ref_deleted from annotations a ${where.length ? `where ${where.join(" and ")}` : ""} order by a.created_at desc, a.id desc limit ?`).all(...args, f.limit + 1) as Record<string, unknown>[];
   return pageOf(rows, f.limit, "created_at");
 }
 

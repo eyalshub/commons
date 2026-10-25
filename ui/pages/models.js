@@ -4,7 +4,7 @@
 import { html, Load, table, figure, empty, whenCell } from "../lib/view.js";
 import { get } from "../lib/api.js";
 import { link } from "../lib/url.js";
-import { money, ms, num, pct } from "../lib/format.js";
+import { money, ms, num, pct, when } from "../lib/format.js";
 import { bar } from "../lib/chart.js";
 import { requestView } from "./conversation.js";
 import { Act } from "./memory.js";
@@ -34,11 +34,17 @@ export const aliasTable = (aliases) => ({
   empty: "No alias in commons.yaml.",
 });
 
-/** Conversations bound to a model (the router keeps a conversation on its model). @param {any[]} bindings @param {string} tz @returns {import("../lib/view.js").TableModel} */
-export const bindingTable = (bindings, tz) => ({
-  columns: ["Conversation", "Bound model", "Bound at"],
-  rows: bindings.map((b) => ({ key: b.conversation_id, href: link("conversations", b.conversation_id), cells: [b.conversation_id, b.bound_model, whenCell(b.bound_at, tz)] })),
-  empty: "No conversation is bound to a model yet. The router binds a conversation to the model it routed its first turn to.",
+/**
+ * Conversations bound to a model, with when the binding lapses (a day after its last use; each use slides it) or that it has.
+ * @param {any[]} bindings @param {string} tz @param {number} [now] @returns {import("../lib/view.js").TableModel}
+ */
+export const bindingTable = (bindings, tz, now = Date.now()) => ({
+  columns: ["Conversation", "Bound model", "Bound at", "Expires"],
+  rows: bindings.map((b) => {
+    const expired = Date.parse(b.expires_at) <= now;
+    return { key: b.conversation_id, href: link("conversations", b.conversation_id), cls: expired ? "muted" : undefined, cells: [b.conversation_id, b.bound_model, whenCell(b.bound_at, tz), expired ? `expired ${when(b.expires_at, tz)}` : whenCell(b.expires_at, tz)] };
+  }),
+  empty: "No conversation is bound to a model yet. A request naming an alias that picks a tier binds its conversation to the pick for a day.",
 });
 
 /** Latency and errors per model and provider, native vs translated. @param {any[]} stats @returns {import("../lib/view.js").TableModel} */

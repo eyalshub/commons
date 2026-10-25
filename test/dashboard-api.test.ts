@@ -439,6 +439,12 @@ test("stage 6 reads: reflection/status lists parked conversations and maintenanc
   const ats = status.maintenance.map((e: Obj) => e.at);
   expect(ats).toEqual([...ats].sort().reverse());
   expect((await c.api("/annotations?id=an_seed_1")).body.items.map((a: Obj) => a.id)).toEqual(["an_seed_1"]);
+  // review round 1: a memory target or ref that no longer exists is marked deleted; bindings carry their expiry
+  c.db.prepare("insert into annotations(id, target_kind, target_id, label, ref_id, created_at) values ('an_gone', 'memory', 'mem_none', 'memory_wrong', 'mem_seed_1', ?)").run(new Date().toISOString());
+  expect((await c.api("/annotations?id=an_gone")).body.items[0]).toMatchObject({ target_deleted: 1, ref_deleted: 0 });
+  expect((await c.api("/annotations?id=an_seed_1")).body.items[0]).toMatchObject({ target_deleted: null, ref_deleted: null });
+  c.db.prepare("update conversations set bound_model = 'claude-haiku-4-5', bound_at = '2026-10-01T10:00:00.000Z' where id = 'cv_seed_3'").run();
+  expect((await c.api("/models")).body.bindings.find((b: Obj) => b.conversation_id === "cv_seed_3")).toMatchObject({ bound_at: "2026-10-01T10:00:00.000Z", expires_at: "2026-10-02T10:00:00.000Z" });
   const runs = (await c.api("/cost?range=30d")).body.runs;
   expect(runs.length).toBeGreaterThan(0);
   expect(runs[0]).toEqual({ id: expect.any(String), version: expect.any(String), started_at: expect.any(String), prices: expect.any(Object) });

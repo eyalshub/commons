@@ -224,6 +224,9 @@ const KINDS = ["fact", "preference", "procedure", "contact"];
 /** One line, as reflection stores titles and content: a browser input would drop line breaks silently. @param {string} t */
 export const oneLine = (t) => t.trim().replace(/\s*[\r\n]+\s*/g, " ");
 
+/** The longest encoded `body` the page sends to GET estimate: with the path and headers it stays under Node's 16 KiB header limit (a longer one is a bare 431). */
+export const ESTIMATE_URL_MAX = 14_000;
+
 /** Escape cancels an open dialog (§7.2 keyboard). @param {() => void} cancel @returns {(e: KeyboardEvent) => void} */
 export const onEscape = (cancel) => (e) => {
   if (e.key !== "Escape") return;
@@ -249,6 +252,8 @@ export class Dialog extends Component {
     const key = `${action} ${JSON.stringify(body)}`;
     this.asked = key;
     this.setState({ est: null, estError: null });
+    if (encodeURIComponent(JSON.stringify(body)).length > ESTIMATE_URL_MAX)
+      return Promise.resolve(this.setState({ estError: new Error("this text is too long to send in the address (Node refuses an address over 16 KB); shorten it, especially text outside English") }));
     return get("estimate", { action, body: JSON.stringify(body) }).then(
       (est) => void (this.asked === key && this.setState({ est })),
       (err) => void (this.asked === key && this.setState({ estError: err })),

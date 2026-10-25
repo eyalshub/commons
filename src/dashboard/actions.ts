@@ -3,7 +3,6 @@ import { z } from "zod";
 import type { Format } from "../catalog.ts";
 import { CompareError, runCompare } from "../compare.ts";
 import { COMPARE_LABELS, dryRun, recordVerdict, requestOf, runEval, type EvalDeps } from "../eval.ts";
-import { buildTranscript } from "../memory/reflect.ts";
 import { correctMemory, saveMemory, writeDecision, type SaveDeps } from "../memory/save.ts";
 import { MemoryConflictError, UNASSIGNED, type MemoryRow } from "../memory/store.ts";
 import { maintain, reflectNow } from "../memory/worker.ts";
@@ -147,20 +146,18 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       const p = parse(PREVIEW, body);
       return { p, parts: previewParts(deps, p.q) };
     },
+    // run and dry_run are priced at the longest transcript reflection keeps (head and tail), not by building it: that reads response_json (§11.2)
     run: (body: unknown) => {
       const { conversation_id } = parse(z.object({ conversation_id: id }), body);
       const w = worker();
-      const conv = db.prepare("select reflected_through from conversations where id = ?").get(conversation_id) as { reflected_through: number } | undefined;
-      if (!conv) throw new ApiError(404, `conversation ${conversation_id} not found`);
-      return { p: { conversation_id }, w, parts: [reflectionCall(buildTranscript(db, conversation_id, conv.reflected_through)?.text.length ?? 0), ...saves()] };
+      if (!db.prepare("select 1 from conversations where id = ?").get(conversation_id)) throw new ApiError(404, `conversation ${conversation_id} not found`);
+      return { p: { conversation_id }, w, parts: [reflectionCall(TRANSCRIPT_CHARS), ...saves()] };
     },
     dry_run: (body: unknown) => {
       const p = parse(z.object({ conversation_id: id, from_turn: z.number().int().positive().optional(), to_turn: z.number().int().positive().optional() }), body);
       const w = worker();
-      const conv = db.prepare("select reflected_through from conversations where id = ?").get(p.conversation_id) as { reflected_through: number } | undefined;
-      if (!conv) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
-      const transcript = buildTranscript(db, p.conversation_id, p.from_turn !== undefined ? p.from_turn - 1 : conv.reflected_through, p.to_turn);
-      return { p, w, parts: [reflectionCall(transcript?.text.length ?? 0)] }; // a dry run saves nothing: no judge, no embedding
+      if (!db.prepare("select 1 from conversations where id = ?").get(p.conversation_id)) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
+      return { p, w, parts: [reflectionCall(TRANSCRIPT_CHARS)] }; // a dry run saves nothing: no judge, no embedding
     },
     compare: (body: unknown) => {
       const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);
