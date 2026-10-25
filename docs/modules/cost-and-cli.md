@@ -25,6 +25,7 @@ M6 stage 1b (Task 7):
 
 - `type PricedRow = RequestRow & { provider_kind?: string | null; price_json?: string | null }`; `type CostResult` (now exported) gains `side`.
 - `priceRequests(rows: PricedRow[], catalog, override?)`: price = override over the row's run snapshot entry for its served model when `price_json` is present, else `catalog.price`; usage format from `provider_kind` (`openai` on a `messages` row = translated, OpenAI usage; `anthropic` = Anthropic usage; anything else = M5's catalog lookup); F1 and the NULL rule unchanged. `agent` is client rows with no purpose (spec §8); client rows with a purpose (side calls) sum into `side` (and a `side` line on the table) and stay out of the cache-hit share.
+- M6.5 Stage 1: nothing in `cost.ts` changed. A run's `price_json` can now gain keys after it starts: `addRunPrice(db, runId, model, price)` (runs.ts, evidence.md) adds a used discovered price when the key is absent and never changes one, so a row still prices from its run's snapshot and a later refresh never changes an earlier run's cost (C3). `catalog.price(model)` (the fallback for rows without a snapshot) also returns a discovered price when a `Discovery` is attached (config-and-catalog.md).
 - `RecordStore.pricedRows(conversationId)`: requests left join `request_meta` and `engine_runs`, ordered by seq. `commons cost` prices from it.
 
 ## 3. Decisions not in the plan, and why
@@ -76,6 +77,8 @@ The live smoke is in README "Verified with": `node src/cli.ts serve --config <fi
 - **Prices are frozen per engine run** (M6): a price added or changed in `commons.yaml` reaches only rows of later runs; earlier rows of a model the run had no price for stay `unknown` unless `--input/--output/…` is passed. The legacy run's snapshot is the catalog of the first M6 start, not what pre-M6 rows were really charged.
 
 ## 6. What the next stage needs to know
+
+- M6.5: a row of a model whose price is in neither the start snapshot nor added by `addRunPrice` stays `unknown`, even when the discovered list has a price today; Stage 2 must call `addRunPrice` for every request whose `catalog.price(model, provider)` is defined, including catalog entries without a `price:` line (discovery.md §6).
 
 - `origin = 'commons'` rows now exist (M2: the judge and embedding calls, recorded under `cv_commons` by `serve`'s worker and by `memory add`/`search`, so `cost cv_commons` is where they sum into `overhead`; since M6 the request-path query embedding is a row of the client's conversation instead, context.md §5; see llm.md); reflection and compare rows will too; set `origin` and `purpose` on the `RequestRecord` and the report needs no change. Rows priced from a provider's `cost_usd` (OpenRouter's `usage.cost`) print ` (reported)`.
 - `priceRequests` is pure and takes any `PricedRow[]` (a plain `RequestRow` prices at today's catalog); a future `cost --project` or `--since` only needs a different query, joined like `pricedRows`.
