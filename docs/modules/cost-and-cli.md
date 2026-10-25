@@ -38,6 +38,7 @@ M6 stage 1b (Task 7):
 - **`serve` binds `127.0.0.1`**, not every interface: the printed URL says `localhost` and the provider keys sit behind that port. `listen(port)` alone would have exposed them on the LAN.
 - **Relative `data_dir` resolves against the current directory** (`path.resolve`), as config-and-catalog.md §6 asked the caller to do; `~` was already expanded by `loadConfig`.
 - **`check` runs the script on the current directory**, which is this repository in every intended use; the script's path is taken relative to `cli.ts`, so `npx commons check` from elsewhere still finds it.
+- **M6.5: `cost` builds its `Catalog` without a discovered source**, so a row with no run snapshot (`price_json` null) is priced from the yaml only, never at today's live discovered price; a discovered price reaches `cost` only through the run snapshot the server added it to.
 - **`init` writes with the `wx` flag** and turns `EEXIST` into the refusal, instead of a check-then-write; it also prints which providers were commented out and the next command.
 
 - **The D1 rule keys on `endpoint`** (M4; M5 adds translated `messages` rows, found through the catalog), not the provider kind: the endpoint is what decides which usage fields the answer's format has, and it is on every row. An OpenAI `chat_completions` answer that does report `prompt_tokens_details.cached_tokens` stores it and is priced from it as before.
