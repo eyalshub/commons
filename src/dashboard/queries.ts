@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Config } from "../config.ts";
 import { priceRequests, type PricedRow } from "../cost.ts";
+import { parseJson } from "../eval.ts";
 import { UNASSIGNED } from "../memory/store.ts";
 import { BINDING_TTL_MS } from "../router.ts";
 import { todayIn } from "../time.ts";
@@ -70,7 +71,6 @@ function pageOf<T extends Record<string, unknown>>(rows: T[], limit: number, at:
 /** `(at, id)` strictly after the cursor in descending order. */
 const after = (atCol: string, idCol: string) => `(${atCol} < ? or (${atCol} = ? and ${idCol} < ?))`;
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-const parseJson = (s: string | null) => (s === null ? null : JSON.parse(s));
 
 export type CostedRow = PricedRow & { ok?: number | null };
 export type RowCost = { cost: number | null; reported: boolean; reason: "no_price" | "null_usage" | "error" | null; bucket: "agent" | "side" | "overhead" };
@@ -131,6 +131,9 @@ export function keepHours(db: DatabaseSync): void {
   hourly.set(db, { sources: new Map(), unprojected: new Set() });
 }
 
+const FIXED = new Set(["cv_side", "cv_commons", "cv_dashboard"]); // own and side conversations: their project never changes after the first row
+const noProject = (set: Set<string>, r: Record<string, any>) => r.project === null && r.conversation_id && !FIXED.has(r.conversation_id) && set.add(r.conversation_id);
+
 /** `read` over [fromIso, toIso) through the hours `db` keeps (keepHours); `countSql` counts the source's rows per hour ("YYYY-MM-DDTHH", n). */
 export function byHour<T>(db: DatabaseSync, source: string, countSql: string, read: (fromIso: string, toIso: string) => T[], w: { fromIso: string; toIso: string }): T[] {
   const state = hourly.get(db);
@@ -142,11 +145,18 @@ export function byHour<T>(db: DatabaseSync, source: string, countSql: string, re
   if (!state || last <= first) return read(w.fromIso, w.toIso);
   const { sources } = state;
   const hours = sources.get(source) ?? sources.set(source, new Map()).get(source)!;
+  let dropped = false;
   for (const [h, kept] of hours)
     if (kept.used < now - IDLE_MS) {
       hours.delete(h);
-      interned.clear();
+      dropped = true;
     }
+  if (dropped) {
+    interned.clear();
+    // only conversations a kept row still names stay in the no-project set
+    state.unprojected.clear();
+    for (const s of sources.values()) for (const kept of s.values()) for (const r of kept.rows) noProject(state.unprojected, r);
+  }
   if (state.unprojected.size) {
     const got = new Map((db.prepare("select id, project from conversations where project is not null and id in (select value from json_each(?))")
       .all(JSON.stringify([...state.unprojected])) as { id: string; project: string }[]).map((c) => [c.id, c.project]));
@@ -161,7 +171,7 @@ export function byHour<T>(db: DatabaseSync, source: string, countSql: string, re
     let kept = hours.get(h);
     if (!kept || kept.n !== n) {
       hours.set(h, (kept = { n, rows: n ? (read(iso(h), iso(h + HOUR)) as Record<string, any>[]) : [], used: now }));
-      for (const r of kept.rows) if (r.project === null && r.conversation_id) state.unprojected.add(r.conversation_id);
+      for (const r of kept.rows) noProject(state.unprojected, r);
     }
     kept.used = now;
     for (const r of kept.rows as T[]) out.push(r);
@@ -175,7 +185,7 @@ export const REQUESTS_PER_HOUR = "select substr(at, 1, 13) as h, count(*) as n f
 export function windowRows(db: DatabaseSync, w: { fromIso: string; toIso: string }): (CostedRow & Record<string, any>)[] {
   const stmt = db.prepare(
     `select ${PRICED_COLUMNS}, r.served_model as model, r.served_provider, r.stream, r.first_byte_ms, r.duration_ms, r.switched_from, m.ok, m.translated, m.parse_fault,
-       m.route_source, m.commons_ms, m.identity_ms, m.route_ms, m.context_ms, m.embed_ms, m.reflection_run_id, e.version, ${PROFILE_SQL} as profile, c.project
+       m.route_source, m.commons_ms, m.identity_ms, m.route_ms, m.context_ms, m.embed_ms, m.redactions, m.reflection_run_id, e.version, ${PROFILE_SQL} as profile, c.project
      from requests r ${ROW_JOINS} where r.at >= ? and r.at < ?`,
   );
   const read = (a: string, b: string) => {

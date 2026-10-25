@@ -6,7 +6,7 @@ import { COMPARE_LABELS, dryRun, recordVerdict, requestOf, runEval, type EvalDep
 import { correctMemory, saveMemory, writeDecision, type SaveDeps } from "../memory/save.ts";
 import { MemoryConflictError, UNASSIGNED, type MemoryRow } from "../memory/store.ts";
 import { maintain, reflectNow } from "../memory/worker.ts";
-import { ApiError, PREVIEW, previewParts, type Route } from "./api.ts";
+import { ApiError, parse, PREVIEW, previewParts, type Route } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
 import { contextDeps, embedder, embedParts, judgeOf, logOf, ownCalls, spendRefusal, todayOf, tokens, type Part } from "./own.ts";
 import { rebuildClientBody } from "./rebuild.ts";
@@ -23,15 +23,6 @@ const TRANSCRIPT_CHARS = 12_000; // reflect.ts keeps head 4,000 + tail 8,000
 const DEFAULT_OUT = 4096;
 export const ESTIMATE_BODY_MAX = 4096;
 
-/** zod over a JSON body; a failure is a 400 naming the field. */
-function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
-  const r = schema.safeParse(body ?? {});
-  if (!r.success) {
-    const issue = r.error.issues[0]!;
-    throw new ApiError(400, `${issue.path.join(".") || "body"}: ${issue.message}`);
-  }
-  return r.data;
-}
 
 /**
  * A store (or reflection) refusal as the API's answer, with the store's own message: "… not found" is 404, a correction of a non-live row

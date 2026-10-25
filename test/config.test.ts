@@ -194,3 +194,11 @@ timezone: Asia/Jerusalem
   expect(() => loadConfig(write(`${base}clients: { x: { token: chat, mode: chat } }\n`), { A: "k" })).toThrow(/clients\.x\.token: must be at least 16 characters/);
   expect(loadConfig(write(clients), { A: "k" }, { allowMissingKeys: true }).clients.claude!.token).toBe("");
 });
+
+test("listen_extra: a non-empty list is a ConfigError naming the field (a container reaches 127.0.0.1 via host.docker.internal); empty or absent is fine", () => {
+  const base = "providers:\n  a: { kind: anthropic, key: $A }\n";
+  expect(() => loadConfig(write(`${base}listen_extra: ["0.0.0.0"]\n`), { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(write(`${base}listen_extra: ["0.0.0.0"]\n`), { A: "k" })).toThrow(/listen_extra: not supported: a container reaches 127\.0\.0\.1 via host\.docker\.internal; see README/);
+  expect(loadConfig(write(`${base}listen_extra: []\n`), { A: "k" }).listen_extra).toEqual([]);
+  expect(loadConfig(write(base), { A: "k" }).listen_extra).toEqual([]);
+});

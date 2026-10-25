@@ -273,11 +273,18 @@ describe("edges", () => {
 // ---- stage 5: Memory pages --------------------------------------------------------------------------------
 
 import { memoryQuery, memoryTable, previewTable } from "../ui/pages/memories.js";
-import { Act, actionRequest, actionsFor, auditDiff, chainTable, confirmText, decisionTable, estimateText, onEscape, oneLine, retrievalTable } from "../ui/pages/memory.js";
+import { Act, actionRequest, actionsFor, auditDiff, chainTable, confirmText, decisionTable, ESTIMATE_URL_MAX, estimateQueryLength, estimateText, onEscape, oneLine, retrievalTable } from "../ui/pages/memory.js";
 
 const cells = (r: any) => r.cells.map((c: any) => (c && typeof c === "object" ? c.text : c));
 
 describe("memory pages", () => {
+  test("the estimate's body is measured as get() sends it: URLSearchParams encodes ( and ) that encodeURIComponent leaves", () => {
+    const body = { q: "(".repeat(6_000) };
+    expect(encodeURIComponent(JSON.stringify(body)).length).toBeLessThan(ESTIMATE_URL_MAX); // the old measure let it through
+    expect(estimateQueryLength(body)).toBe(new URLSearchParams({ body: JSON.stringify(body) }).toString().length);
+    expect(estimateQueryLength(body)).toBeGreaterThan(ESTIMATE_URL_MAX); // 6,000 × %28
+  });
+
   test("memory filters become the API query: scope global or _unassigned wins over a project, the rest as given", () => {
     expect(memoryQuery({ project: "alpha", state: "active", kind: "fact", source: "reflection", q: "rsync", cursor: "c1" })).toEqual({ project: "alpha", state: "active", kind: "fact", source: "reflection", q: "rsync", cursor: "c1", limit: 50 });
     expect(memoryQuery({ scope: "global", project: "alpha" })).toEqual({ global: 1, limit: 50 });

@@ -21,7 +21,7 @@ const CALL_MS = 120_000;
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const na = (label: string, reason: string): Outcome => ({ passed: null, detail: { label, na: true, reason } });
-const parseJson = (s: string | null): unknown => (s === null ? null : JSON.parse(s));
+export const parseJson = (s: string | null): unknown => (s === null ? null : JSON.parse(s));
 
 /** The request an annotation points at: the request itself, or the request that started the turn; null for other targets. */
 export function requestOf(db: DatabaseSync, a: { target_kind: string; target_id: string }): string | null {

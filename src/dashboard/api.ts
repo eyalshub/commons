@@ -59,12 +59,13 @@ export const PREVIEW = z.object({ q: z.string().min(1).max(20_000), project: tex
 /** The preview's one embedding: the request path's query, head and tail 1,000 characters (2,001 with the joint). */
 export const previewParts = (deps: DashboardDeps, q: string) => embedParts(deps, Math.min(q.length, 2001));
 
-/** zod over the query string; a failure is a 400 naming the field. */
-function parse<T extends z.ZodTypeAny>(schema: T, query: URLSearchParams): z.output<T> {
-  const r = schema.safeParse(Object.fromEntries(query));
+/** zod over the query string or a JSON body (actions.ts); a failure is a 400 naming the field. */
+export function parse<T extends z.ZodTypeAny>(schema: T, input: URLSearchParams | unknown): z.output<T> {
+  const query = input instanceof URLSearchParams;
+  const r = schema.safeParse(query ? Object.fromEntries(input) : (input ?? {}));
   if (!r.success) {
     const issue = r.error.issues[0]!;
-    throw new ApiError(400, `${issue.path.join(".") || "query"}: ${issue.message}`);
+    throw new ApiError(400, `${issue.path.join(".") || (query ? "query" : "body")}: ${issue.message}`);
   }
   return r.data;
 }

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Catalog } from "../catalog.ts";
 import type { Config } from "../config.ts";
 import type { EventInput } from "../events.ts";
+import { digest } from "../profiles.ts";
 import type { MemoryStore } from "../memory/store.ts";
 import type { WorkerDeps } from "../memory/worker.ts";
 import type { RecordStore } from "../record.ts";
@@ -37,7 +38,6 @@ const TYPES: Record<string, string> = {
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2",
 };
 
-const digest = (s: string) => createHash("sha256").update(s).digest();
 /** GETs answered on the main thread, not the reader. */
 const MAIN_THREAD = new Set(["/memories/preview", "/estimate"]);
 

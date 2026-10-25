@@ -1,4 +1,4 @@
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
@@ -327,7 +327,7 @@ test("every metric: n/a with a reason on an empty db; group=version splits by en
   expect(Object.keys(METRICS).sort()).toEqual([
     "abandoned_turn_share", "agent_spend_usd", "below_floor_share", "cache_breaks", "cache_read_share", "client_ttfb_ms_p95", "commons_added_ms_p95", "context_ms_p95",
     "context_status_split", "conversation_splits", "dashboard_api_ms_p95", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
-    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "overhead_spend_usd", "reflection_failure_rate",
+    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "overhead_spend_usd", "promote_failures", "redactions_per_day", "reflection_failure_rate",
     "save_outcome_mix", "side_spend_usd", "stale_open_turns", "switch_rate", "translation_fault_rate", "unassigned_queue", "unjoined_tool_call_share",
     "unknown_cost_rows", "upstream_ttfb_ms_p50", "upstream_ttfb_ms_p95",
   ]);
@@ -372,6 +372,25 @@ test("memory_baseline_win_rate over the latest version's verdicts only: better/a
   expect(METRICS.memory_baseline_win_rate!(db, R)).toEqual({ value: 1, groups: { better: 1, worse: 0, extra_input_tokens: 275 }, warn: false });
 });
 
+test("§5 redactions_per_day: Σ request_meta.redactions per local day over the range, NULL (legacy) rows left out; promote_failures counts memory.promote_failed, never maintenance.failed", () => {
+  const db = build();
+  expect(m(db, "redactions_per_day")).toEqual({ value: null, reason: expect.any(String) }); // the seeded rows carry no count (pre-M6 shape)
+  const set = db.prepare("update request_meta set redactions = ? where request_id = ?");
+  set.run(2, "a1"); // Oct 1, agent
+  set.run(3, "lc1"); // Oct 1, librechat
+  set.run(0, "ow1"); // Oct 1, openwebui: a count of 0 is a count
+  set.run(5, "p1"); // Sep 28: outside the range
+  const days = Object.fromEntries(["01", "02", "03", "04", "05", "06", "07"].map((d) => [`2026-10-${d}`, 0]));
+  expect(METRICS.redactions_per_day!(db, R)).toEqual({ value: 5 / 7, groups: { ...days, "2026-10-01": 5 } });
+  expect(METRICS.redactions_per_day!(db, R, "profile").groups).toEqual({ agent: 2 / 7, librechat: 3 / 7, openwebui: 0 }); // cv_commons rows carry no count: no key
+  expect(METRICS.redactions_per_day!(db, { from: "2026-09-28", to: "2026-10-01", tz: "UTC" }).groups).toEqual({ "2026-09-28": 5, "2026-09-29": 0, "2026-09-30": 0, "2026-10-01": 5 });
+  // e6 (memory.promote_failed) counts; e7 (maintenance.failed, the same failure) does not; warn over 0
+  expect(m(db, "promote_failures")).toEqual({ value: 1, warn: true });
+  expect(METRICS.promote_failures!(db, { from: "2026-10-02", to: "2026-10-07", tz: "UTC" })).toEqual({ value: null, reason: expect.any(String), warn: false }); // no pass recorded
+  db.prepare("insert into events(id, at, run_id, kind, code, json) values ('e11', '2026-10-02T03:00:00Z', 'run_b', 'maintenance', 'maintenance.done', '{}')").run();
+  expect(METRICS.promote_failures!(db, { from: "2026-10-02", to: "2026-10-07", tz: "UTC" })).toEqual({ value: 0, warn: false });
+});
+
 test("§8 warning windows hold whatever the range: overhead over 7 d, memory_correction_rate over 30 d, cache_read_share week over week", () => {
   const db = build();
   const at = (from: string, to: string): Range => ({ from, to, tz: "UTC" });
@@ -399,6 +418,8 @@ test("every metric equals its stage 3a value on the seeded metrics db (no defini
     Object.fromEntries(Object.entries(ranges).map(([k, r]) => [k, Object.fromEntries(Object.keys(METRICS).map((n) => [n,
       Object.fromEntries((["none", "version", "profile", "model", "project"] as const).map((g) => [g, metric(db, n, r, g === "none" ? undefined : g)]))]))]));
   const now = JSON.parse(JSON.stringify(all(build())));
+  // the two metrics added by the M6 closing fixes did not exist then (their own test computes them by hand)
+  for (const r of Object.values(now) as Record<string, unknown>[]) for (const n of ["promote_failures", "redactions_per_day"]) delete r[n];
   const golden = JSON.parse(readFileSync("test/fixtures/metrics-stage3a.json", "utf8"));
   // the one change: stale_open_turns reads open turns only (stage 3c), so a group key with no open turn is absent where it showed 0
   for (const r of Object.values(golden) as Record<string, Record<string, { groups?: Record<string, number> }>>[])
@@ -413,6 +434,7 @@ test("rollup equivalence: every metric, overview, cost, models and errors answer
     const dst: [string, number | null, number][] = [["2026-03-26T21:30:00.000Z", 100, 1], ["2026-03-26T23:59:00.000Z", null, 1], ["2026-03-27T00:30:00.000Z", 300, 1], ["2026-03-27T21:10:00.000Z", 400, 0]];
     dst.forEach(([at, input, ok], i) => row(db, `dst${i}`, 100 + i, at, input, ok));
     db.prepare("insert into events(id, at, run_id, kind, code, owner, request_id) values ('ev_dst', '2026-03-27T00:31:00.000Z', 'run_b', 'error', 'upstream.http_500', 'provider', 'dst3')").run();
+    db.prepare("update conversations set project = null where id = 'cv_prev'").run(); // a client conversation without a project yet (the fixed cv_* ids are never patched)
     return db;
   };
   const row = (db: DatabaseSync, id: string, seq: number, at: string, input: number | null, ok: number) => {
@@ -457,7 +479,44 @@ test("rollup equivalence: every metric, overview, cost, models and errors answer
   expect(answers(plain)).not.toBe(want);
   // a conversation that started without a project gets one later (record.ts coalesces it in): its kept rows follow
   const before = answers(plain);
-  for (const db of [plain, kept]) db.prepare("update conversations set project = 'beta' where id = 'cv_commons' and project is null").run();
+  for (const db of [plain, kept]) db.prepare("update conversations set project = 'beta' where id = 'cv_prev' and project is null").run();
   expect(answers(plain)).not.toBe(before);
   expect(answers(kept)).toBe(answers(plain));
 }, 20_000);
+
+test("kept hours: the no-project set leaves out cv_side, cv_commons and cv_dashboard, and shrinks when the hour holding a conversation's rows is dropped", () => {
+  const db = openDb(":memory:");
+  db.prepare("insert into engine_runs(id, kind, command, started_at, version, git_sha, config_hash, price_json) values ('run_a', 'serve', null, '2026-09-01T00:00:00Z', '1.0', null, '', '{}')").run();
+  const add = (id: string, conv: string, at: string) => {
+    db.prepare("insert or ignore into conversations(id, conversation_key, client, project, first_at, last_at) values (?, ?, 'other', null, ?, ?)").run(conv, conv, at, at);
+    db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, duration_ms)
+      values (?, ?, 1, ?, 'messages', 'client', 'm', 'm', 'p', 0, 1)`).run(id, conv, at);
+    db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values (?, 'run_a', 1, 'anthropic')").run(id);
+  };
+  for (const conv of ["cv_x", "cv_side", "cv_commons", "cv_dashboard"]) add(`${conv}_1`, conv, "2026-10-01T10:00:00.000Z");
+  add("cv_y_1", "cv_y", "2026-10-01T11:00:00.000Z");
+  q.keepHours(db);
+  const asked: string[][] = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = ((sql: string) => {
+    const st = prepare(sql);
+    if (sql.includes("project is not null and id in")) {
+      const all = st.all.bind(st);
+      st.all = ((json: string) => (asked.push(JSON.parse(json).sort()), all(json))) as typeof st.all;
+    }
+    return st;
+  }) as typeof db.prepare;
+  const both = { fromIso: "2026-10-01T10:00:00.000Z", toIso: "2026-10-01T12:00:00.000Z" };
+  vi.useFakeTimers({ now: Date.parse("2026-10-05T00:00:00Z"), toFake: ["Date"] });
+  try {
+    q.windowRows(db, both);
+    q.windowRows(db, both);
+    expect(asked).toEqual([["cv_x", "cv_y"]]); // the fixed ids never get a project: never asked about
+    vi.setSystemTime(Date.parse("2026-10-05T00:11:00Z")); // both hours idle for 11 minutes: dropped; only 11:00 is read again
+    q.windowRows(db, { fromIso: "2026-10-01T11:00:00.000Z", toIso: "2026-10-01T12:00:00.000Z" });
+    q.windowRows(db, both);
+    expect(asked).toEqual([["cv_x", "cv_y"], ["cv_y"]]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

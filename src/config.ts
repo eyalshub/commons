@@ -29,7 +29,7 @@ export type Config = {
   clients: Record<string, ClientProfile>; // default {}
   require_token: boolean; // default false (D4)
   timezone: string; // IANA; default the system zone
-  listen_extra: string[]; // default []; not read (Stage 0: a container reaches 127.0.0.1)
+  listen_extra: string[]; // always []: a non-empty list is refused (Stage 0: a container reaches 127.0.0.1)
   dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
 };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
@@ -98,7 +98,10 @@ const schema = z
       .default({}),
     require_token: z.boolean().default(false),
     timezone: z.string().default(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
-    listen_extra: z.array(z.string()).default([]),
+    listen_extra: z
+      .array(z.string())
+      .max(0, "not supported: a container reaches 127.0.0.1 via host.docker.internal; see README")
+      .default([]),
     dashboard: z
       .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
       .default({}),

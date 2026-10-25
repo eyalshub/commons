@@ -5,7 +5,7 @@ import type { ClientProfile, Config } from "./config.ts";
 
 export type Matched = { name: string; profile: ClientProfile };
 
-const digest = (s: string) => createHash("sha256").update(s).digest();
+export const digest = (s: string) => createHash("sha256").update(s).digest();
 
 /** Each inbound token (x-api-key and Authorization: Bearer; either may match) against every profile token, by sha256 and timingSafeEqual; null when none matches. */
 export function matchProfile(config: Config, headers: IncomingHttpHeaders): Matched | null {

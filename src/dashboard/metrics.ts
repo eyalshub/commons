@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { UNASSIGNED } from "../memory/store.ts";
 import { addDays } from "./spend.ts";
+import { todayIn } from "../time.ts";
 import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
 export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
@@ -63,6 +64,7 @@ export const DEFAULT_THRESHOLDS: Record<string, number> = {
   translation_fault_rate: 0.005,
   conversation_splits: 0,
   dashboard_api_ms_p95: 150,
+  promote_failures: 0, // §5 Maintenance
 };
 
 // ---- row sources -----------------------------------------------------------------------------------------
@@ -455,6 +457,27 @@ const DEFS: Record<string, Def> = {
       const groups: Record<string, number> = {};
       for (const label of new Set(flags.map((f) => f.label as string))) groups[label] = (100 * count(flags, (f) => f.label === label)) / turns;
       return { value: (100 * flags.length) / turns, groups };
+    },
+  },
+  redactions_per_day: {
+    // §5 Record and masking: counted once per stored body that holds the value (evidence.md §5); a pre-M6 row has no count and stays out
+    rows: (_, w, read) => read(requestRows, w).filter((r) => r.redactions !== null),
+    reduce: (rows, { w }) => {
+      if (!rows.length) return na("no request with a redaction count in range");
+      const days: Record<string, number> = {};
+      for (let d = w.from; d <= w.to; d = addDays(d, 1)) days[d] = 0;
+      for (const r of rows) days[todayIn(w.tz, new Date(r.at))]! += r.redactions;
+      return { value: sum(Object.values(days)) / w.days, groups: days };
+    },
+  },
+  promote_failures: {
+    // §5 Maintenance: the error event of a failed promotion; its maintenance.failed twin is the same failure (evidence.md §6). n/a with no pass recorded
+    rows: (db, w) => db.prepare(`select ev.code, e.version, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
+        where ev.at >= ? and ev.at < ? and (ev.kind = 'maintenance' or ev.code = 'memory.promote_failed')`).all(w.fromIso, w.toIso) as Row[],
+    reduce: (rows) => {
+      if (!rows.length) return na("no maintenance pass recorded in range");
+      const value = count(rows, (r) => r.code === "memory.promote_failed");
+      return { value, check: value };
     },
   },
   dashboard_api_ms_p95: {

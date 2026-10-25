@@ -58,7 +58,7 @@ npx commons cost <conversation>    # one by id
 npx commons cost --last --input 3 --output 15 --cache-read 0.3 --cache-write 3.75
 ```
 
-The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; reflection's calls are recorded in the conversation they read, while the per-request search embedding and the judge and embedding calls of `memory add` and of promotion are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A `cache hit` line follows: the share of the agent's prompt tokens read from the provider's cache, the first number to check when a conversation costs more than it should. A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
+The table has one line per request with its usage and cost, then two totals: `agent` (the client's own calls) and `overhead` (calls Commons makes for itself; reflection's calls are recorded in the conversation they read, and so is the per-request search embedding (`purpose embedding`, in the client's conversation), while the judge and embedding calls of `memory add` and of promotion are recorded in their own conversation, so `npx commons cost cv_commons` shows them). A `cache hit` line follows: the share of the agent's prompt tokens read from the provider's cache, the first number to check when a conversation costs more than it should. A cost the provider reported wins over the computed one. A model without a catalog price, or a request whose usage the provider did not report, prints `unknown` and is left out of the totals; the override flags price every request at the given rates regardless of model. `cost` reads the SQLite file directly, so it works while `serve` is running, and it does not need the provider keys in the environment.
 
 A large client environment is expensive even with the cache working. Claude Code with 190–397 tools and a 29k-token system prompt sends 200–550k tokens per request; when it changes its own prompt prefix the next request misses the cache, and two such misses cost about $0.90 on Haiku in the M5 smoke. That is the client's prompt, not Commons; check the `cache hit` line before a long session, and keep the tool set small.
 
@@ -78,7 +78,7 @@ export ANTHROPIC_DEFAULT_HAIKU_MODEL=<the same fast model>   # newer Claude Code
 
 `commons-auto` prefers a model of its tier that serves the client's format natively and takes a translated one only when the tier has none (see "Routing"). Only this direction is translated: an OpenAI-format client asking for an Anthropic-kind model gets 400 `format_unsupported`; reach Claude models from such a client through OpenRouter's OpenAI endpoint instead.
 
-With memory on and `memory.embedding` set, the query embedding on the request path gets 200 ms of the 300 ms context budget. A slower embedder (a remote one, often) misses it: the search falls back to keywords, the miss is logged `commons.embed_failed` and recorded as an error row under `cv_commons`. Use a local embedder (Ollama) for vector search on every request.
+With memory on and `memory.embedding` set, the query embedding on the request path gets 200 ms of the 300 ms context budget. A slower embedder (a remote one, often) misses it: the search falls back to keywords, the miss is logged `commons.embed_failed` and recorded as an error row (`origin commons`, `purpose embedding`) in the client's conversation. Use a local embedder (Ollama) for vector search on every request.
 
 ## Memory
 
@@ -128,6 +128,20 @@ npx commons compare --models gpt-5-mini,openai/gpt-5-mini --prompt-file prompt.t
 
 `--request` replays one recorded request through each model, as it was stored: masked, without its stream flags, and without any memory block Commons injected. It needs `trajectory.store_bodies: full`. An Anthropic-format request is translated for an `openai`-kind model (that row stores the translated body); an OpenAI-format request is refused for an `anthropic`-kind model. `--prompt-file` sends the file as the only user message, with no system prompt, under `cv_commons`. The calls run in parallel, so each model's latency includes the others'. The table has one line per model: served provider, latency, input and output tokens, cost (`(reported)` when the provider said it), and the first 200 characters of the answer, or `error <code>` when that model failed. Each call is a request row with `purpose = compare` and one shared `compare_group`, in the replayed request's conversation, where `commons cost <conversation>` counts them as overhead; turns, `cost --last` and reflection do not see them. Every refusal (unknown request, no stored body, a format mismatch, a model whose provider key is unset) happens before any call. Nothing is ever compared automatically.
 
+## Dashboard
+
+`serve` prints a one-time link to the dashboard at `http://127.0.0.1:<port>/_commons/`: what each conversation cost, the errors, the memories and the reflection runs, side by side for the agent and both chat UIs. Opening the link swaps it for a session cookie that ends when `serve` stops; `npx commons dashboard` prints a fresh link for the running `serve`.
+
+The fresh link comes from `data_dir/dashboard.token`. Any process running as your user can read that file and so open the dashboard: that is the boundary. On Windows the file is protected by your profile folder's ACL, elsewhere by mode 0600. The dashboard is served on loopback only, never on another address.
+
+Some dashboard actions call a model (compare, add or correct a memory, run or dry-run reflection, eval, the memory search preview). Each one shows its estimated cost and asks first, and all of them together stop at `dashboard.daily_spend_cap_usd` (default $1 a day); over it the action is refused with the amount spent today. The warning thresholds of the Overview and Inbox tiles can be changed by metric name under `dashboard.thresholds` (for example `error_rate: 0.01`).
+
+```bash
+npx commons eval --status open     # re-run every open flag on this engine; or --ids <a>,<b>
+```
+
+`eval` re-runs flagged requests (flag them in the dashboard) and prints one line per case. It calls only what a case needs; the run and its results show on the dashboard's Annotations page.
+
 ## Chat UI through Commons
 
 LibreChat and Open WebUI both work through Commons, side by side: each gets its own token, so Commons knows which UI sent a request, gives each chat its own conversation and turns, puts memory into chat turns, and reflects on quiet chats like on agent sessions. Both share the project `personal`, so a memory learned in one is seen in the other (`memory move --global` makes one visible everywhere). Claude Code keeps working exactly as before: a request that carries no profile token is an agent request.
@@ -155,7 +169,7 @@ What chat mode does with a request carrying a profile token:
 - **Side calls.** A request on one of `side_models`, or whose last user message is one of the UI's task prompts (Open WebUI's `### Task:` prompts, LibreChat's title prompt; on any model), gets no memory and opens no turn. It is recorded with `purpose = side` in the chat it belongs to when that chat already exists, else in the conversation `cv_side`; it never creates a conversation of its own.
 - **The UI's own memory.** A system prompt that holds the UI's memory block (Open WebUI's `<memory_context>`) is marked `ui_memory` on the row. Turn the UI's memory off: Commons remembers for both UIs.
 
-Containers reach Commons on the host as `host.docker.internal` (checked with Docker Desktop on Windows, WSL 2: a container reaches a listener on `127.0.0.1`); give each container `--add-host host.docker.internal:host-gateway` (`extra_hosts` in compose). Commons itself still listens on loopback only.
+Containers reach Commons on the host as `host.docker.internal` (checked with Docker Desktop on Windows, WSL 2: a container reaches a listener on `127.0.0.1`); give each container `--add-host host.docker.internal:host-gateway` (`extra_hosts` in compose). Commons itself still listens on loopback only: there is no extra listener, and a non-empty `listen_extra` in `commons.yaml` is refused at start.
 
 ### Open WebUI
 

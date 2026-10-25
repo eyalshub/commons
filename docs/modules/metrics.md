@@ -14,8 +14,8 @@ Stage 3c: one dashboard call reads each row source once per window (`share`), wh
 - `type Range = { from: string; to: string; tz: string }`: local dates `YYYY-MM-DD`, both included, in the IANA zone `tz` (the API builds them from `range=1d|7d|30d`, ending today in `tz`).
 - `type Group = "version" | "profile" | "model" | "project"`.
 - `type MetricValue = { value: number | null; reason?: string; groups?: Record<string, number | null>; warn?: boolean }`. `reason` is set when `value` is null. `groups`: with a `group`, one value per key (rows without the key under `(none)`; a key whose rows do not apply is `null`); without one, the metric's own split, where §8 names one: `overhead_spend_usd` by purpose, `unknown_cost_rows` by reason (`no_price`, `null_usage`, and `error` rows listed apart), `cache_read_share` by model, `commons_added_ms_p95` parts (`identity`, `route`, `context`), `error_rate` by owner, `context_status_split` and `save_outcome_mix` shares, `reflection_failure_rate` (`parse`, `save`, `call`, `partial`), `flag_rate` per label, `memory_baseline_win_rate` (`better`, `worse`, `extra_input_tokens`). `warn` is present only on metrics with a threshold.
-- `METRICS: Record<string, (db, r, group?) => MetricValue>`: exactly the 33 §8 names, warnings at the defaults.
-- `DEFAULT_THRESHOLDS`: `overhead_spend_usd` 0.15 (overhead / agent), `unknown_cost_rows` 0, `cache_read_share` 10 (points lost by a model), `cache_breaks` 0 (per day), `upstream_ttfb_ms_p95` 1.5 (× 30-day median), `commons_added_ms_p95` 300, `embed_timeout_rate` 0.1, `error_rate` 0.005 (owner commons), `context_status_split` 0.1 (timeout + error), `judge_silent_rate` 0.1, `reflection_failure_rate` 0.05 (parse), `memory_baseline_win_rate` 0 ((worse − better) / judged), `memory_correction_rate` 0.2, `unassigned_queue` 20, `stale_open_turns` 0, `unjoined_tool_call_share` 0.01, `translation_fault_rate` 0.005, `conversation_splits` 0, `dashboard_api_ms_p95` 150. Warn when the checked number is **over** the threshold.
+- `METRICS: Record<string, (db, r, group?) => MetricValue>`: the 33 §8 names plus §5's `redactions_per_day` and `promote_failures` (M6 closing fixes), warnings at the defaults.
+- `DEFAULT_THRESHOLDS`: `overhead_spend_usd` 0.15 (overhead / agent), `unknown_cost_rows` 0, `cache_read_share` 10 (points lost by a model), `cache_breaks` 0 (per day), `upstream_ttfb_ms_p95` 1.5 (× 30-day median), `commons_added_ms_p95` 300, `embed_timeout_rate` 0.1, `error_rate` 0.005 (owner commons), `context_status_split` 0.1 (timeout + error), `judge_silent_rate` 0.1, `reflection_failure_rate` 0.05 (parse), `memory_baseline_win_rate` 0 ((worse − better) / judged), `memory_correction_rate` 0.2, `unassigned_queue` 20, `stale_open_turns` 0, `unjoined_tool_call_share` 0.01, `translation_fault_rate` 0.005, `conversation_splits` 0, `dashboard_api_ms_p95` 150, `promote_failures` 0 (§8 Maintenance). Warn when the checked number is **over** the threshold.
 - `metric(db, name, r, group?, thresholds?, read?)`: `thresholds` over the defaults, cached per database and `(name, from, to, tz, group, thresholds)` for 60 s; an unknown name throws. `read` (stage 3c) is the call's `share(db)`: pass the same one to every metric of a call (`api.ts` does for `metrics` and `inbox`); omitted, the metric gets its own.
 - `share(db): Read` and `type Read = (source, window) => rows` (stage 3c): memoizes each row source per `(source function, fromIso, toIso)` for the life of one call. Sources never change the rows they return (the definitions only filter them), so metrics, their group keys and their warning windows can share one array. `METRICS[name]` uses a fresh one per call.
 - `splitPairs(db, window)`: the §6.2 split pairs `{ b, a, kind: "trimmed" | "key_change", profile, project }` (a `Read` source: `read(splitPairs, w)`); `REQUEST_PATH_CODES`.
@@ -49,6 +49,8 @@ Definitions as built (rows in `[from 00:00, to + 1 00:00)` of `tz`; "client row"
 | `conversation_splits`, `first_message_collisions` | split pairs whose later conversation started in range; chat conversations started in range sharing their profile's first-text hash |
 | `flag_rate` | open annotations created in range per 100 turns started in range |
 | `dashboard_api_ms_p95` | `json.ms` of `dashboard.timing` events |
+| `redactions_per_day` | Σ `request_meta.redactions` of the range's request rows ÷ days; `groups` = the sum per local day (every day of the range, 0 when none). A row with NULL (pre-M6) stays out; n/a when no row has a count. The count is once per stored body holding the value (evidence.md §5): one secret in request and delta under `full` counts twice |
+| `promote_failures` | events code `memory.promote_failed` in range; never also `maintenance.failed`, the same failure's twin (evidence.md §6); n/a when no maintenance event (no pass) in range |
 
 ## 3. Decisions not in the plan, and why
 
@@ -85,7 +87,7 @@ Prints `Tests  17 passed (17)`. `build()` writes one database by hand (two engin
 - **`conversation_splits` without a turn**: a chat whose first request opened no turn (a side call recorded first) cannot be judged mid-history and is never a `key_change` split.
 - **`first_message_collisions` counts both members** of a colliding pair started in range, and also counts a `key_change` split's later half (same first text by definition).
 - **The 60 s cache is per process and database object**; a `group` or thresholds change is a new key. `METRICS[name]` itself is never cached.
-- `redactions` per day and `promote_failures` (§5's coverage table) are not §8 metrics and are not built.
+- **`redactions_per_day` grouped** (`group=…`) gives each key its own Σ ÷ days; the per-day split is only on the ungrouped value.
 
 ## 6. What the next stage needs to know
 

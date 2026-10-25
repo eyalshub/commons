@@ -65,12 +65,12 @@ Passing output ends with `Test Files  27 passed (27)` and `Tests  491 passed (49
 - Web results reach reflection as `TOOL` lines (memory-planting risk; README says so).
 - A 401 is sent without reading the request body, as the 404 is.
 - `uiMemory` tests the JSON text of the system prompt, so a UI that changes its marker needs a new pattern; LibreChat's memory feature was never seen (no pattern).
-- `listen_extra` is accepted and ignored; a machine where a container cannot reach `127.0.0.1` has no supported path yet.
+- `listen_extra` is refused when non-empty (M6 closing fixes: `ConfigError` `listen_extra: not supported: a container reaches 127.0.0.1 via host.docker.internal; see README`); a machine where a container cannot reach `127.0.0.1` has no supported path yet.
 
 ## 6. What the next stage needs to know
 
 - Chat rows: `request_meta.profile` (every matched request), `requests.purpose = 'side'` on `origin = 'client'` rows (agent rows keep NULL), `request_meta.ui_memory`, `conversation_meta.profile` / `first_text_hash` / `project_source = 'profile'`. `cv_side` (`SIDE_CONVERSATION`) has no turns and is never picked by reflection; dashboards should show it apart, not as a chat.
 - `request_meta.identity_source` gains `chat` and `chat_header`; `conversation_meta.project_source` `profile` (the check constraint already allowed it).
-- The dashboard is loopback-only and never mounted elsewhere; nothing listens on `listen_extra`.
+- The dashboard is loopback-only and never mounted elsewhere; nothing listens on `listen_extra` (a non-empty one is a `ConfigError`).
 - `Config.dashboard` defaults are in place (`daily_spend_cap_usd` 1, D5).
 - Compare chats per profile with `request_meta.profile`; `first_message_collisions` and `conversation_splits` (§6.2) read `conversation_meta.first_text_hash` and `turns.prompt_text`.
