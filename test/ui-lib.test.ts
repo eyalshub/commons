@@ -450,7 +450,7 @@ import { vi } from "vitest";
 import { FLAG_LABELS, SPENDING } from "../ui/pages/memory.js";
 import { maintenanceTable, outcomeOf as runOutcome, parkedTable, runDecisionTable, runQuery, runTable } from "../ui/pages/reflection.js";
 import { costSeries, costTable, priceTable, unknownTable } from "../ui/pages/cost.js";
-import { aliasTable, bindingTable, catalogTable, compareTable, groupTable, statsTable } from "../ui/pages/models.js";
+import { aliasTable, bindingTable, catalogTable, compareTable, fallbackTable, groupTable, statsTable } from "../ui/pages/models.js";
 import { errorTable, sampleTable, trendSeries } from "../ui/pages/errors.js";
 import { annotationQuery, annotationTable, armTable, baselineModel, evalMatrix, evalRunTable, exportHref, outcomeOf, targetHref } from "../ui/pages/annotations.js";
 import { clientTable, engineRunTable, providerTable, storageFacts, tableSizes } from "../ui/pages/settings.js";
@@ -576,6 +576,14 @@ describe("stage 6 pages", () => {
     expect(side.columns).toEqual(["", "a", "b"]);
     expect(side.rows.find((r) => r.key === "Cost")!.cells).toEqual(["Cost", "unknown (no price)", "$0.02"]);
     expect(side.rows.find((r) => r.key === "Outcome")!.cells).toEqual(["Outcome", "ok", "upstream.http_529"]);
+  });
+
+  test("models page: the fallbacks render as text cells (an event json with <script> renders escaped)", () => {
+    const t = fallbackTable([{ model: "<script>alert(1)</script>", count: 3, lastReason: "cooldown", lastAt: "2026-10-25T10:00:00.000Z" }], "UTC");
+    expect(t.columns).toEqual(["Model", "Fallbacks", "Last reason", "Last at"]);
+    expect(cells(t.rows[0])).toEqual(["<script>alert(1)</script>", "3", "cooldown", "2026-10-25 10:00"]);
+    expect(t.rows[0]!.cells.every((c: any) => typeof c === "string" || typeof c.text === "string")).toBe(true); // text cells only: the table escapes them
+    expect(fallbackTable([], "UTC").empty).toMatch(/fallback/i);
   });
 
   test("errors models: groups by code, owner and retry with first and last seen and the per-day counts; the trend's six largest; samples", () => {

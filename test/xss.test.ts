@@ -209,6 +209,7 @@ describe("XSS through the stage 6 pages (Review Focus 4)", () => {
       bindings: [{ conversation_id: P[2], bound_model: all, bound_at: T }],
       stats: [{ model: all, provider: P[1], requests: 1, errors: 1, error_rate: 1, switches: 0, translated: 0, native: 1, ttfb_ms_p50: null, ttfb_ms_p95: null, duration_ms_p95: 10 }],
       compare_groups: [{ id: all, requests: 2, first_at: T }],
+      fallbacks: [{ model: all, count: 1, lastReason: all, lastAt: T }],
     }, "UTC"));
     const answer = { id: P[2], seq: 3, at: T, origin: "commons", purpose: "dashboard.compare", requested_model: all, served_model: P[1], served_provider: P[0], ok: false, error: { code: P[3], owner: "provider", message: all }, stop_reason: all, context_items: [], cost: null, cost_unknown_reason: all, cache_break: false };
     expectTextOnly(groupView({ id: all, requests: [answer], annotations: [{ id: P[0], target_kind: "request", target_id: P[2], label: P[1], note: all, status: P[3] }] }, "UTC"));

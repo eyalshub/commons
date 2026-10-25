@@ -47,6 +47,13 @@ export const bindingTable = (bindings, tz, now = Date.now()) => ({
   empty: "No conversation is bound to a model yet. A request naming an alias that picks a tier binds its conversation to the pick for a day.",
 });
 
+/** Fallbacks in the range per model moved off, with the last reason (rate_limited, unavailable, unreachable, cooldown). @param {any[]} fallbacks @param {string} tz @returns {import("../lib/view.js").TableModel} */
+export const fallbackTable = (fallbacks, tz) => ({
+  columns: ["Model", "Fallbacks", "Last reason", "Last at"],
+  rows: fallbacks.map((f) => ({ key: f.model, cells: [f.model, cellNum(num(f.count)), f.lastReason, whenCell(f.lastAt, tz)] })),
+  empty: "No fallback in this range. A tier alias (pick:) whose model answers 429, 5xx or no connection before its first byte tries one other model of the tier once.",
+});
+
 /** Latency and errors per model and provider, native vs translated. @param {any[]} stats @returns {import("../lib/view.js").TableModel} */
 export const statsTable = (stats) => ({
   columns: ["Model", "Provider", "Requests", "Errors", "Error rate", "Switches", "Native", "Translated", "TTFB p50", "TTFB p95", "Duration p95"],
@@ -99,6 +106,8 @@ export function view(d, tz) {
     <p class="muted">${`Client requests ${d.range.from} to ${d.range.to}: TTFB counts streamed, successful requests; a switch is a request the router moved off its first model.`}</p>
     ${table(statsTable(d.stats))}
     ${d.stats.length ? figure(latency) : null}
+    <h2>Fallbacks</h2>
+    ${table(fallbackTable(d.fallbacks, tz))}
     <h2>Bindings</h2>
     ${table(bindingTable(d.bindings, tz))}
     <h2>Compare groups</h2>

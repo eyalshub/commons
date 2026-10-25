@@ -224,6 +224,20 @@ test("EXPLAIN QUERY PLAN: every list and metric query reads requests through a c
     expect(plan(sqlOf(f)).join(" | ")).toMatch(/SEARCH r USING COVERING INDEX requests_window \(at>\? AND at<\?\)/);
 });
 
+test("models: two fallback.rate_limited events from A and one fallback.cooldown from A in the window → fallbacks [{ model A, count 3, lastReason cooldown }]; events outside the window are not counted", async () => {
+  const c = await start();
+  const ins = c.db.prepare("insert into events(id, at, run_id, kind, code, owner, json) values (?, ?, ?, 'fallback', ?, 'provider', ?)");
+  const now = Date.now();
+  const at = (ago: number) => new Date(now - ago).toISOString();
+  const json = (from: string, reason: string) => JSON.stringify({ from, to: "claude-b", status: reason === "cooldown" ? null : 429, retry_after: null, tier: "balanced" });
+  ins.run("ev_f1", at(3_000), c.run.id, "fallback.rate_limited", json("claude-a", "rate_limited"));
+  ins.run("ev_f2", at(2_000), c.run.id, "fallback.rate_limited", json("claude-a", "rate_limited"));
+  ins.run("ev_f3", at(1_000), c.run.id, "fallback.cooldown", json("claude-a", "cooldown"));
+  ins.run("ev_f4", "2020-01-01T00:00:00.000Z", c.run.id, "fallback.unavailable", json("claude-old", "unavailable"));
+  expect((await c.api("/models?range=7d")).body.fallbacks).toEqual([{ model: "claude-a", count: 3, lastReason: "cooldown", lastAt: at(1_000) }]);
+  expect(q.models(c.db, c.config, { from: "2020-01-01", to: "2020-01-02", tz: "UTC", fromIso: "2020-01-01T00:00:00.000Z", toIso: "2020-01-02T00:00:00.000Z", days: 1 }).fallbacks).toEqual([{ model: "claude-old", count: 1, lastReason: "unavailable", lastAt: "2020-01-01T00:00:00.000Z" }]);
+});
+
 test("conversation detail: turns → requests with route source, provider kind, context items linked to memories, cache-break markers, events", async () => {
   const memory: MemoryInput[] = [
     { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },

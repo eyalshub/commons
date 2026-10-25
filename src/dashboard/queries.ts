@@ -662,6 +662,12 @@ export function models(db: DatabaseSync, config: Config, w: Window) {
       .map((b) => ({ ...b, expires_at: new Date(Date.parse(b.bound_at) + BINDING_TTL_MS).toISOString() })),
     stats,
     compare_groups: db.prepare("select compare_group as id, count(*) as requests, min(at) as first_at from requests where compare_group is not null group by compare_group order by first_at desc limit 50").all(),
+    // M7 §8: the fallback.* events in the window per model moved off (events_kind_at); the bare columns ride the row max(at) picks (SQLite's bare-column rule)
+    fallbacks: db
+      .prepare(
+        "select json_extract(json, '$.from') as model, count(*) as count, substr(code, 10) as lastReason, max(at) as lastAt from events where kind = 'fallback' and at >= ? and at < ? group by 1 order by count desc, model",
+      )
+      .all(w.fromIso, w.toIso),
   };
 }
 
