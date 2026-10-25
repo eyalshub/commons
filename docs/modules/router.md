@@ -20,6 +20,8 @@ Used by `server.ts` step 3: for `body.model === AUTO_ALIAS` it calls `store.ensu
 
 Also in this stage: `RequestRecord.switchedFrom?` / `compareGroup?` (absent = NULL) → `requests.switched_from` / `compare_group`; `Catalog.has(model)`; the `pick` kind filter (D2, see config-and-catalog.md). M5 stage 3: the filter became a preference (native first, else translated for Anthropic clients), and `route` keeps an OpenAI-kind binding for an Anthropic client (translated); only an OpenAI client on an Anthropic-kind binding gets the stateless pick (D1 = A).
 
+M7 Stage 3 (fallback.md): `route` is unchanged, but the server may serve a `commons-auto` request by another model of the tier when the bound model is cool (a recent 429 / 5xx / no connection while the tier had a warm candidate): the binding is neither moved nor slid differently (`route` already slid `bound_at`), the row's `served_model` is the candidate and `switched_from` stays NULL, and one `fallback.cooldown` event says so. The bound model comes back when its cooldown ends (at most 60 s). A fallback after a failed first attempt leaves the binding alone the same way.
+
 ## 3. Decisions not in the plan, and why
 
 - **An unconfigured `commons-auto` binds nothing new.** When `commons-auto` is not an alias in the config and the conversation has no live binding, `resolve` passes it through to `defaults.<format>`; `route` returns that `Resolved` without writing `bound_model` (one line: `pick.source === "passthrough"`). Binding it would store a name that is not a model and re-bind it on every request. A conversation already bound to a model still in the catalog keeps it (see §5).
@@ -46,6 +48,7 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 - **A 400 for `commons-auto` leaves a conversation row.** `ensureConversation` runs before `route`, so a D2 `CatalogError` (400 `model_unresolved`) leaves the conversation with `request_count 0` and no request row.
 - **`count_tokens` slides the binding too.** A `/v1/messages/count_tokens` call for `commons-auto` routes like a message, so it keeps a binding alive and can be the request that binds it.
 - **Only `commons-auto` binds (D4).** Any other alias is a stateless lookup on every request.
+- **A cool bound model is skipped, never re-bound (M7).** `served_model` can differ from `bound_model` for up to 60 s with `switched_from` NULL; the `fallback.cooldown` event on the row is the only trace.
 - **A lost race keeps the winner's model**; when that model is not in this process's catalog (two processes with different configs), this process re-picks over it, and the two can keep re-binding each other.
 - **`bound_at` is compared with `Date.parse`** on the ISO strings the server writes; a clock that goes backwards makes the idle time negative, which keeps the binding.
 
