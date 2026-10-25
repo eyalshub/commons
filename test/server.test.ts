@@ -9,6 +9,7 @@ import type { FixtureLine } from "./helpers/replay.ts";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Catalog, type DiscoveredSource } from "../src/catalog.ts";
+import type { DiscoveredModel } from "../src/discovery.ts";
 import { requestEmbedOf } from "../src/context.ts";
 import { COMMONS_CONVERSATION } from "../src/llm.ts";
 import { renderCostTable, priceRequests } from "../src/cost.ts";
@@ -865,6 +866,26 @@ test("commons-auto on tier balanced with A (429, Retry-After 2) and B (200): ser
     await a.close();
   }
 }, 10_000);
+
+test("a fallback to a model with only a discovered price: the run snapshot keys that price on the served model, none on the failed one; cost prices the row", async () => {
+  const prices: Record<string, DiscoveredModel> = {
+    "claude-a": { id: "claude-a", price: { in: 9, out: 9, cache_read: 9, cache_write: 9 }, context: null, tools: true },
+    "claude-b": { id: "claude-b", price: { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 }, context: null, tools: true },
+  };
+  const discovered: DiscoveredSource = { models: () => Object.values(prices), find: (_p, id) => prices[id] };
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], discovered, statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    await (await postTo(a.base, body({ model: "commons-auto" }))).text();
+    expect(servedOf(a.db)).toEqual(["claude-b"]);
+    const snapshot = JSON.parse((a.db.prepare("select price_json from engine_runs where id = ?").get(a.run.id) as Obj).price_json) as Obj;
+    expect(snapshot["claude-b"]).toEqual(prices["claude-b"]!.price);
+    expect(snapshot["claude-a"]).toBeUndefined();
+    const { conversation_id } = a.db.prepare("select conversation_id from requests").get() as Obj;
+    expect(renderCostTable(priceRequests(a.store.pricedRows(conversation_id), new Catalog(a.config)))).not.toContain("unknown");
+  } finally {
+    await a.close();
+  }
+});
 
 test("a named catalog model and an alias with model: get no fallback on 429", async () => {
   const a = await startCommons([line()], { aliases: { ...AUTO.aliases, "sonnet-a": { model: "claude-a" } }, models: [BAL("claude-a"), BAL("claude-b")], statusByModel: { "claude-a": { status: 429 } } });

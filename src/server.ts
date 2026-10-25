@@ -276,7 +276,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const price = deps.runId ? deps.catalog.price(served.model, served.providerName) : undefined;
   if (price) {
     try {
-      addRunPrice(deps.store.db, deps.runId!, resolved.model, price);
+      addRunPrice(deps.store.db, deps.runId!, served.model, price); // the row's served_model, which cost.ts reads
     } catch (e) {
       log({ code: "record.price_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) }, ids);
     }
