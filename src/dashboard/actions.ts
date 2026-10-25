@@ -7,17 +7,18 @@ import { buildTranscript } from "../memory/reflect.ts";
 import { correctMemory, saveMemory, writeDecision, type SaveDeps } from "../memory/save.ts";
 import { MemoryConflictError, UNASSIGNED, type MemoryRow } from "../memory/store.ts";
 import { maintain, reflectNow } from "../memory/worker.ts";
-import { ApiError, type Route } from "./api.ts";
+import { ApiError, PREVIEW, previewParts, type Route } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
-import { contextDeps, embedder, judgeOf, logOf, ownCalls, spendRefusal, todayOf } from "./own.ts";
+import { contextDeps, embedder, embedParts, judgeOf, logOf, ownCalls, spendRefusal, todayOf, tokens, type Part } from "./own.ts";
 import { rebuildClientBody } from "./rebuild.ts";
-import { DASHBOARD_PURPOSE, embedUsd, estimateUsd } from "./spend.ts";
+import { DASHBOARD_PURPOSE, estimateUsd, spentToday } from "./spend.ts";
 
 type Obj = Record<string, any>;
-type Part = { model: string; usd: number | null };
 
 const JUDGED = 3; // save.ts asks the judge about at most 3 candidates per save
 const JUDGE_CHARS = 4000;
+const JUDGE_OUT = 1024;
+const REFLECTION_OUT = 2048;
 const REFLECTION_PROMPT_CHARS = 3000;
 const TRANSCRIPT_CHARS = 12_000; // reflect.ts keeps head 4,000 + tail 8,000
 const DEFAULT_OUT = 4096;
@@ -72,18 +73,20 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
   const saveDeps = (): SaveDeps => ({
     store: deps.memory, embedOf: embedder(deps, 5000), judge: judgeOf(deps), today: todayOf(deps), log: () => {}, source: "dashboard", onDecision: (d) => writeDecision(db, deps.runId, d),
   });
-  const embedPart = (chars: number): Part[] => (config.memory.embedding && embedder(deps, 0) ? [{ model: config.memory.embedding.model, usd: embedUsd(catalog, config.memory.embedding.model, chars) }] : []);
+  const embedPart = (chars: number): Part[] => embedParts(deps, chars);
   const judgePart = (times: number): Part[] => {
     const model = config.memory.judge_model;
     const provider = config.models.find((m) => m.name === model)?.provider;
-    return provider && config.providers[provider]?.key ? Array.from({ length: times }, () => ({ model, usd: estimateUsd(catalog, model, "anthropic", JUDGE_CHARS, 1024) })) : [];
+    return provider && config.providers[provider]?.key
+      ? Array.from({ length: times }, () => ({ call: "judge" as const, model, input_tokens: tokens(JUDGE_CHARS), output_tokens: JUDGE_OUT, usd: estimateUsd(catalog, model, "anthropic", JUDGE_CHARS, JUDGE_OUT) }))
+      : [];
   };
   const items = config.memory.max_memories_per_pass;
   /** One reflection call, both attempts, on `chars` of transcript. */
   const reflectionCall = (chars: number): Part => {
     const model = config.memory.reflection_model;
-    const call = estimateUsd(catalog, model, "anthropic", chars + REFLECTION_PROMPT_CHARS, 2048);
-    return { model, usd: call === null ? null : 2 * call };
+    const call = estimateUsd(catalog, model, "anthropic", chars + REFLECTION_PROMPT_CHARS, REFLECTION_OUT);
+    return { call: "reflection", model, input_tokens: 2 * tokens(chars + REFLECTION_PROMPT_CHARS), output_tokens: 2 * REFLECTION_OUT, usd: call === null ? null : 2 * call };
   };
   /** Saving every item a reflection may return. */
   const saves = (): Part[] => [...judgePart(items * JUDGED), ...Array.from({ length: items }, () => embedPart(1000)).flat()];
@@ -94,7 +97,11 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
   };
   /** A completion on a recorded body, per model: the body's size and its max_tokens (else 4,096). */
   const bodyParts = (models: string[], format: Format, body: Obj | null, chars: number): Part[] =>
-    models.map((model) => ({ model, usd: estimateUsd(catalog, model, format, body ? JSON.stringify(body).length : chars, typeof body?.max_tokens === "number" ? body.max_tokens : DEFAULT_OUT) }));
+    models.map((model) => {
+      const input = body ? JSON.stringify(body).length : chars;
+      const out = typeof body?.max_tokens === "number" ? body.max_tokens : DEFAULT_OUT;
+      return { call: "completion" as const, model, input_tokens: tokens(input), output_tokens: out, usd: estimateUsd(catalog, model, format, input, out) };
+    });
   const worker = () => {
     if (!deps.worker) throw new ApiError(409, "memory is disabled in commons.yaml: reflection and eval need it");
     return deps.worker;
@@ -119,16 +126,95 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       return bodyParts(group.length ? group : [r.served_model], format, body, r.chars ?? 0);
     });
 
-  return [
-    post("/memories", async (_, __, body) => {
+  /** Each spending action's input, validated as its POST validates it, and the calls it may make: the POST charges exactly these, `GET estimate` shows them. */
+  const estimate = {
+    add: (body: unknown) => {
       const p = parse(z.intersection(z.object({ kind: z.enum(["fact", "preference", "procedure", "contact"]), title: z.string().min(1).max(200), content: z.string().min(1).max(1000), valid_from: date.optional() }), target), body);
       if (p.project === UNASSIGNED) throw new ApiError(400, `project: ${UNASSIGNED} is reserved for memories with no project yet`);
-      charge([...judgePart(JUDGED), ...embedPart(p.title.length + p.content.length)]);
+      return { p, parts: [...judgePart(JUDGED), ...embedPart(p.title.length + p.content.length)] };
+    },
+    correct: (body: unknown) => {
+      const p = parse(z.object({ content: z.string().min(1).max(1000), title: z.string().min(1).max(200).optional(), valid_from: date.optional() }), body);
+      return { p, parts: embedPart((p.title?.length ?? 200) + p.content.length) };
+    },
+    preview: (body: unknown) => {
+      const p = parse(PREVIEW, body);
+      return { p, parts: previewParts(deps, p.q) };
+    },
+    run: (body: unknown) => {
+      const { conversation_id } = parse(z.object({ conversation_id: id }), body);
+      const w = worker();
+      const conv = db.prepare("select reflected_through from conversations where id = ?").get(conversation_id) as { reflected_through: number } | undefined;
+      if (!conv) throw new ApiError(404, `conversation ${conversation_id} not found`);
+      return { p: { conversation_id }, w, parts: [reflectionCall(buildTranscript(db, conversation_id, conv.reflected_through)?.text.length ?? 0), ...saves()] };
+    },
+    dry_run: (body: unknown) => {
+      const p = parse(z.object({ conversation_id: id, from_turn: z.number().int().positive().optional(), to_turn: z.number().int().positive().optional() }), body);
+      const w = worker();
+      const conv = db.prepare("select reflected_through from conversations where id = ?").get(p.conversation_id) as { reflected_through: number } | undefined;
+      if (!conv) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
+      const transcript = buildTranscript(db, p.conversation_id, p.from_turn !== undefined ? p.from_turn - 1 : conv.reflected_through, p.to_turn);
+      return { p, w, parts: [reflectionCall(transcript?.text.length ?? 0)] }; // a dry run saves nothing: no judge, no embedding
+    },
+    compare: (body: unknown) => {
+      const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);
+      const r = requestRow(p.request_id);
+      if (p.annotation_id && !db.prepare("select 1 from annotations where id = ?").get(p.annotation_id)) throw new ApiError(404, `annotation ${p.annotation_id} not found`);
+      let forwarded: Obj | undefined;
+      if (p.body === "forwarded") {
+        const client = rebuildClientBody(db, p.request_id);
+        if (!client.ok) throw new ApiError(409, client.reason);
+        forwarded = client.body;
+      }
+      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
+      const models = [...new Set(p.models)];
+      // M5's format rule first, so a mismatch is reported as such even when the cap would refuse too (runCompare checks it again)
+      const mismatched = models.filter((m) => {
+        try {
+          return format === "openai" && catalog.resolve(m, format).provider.kind === "anthropic";
+        } catch {
+          return false; // an unresolvable name is runCompare's refusal
+        }
+      });
+      if (mismatched.length) throw new ApiError(409, `commons.format_mismatch: ${mismatched.join(", ")}: served by an anthropic provider; OpenAI bodies are not translated`);
+      // the body that will be sent, for its size and max_tokens (none stored: runCompare refuses before any call)
+      const sent = forwarded ?? (JSON.parse((db.prepare("select request_json from requests where id = ?").get(p.request_id) as { request_json: string | null }).request_json ?? "null") as Obj | null);
+      return { p, models, forwarded, parts: bodyParts(models, format, sent, r.chars ?? 0) };
+    },
+    eval: (body: unknown) => {
+      const p = parse(z.union([z.object({ annotation_ids: z.array(id).min(1).max(200), status: z.undefined() }), z.object({ status: z.enum(["open", "resolved", "wont_fix"]), annotation_ids: z.undefined() })], {
+        errorMap: () => ({ message: "give annotation_ids or status, exactly one" }),
+      }), body);
+      const annotations = p.annotation_ids
+        ? p.annotation_ids.map((a) => (db.prepare("select * from annotations where id = ?").get(a) as Obj | undefined) ?? (() => { throw new ApiError(404, `annotation ${a} not found`); })())
+        : (db.prepare("select * from annotations where status = ?").all(p.status!) as Obj[]);
+      return { p, parts: evalParts(annotations) };
+    },
+  };
+
+  return [
+    // D5, §10.7: what an action would call and cost, priced as its POST prices it, with today's spend, the cap and the POST's refusal (or null)
+    { method: "GET", path: "/estimate", handle: (_, query) => {
+      const action = query.get("action") ?? "";
+      if (!Object.hasOwn(estimate, action)) throw new ApiError(400, `action: one of ${Object.keys(estimate).join(", ")}`);
+      let body: unknown;
+      try {
+        body = JSON.parse(query.get("body") ?? "{}");
+      } catch {
+        throw new ApiError(400, "body: not JSON (the action's POST body, or memories/preview's {q, project})");
+      }
+      const { parts } = estimate[action as keyof typeof estimate](body);
+      const total = parts.some((x) => x.usd === null) ? null : parts.reduce((t, x) => t + x.usd!, 0);
+      return { action, parts, total_usd: total, spent_today: spentToday(db, config.timezone), cap: config.dashboard.daily_spend_cap_usd, refusal: spendRefusal(deps, parts) };
+    } },
+    post("/memories", async (_, __, body) => {
+      const { p, parts } = estimate.add(body);
+      charge(parts);
       return saveMemory(saveDeps(), { kind: p.kind, title: p.title, content: p.content, project: p.project ?? null, ...(p.valid_from ? { valid_from: p.valid_from } : {}) });
     }),
     post("/memories/:id/correct", async ({ id: memoryId }, __, body) => {
-      const p = parse(z.object({ content: z.string().min(1).max(1000), title: z.string().min(1).max(200).optional(), valid_from: date.optional() }), body);
-      charge(embedPart((p.title?.length ?? 200) + p.content.length));
+      const { p, parts } = estimate.correct(body);
+      charge(parts);
       const out = await refused(() => correctMemory(saveDeps(), memoryId!, p));
       return "live" in out ? { live: memoryOut(out.live), superseded: memoryOut(out.superseded) } : { scheduled: memoryOut(out.scheduled) };
     }),
@@ -175,51 +261,23 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
 
     // exactly `commons reflect --now`: reflectNow (un-parks, refuses a claimed conversation), then maintenance
     post("/reflection/run", async (_, __, body) => {
-      const { conversation_id } = parse(z.object({ conversation_id: id }), body);
-      const w = worker();
-      const conv = db.prepare("select reflected_through from conversations where id = ?").get(conversation_id) as { reflected_through: number } | undefined;
-      if (!conv) throw new ApiError(404, `conversation ${conversation_id} not found`);
-      charge([reflectionCall(buildTranscript(db, conversation_id, conv.reflected_through)?.text.length ?? 0), ...saves()]);
+      const { p: { conversation_id }, w, parts } = estimate.run(body);
+      charge(parts);
       const run = await refused(() => reflectNow(w, conversation_id).catch((e) => Promise.reject(upstream(e))));
       const maintenance = await maintain(db, w.save, w.reflect.today(), w.log, w.event);
       w.event?.({ kind: "maintenance", code: "maintenance.done", json: maintenance });
       return { run, maintenance };
     }),
     post("/reflection/dry-run", async (_, __, body) => {
-      const p = parse(z.object({ conversation_id: id, from_turn: z.number().int().positive().optional(), to_turn: z.number().int().positive().optional() }), body);
-      const w = worker();
-      const conv = db.prepare("select reflected_through from conversations where id = ?").get(p.conversation_id) as { reflected_through: number } | undefined;
-      if (!conv) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
-      const transcript = buildTranscript(db, p.conversation_id, p.from_turn !== undefined ? p.from_turn - 1 : conv.reflected_through, p.to_turn);
-      charge([reflectionCall(transcript?.text.length ?? 0)]); // a dry run saves nothing: no judge, no embedding
+      const { p, w, parts } = estimate.dry_run(body);
+      charge(parts);
       const out = await refused(() => dryRun(w.reflect, p.conversation_id, { ...(p.from_turn ? { fromTurn: p.from_turn } : {}), ...(p.to_turn ? { toTurn: p.to_turn } : {}) }).catch((e) => Promise.reject(upstream(e))));
       return { ...out, invalid: out.invalid.map((i) => ({ item: i.item, reason: i.reason })) };
     }),
 
     post("/compare", async (_, __, body) => {
-      const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);
-      const r = requestRow(p.request_id);
-      if (p.annotation_id && !db.prepare("select 1 from annotations where id = ?").get(p.annotation_id)) throw new ApiError(404, `annotation ${p.annotation_id} not found`);
-      let forwarded: Obj | undefined;
-      if (p.body === "forwarded") {
-        const client = rebuildClientBody(db, p.request_id);
-        if (!client.ok) throw new ApiError(409, client.reason);
-        forwarded = client.body;
-      }
-      const format: Format = r.endpoint === "chat_completions" ? "openai" : "anthropic";
-      const models = [...new Set(p.models)];
-      // M5's format rule first, so a mismatch is reported as such even when the cap would refuse too (runCompare checks it again)
-      const mismatched = models.filter((m) => {
-        try {
-          return format === "openai" && catalog.resolve(m, format).provider.kind === "anthropic";
-        } catch {
-          return false; // an unresolvable name is runCompare's refusal
-        }
-      });
-      if (mismatched.length) throw new ApiError(409, `commons.format_mismatch: ${mismatched.join(", ")}: served by an anthropic provider; OpenAI bodies are not translated`);
-      // the body that will be sent, for its size and max_tokens (none stored: runCompare refuses before any call)
-      const sent = forwarded ?? (JSON.parse((db.prepare("select request_json from requests where id = ?").get(p.request_id) as { request_json: string | null }).request_json ?? "null") as Obj | null);
-      charge(bodyParts(models, format, sent, r.chars ?? 0));
+      const { p, models, forwarded, parts } = estimate.compare(body);
+      charge(parts);
       let out;
       try {
         out = await runCompare({ catalog, store: deps.store, log: logOf(deps), purposePrefix: DASHBOARD_PURPOSE }, { models, source: { requestId: p.request_id, ...(forwarded ? { body: forwarded } : {}) } });
@@ -233,14 +291,9 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
     }),
 
     post("/eval", async (_, __, body) => {
-      const p = parse(z.union([z.object({ annotation_ids: z.array(id).min(1).max(200), status: z.undefined() }), z.object({ status: z.enum(["open", "resolved", "wont_fix"]), annotation_ids: z.undefined() })], {
-        errorMap: () => ({ message: "give annotation_ids or status, exactly one" }),
-      }), body);
+      const { p, parts } = estimate.eval(body);
       const ed = evalDeps();
-      const annotations = p.annotation_ids
-        ? p.annotation_ids.map((a) => (db.prepare("select * from annotations where id = ?").get(a) as Obj | undefined) ?? (() => { throw new ApiError(404, `annotation ${a} not found`); })())
-        : (db.prepare("select * from annotations where status = ?").all(p.status!) as Obj[]);
-      charge(evalParts(annotations));
+      charge(parts);
       return runEval(ed, p.annotation_ids ? { annotationIds: p.annotation_ids } : { status: p.status! }, "dashboard");
     }),
     post("/eval/results/:eval_run_id/:annotation_id", ({ eval_run_id, annotation_id }, __, body) => {

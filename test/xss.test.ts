@@ -122,6 +122,8 @@ describe("XSS (Review Focus 4)", () => {
     };
     expectTextOnly(listView({ items: [memory], next: "c2" }, { q: all, cursor: "c1" }, "UTC"));
     const preview = new Preview({ project: PAYLOADS[3] });
+    preview.state = { ...preview.state, q: all, project: PAYLOADS[3]!, step: "confirm", est: { parts: [], total_usd: 0, spent_today: 0, cap: 1, refusal: all } };
+    expectTextOnly(preview.render());
     preview.state = { ...preview.state, q: all, project: PAYLOADS[3]!, step: "done", items: [{ ...memory, score: 0.5, cosine: 0.4, keyword: 1, injected: true }, { ...memory, id: "m2", injected: false }], error: new Error(all) };
     expectTextOnly(preview.render());
 
@@ -144,6 +146,13 @@ describe("XSS (Review Focus 4)", () => {
       expect(walk(act.render()).length).toBeGreaterThan(0);
       act.state = { ...act.state, step: "confirm", input };
       expectTextOnly(act.render(), []); // inputs hold typed text as values; the structure is what is checked
+      act.state = { ...act.state, est: { parts: [{ call: "judge", model: PAYLOADS[0], input_tokens: 1, output_tokens: 1, usd: null }], total_usd: null, spent_today: 0, cap: 1, refusal: all }, estError: new Error(PAYLOADS[1]) };
+      if (["add", "correct"].includes(action)) {
+        expectTextOnly(act.render(), [PAYLOADS[1]!]);
+        act.state = { ...act.state, estError: null };
+        expectTextOnly(act.render(), [PAYLOADS[0]!, all]);
+      }
+      act.state = { ...act.state, est: null, estError: null };
       act.state = { ...act.state, step: "done", result: { live: { ...memory }, note: all }, error: null };
       expectTextOnly(act.render());
       act.state = { ...act.state, step: "confirm", result: null, error: new Error(`conflict: ${all}`) };

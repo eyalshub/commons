@@ -6,7 +6,7 @@ import { Component } from "../vendor/preact.module.js";
 import { html, table, facts, empty, ErrorBox, Load, whenCell } from "../lib/view.js";
 import { get, post } from "../lib/api.js";
 import { link } from "../lib/url.js";
-import { ms, num, when } from "../lib/format.js";
+import { money, ms, num, when } from "../lib/format.js";
 import { jsonView } from "../lib/json-view.js";
 
 /** A memory's project as read: null is global, `_unassigned` waits for one. @param {string | null | undefined} p */
@@ -80,10 +80,32 @@ export function actionsFor(d) {
 
 const LABELS = /** @type {Record<string, string>} */ ({ add: "Add", correct: "Correct", move: "Move", delete: "Delete", restore: "Restore this value", undelete: "Undelete", flag: "Flag" });
 
-/** An embedding's size and bound, as the server estimates it (3 characters a token; an unpriced embedding counted at $0.001). @param {number} chars */
-const embedCost = (chars) => `one embedding call of about ${Math.ceil(chars / 3)} tokens (estimated at $0.001 at most) when memory.embedding is set`;
-const CAP =
-  "The server estimates this before any call and counts it toward dashboard.daily_spend_cap_usd (default $1 a day); over the cap it refuses, says what was spent today, and nothing is saved.";
+/** The actions that may call a model: their confirmation shows `GET estimate` (D5, §10.7). */
+export const SPENDING = new Set(["add", "correct", "preview"]);
+
+/**
+ * The server's estimate as one sentence: the total (unknown, never $0, when a call has no price) or the refusal the action would get,
+ * each call with its tokens and price, and today's dashboard spend against the cap.
+ * @param {{ parts: { call: string, model: string, input_tokens: number, output_tokens: number, usd: number | null }[], total_usd: number | null, spent_today: number, cap: number, refusal: string | null }} e
+ */
+export function estimateText(e) {
+  /** @type {Map<string, { p: any, n: number }>} */
+  const groups = new Map();
+  for (const p of e.parts) {
+    const k = JSON.stringify(p);
+    const g = groups.get(k);
+    if (g) g.n++;
+    else groups.set(k, { p, n: 1 });
+  }
+  const calls = [...groups.values()].map(({ p, n }) => {
+    const each = n > 1 ? " each" : "";
+    return `${n > 1 ? `${n} × ` : ""}${p.call} on ${p.model} (${num(p.input_tokens)} in${p.output_tokens ? ` / ${num(p.output_tokens)} out` : ""} tokens${each}, ${p.usd === null ? "no price" : `${money(p.usd)}${each}`})`;
+  });
+  const head = e.refusal
+    ? `It will be refused before any call: ${e.refusal}.`
+    : e.parts.length ? `Estimated cost: at most ${e.total_usd === null ? "unknown" : money(e.total_usd)} (input at 3 characters a token, the whole output budget).` : "No model call: no embedder or judge is set up, so this costs $0.00.";
+  return `${head}${calls.length ? ` Calls: ${calls.join("; ")}.` : ""} Dashboard actions spent ${money(e.spent_today)} today of the ${money(e.cap)} daily cap (dashboard.daily_spend_cap_usd).`;
+}
 /** @param {any} input */
 const target = (input) => (input.global ? "global (every project reads it)" : `project ${input.project}`);
 
@@ -98,13 +120,12 @@ export function confirmText(action, ctx) {
   const values = `${linked} older or scheduled value${linked === 1 ? "" : "s"}`;
   switch (action) {
     case "add":
-      return `Saves "${input.title}" as a ${input.kind} in ${target(input)}${input.valid_from ? ` from ${input.valid_from}` : ""}, through the same path as commons memory add (source dashboard): it is compared with that project's memories and the global ones, then created, merged into a similar one, superseding a conflicting one, or scheduled. Cost: ${embedCost(String(input.title ?? "").length + String(input.content ?? "").length)}, and up to 3 judge calls (about 1,300 input and at most 1,024 output tokens each, at memory.judge_model's price) when a similar memory exists. ${CAP}`;
+      return `Saves "${input.title}" as a ${input.kind} in ${target(input)}${input.valid_from ? ` from ${input.valid_from}` : ""}, through the same path as commons memory add (source dashboard): it is compared with that project's memories and the global ones, then created, merged into a similar one, superseding a conflicting one, or scheduled. It calls the embedding model (when memory.embedding is set) and, when a similar memory exists, the judge up to 3 times.`;
     case "correct": {
-      const chars = (input.title ? String(input.title).length : 200) + String(input.content ?? "").length;
       const what = input.valid_from
         ? `Corrects this memory from ${input.valid_from}: if that date is after today the new value is scheduled from ${input.valid_from} and this one stays live until then, otherwise it supersedes this value now.`
         : "Supersedes this memory with the corrected value (source correction).";
-      return `${what} The old value stays as a superseded row you can restore from this page; kind, project and confidence stay. Cost: ${embedCost(chars)}. ${CAP}`;
+      return `${what} The old value stays as a superseded row you can restore from this page; kind, project and confidence stay. It calls the embedding model once when memory.embedding is set.`;
     }
     case "move": {
       const to = input.global ? "global" : String(input.project);
@@ -119,7 +140,7 @@ export function confirmText(action, ctx) {
     case "flag":
       return `Adds an open flag "${input.label}" on this memory${input.note ? ` with the note "${input.note}"` : ""}; it waits in the Inbox until it is resolved. No model call.`;
     case "preview":
-      return `Runs the request path's search for this text in ${input.project ? `project ${input.project}` : "global memories only"} and shows what would be injected and what fell below the floor; nothing is saved. Cost: ${embedCost(Math.min(String(input.q ?? "").length, 2001))}. ${CAP}`;
+      return `Runs the request path's search for this text in ${input.project ? `project ${input.project}` : "global memories only"} and shows what would be injected and what fell below the floor; nothing is saved. It calls the embedding model once when memory.embedding is set.`;
   }
   return action;
 }
@@ -158,30 +179,77 @@ const field = (name, label, attrs = {}) => html`<label>${label}<input name=${nam
 /** @param {string} name @param {string} label @param {string[]} options */
 const choice = (name, label, options) => html`<label>${label}<select name=${name}>${options.map((o) => html`<option value=${o}>${o}</option>`)}</select></label>`;
 const KINDS = ["fact", "preference", "procedure", "contact"];
+/** One line, as reflection stores titles and content: a browser input would drop line breaks silently. @param {string} t */
+export const oneLine = (t) => t.trim().replace(/\s*[\r\n]+\s*/g, " ");
+
+/** Escape cancels an open dialog (§7.2 keyboard). @param {() => void} cancel @returns {(e: KeyboardEvent) => void} */
+export const onEscape = (cancel) => (e) => {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  cancel();
+};
+/**
+ * Keeps the keyboard with a dialog: each step change focuses the step's first control; a dialog that leaves the page (its action no longer
+ * offered after the reload) hands the focus to the page instead of the body.
+ */
+export class Dialog extends Component {
+  /** @param {any} props */
+  constructor(props) {
+    super(props);
+    /** @type {HTMLElement | null} */
+    this.box = null;
+    this.setBox = (/** @type {HTMLElement | null} */ el) => void (this.box = el);
+  }
+  /** @param {any} _ @param {{ step: string }} prev */
+  componentDidUpdate(_, prev) {
+    if (prev.step !== /** @type {any} */ (this.state).step) /** @type {HTMLElement | null | undefined} */ (this.box?.querySelector("input, select, button"))?.focus();
+  }
+  componentWillUnmount() {
+    if (this.box?.contains(document.activeElement)) document.getElementById("main")?.focus();
+  }
+  /** @returns {any} each dialog renders its own steps */
+  render() {
+    return null;
+  }
+}
+
+/** The server's estimate for a spending action, or why there is none. @param {any} est @param {Error | null} error */
+const estimateView = (est, error) =>
+  error ? html`<p class="error" role="alert">${`No estimate: ${error.message}`}</p>`
+  : est ? html`<p class=${est.refusal ? "error" : "note"} dir="auto">${estimateText(est)}</p>`
+  : html`<p class="loading" role="status">Estimating…</p>`;
+export { estimateView };
 
 /**
  * One action: a button, then its form (when it takes input), then what it will do and cost with Yes / Cancel, then the server's answer.
  * A refusal (a 409 naming the live memory, the spend cap) is shown as the server wrote it, and the action can be tried again or cancelled.
+ * A spending action (add, correct) shows the server's estimate (`GET estimate`) before Yes, and Yes stays off while it is missing or says refused.
  * @typedef {{ action: string, id: string | null, memory?: any, chain?: any[], project?: string, onDone: (result: any) => void }} ActProps
- * @extends {Component<ActProps, { step: string, input: any, busy: boolean, result: any, error: Error | null }>}
+ * @typedef {{ step: string, input: any, busy: boolean, result: any, error: Error | null, est: any, estError: Error | null }} ActState
  */
-export class Act extends Component {
+export class Act extends Dialog {
   /** @param {ActProps} props */
   constructor(props) {
     super(props);
-    this.state = { step: "closed", input: {}, busy: false, result: /** @type {any} */ (null), error: /** @type {Error | null} */ (null) };
-    /** @type {HTMLElement | null} */
-    this.box = null;
-    this.setBox = (/** @type {HTMLElement | null} */ el) => void (this.box = el);
+    /** @type {ActProps} */
+    this.props = props;
+    /** @type {ActState} */
+    this.state = { step: "closed", input: {}, busy: false, result: null, error: null, est: null, estError: null };
     this.open = () => this.setState({ step: ["delete", "restore", "undelete"].includes(this.props.action) ? "confirm" : "form", input: {}, error: null });
     this.close = () => this.setState({ step: "closed", error: null, busy: false });
+    this.escape = onEscape(() => (this.state.step === "done" ? this.finish() : this.close()));
     /** @param {SubmitEvent} e */
     this.review = (e) => {
       e.preventDefault();
       /** @type {Record<string, any>} */
       const input = {};
       for (const [k, v] of new FormData(/** @type {HTMLFormElement} */ (e.currentTarget))) if (typeof v === "string") input[k] = k === "global" ? v === "on" : v.trim();
-      this.setState({ step: "confirm", input, error: null });
+      this.setState({ step: "confirm", input, error: null, est: null, estError: null });
+      if (!SPENDING.has(this.props.action)) return;
+      get("estimate", { action: this.props.action, body: JSON.stringify(actionRequest(this.props.action, this.props.id, input).body) }).then(
+        (est) => this.setState({ est }),
+        (err) => this.setState({ estError: err }),
+      );
     };
     this.confirm = async () => {
       const { path, body } = actionRequest(this.props.action, this.props.id, this.state.input);
@@ -199,18 +267,13 @@ export class Act extends Component {
     };
   }
 
-  /** Each step's first control takes the focus, so the keyboard follows the dialog (§7.2). @param {any} _ @param {{ step: string }} prev */
-  componentDidUpdate(_, prev) {
-    if (prev.step !== this.state.step) /** @type {HTMLElement | null | undefined} */ (this.box?.querySelector("input, select, button"))?.focus();
-  }
-
   fields() {
     const { action, memory, project } = this.props;
     if (action === "add")
       return html`${choice("kind", "Kind", KINDS)} ${field("title", "Title", { required: true, maxLength: 200 })} ${field("content", "Content", { required: true, maxLength: 1000, size: 60 })}
         ${field("project", "Project", { value: project ?? "" })} <label><input type="checkbox" name="global" /> global (every project)</label> ${field("valid_from", "Valid from", { type: "date" })}`;
     if (action === "correct")
-      return html`${field("content", "Corrected content", { required: true, maxLength: 1000, size: 60, value: memory?.content ?? "" })} ${field("title", "Title (blank keeps it)", { maxLength: 200, placeholder: memory?.title ?? "" })}
+      return html`${field("content", /[\r\n]/.test(memory?.content ?? "") ? "Corrected content (its line breaks become spaces)" : "Corrected content", { required: true, maxLength: 1000, size: 60, value: oneLine(memory?.content ?? "") })} ${field("title", "Title (blank keeps it)", { maxLength: 200, placeholder: memory?.title ?? "" })}
         ${field("valid_from", "Valid from (blank: today)", { type: "date" })}`;
     if (action === "move") return html`${field("project", "To project")} <label><input type="checkbox" name="global" /> global (every project)</label>`;
     if (action === "flag") return html`${choice("label", "Label", ["memory_wrong", "memory_should_not_exist", "good_example", "other"])} ${field("note", "Note", { maxLength: 2000, size: 40 })}`;
@@ -218,12 +281,13 @@ export class Act extends Component {
   }
 
   render() {
-    return html`<div class="act" ref=${this.setBox}>${this.step()}</div>`;
+    return html`<div class="act" ref=${this.setBox} onKeyDown=${this.escape}>${this.step()}</div>`;
   }
 
   step() {
     const { action, id, memory, chain } = this.props;
-    const { step, input, busy, result, error } = this.state;
+    const { step, input, busy, result, error, est, estError } = this.state;
+    const spending = SPENDING.has(action);
     const label = LABELS[action] ?? action;
     if (step === "closed") return html`<button type="button" onClick=${this.open}>${`${label}…`}</button>`;
     if (step === "form")
@@ -232,8 +296,9 @@ export class Act extends Component {
     if (step === "confirm")
       return html`<div class="action" role="group" aria-label=${`${label}: confirm`}>
         <p dir="auto">${confirmText(action, { memory, chain, input, id })}</p>
+        ${spending ? estimateView(est, estError) : null}
         <${ErrorBox} error=${error} />
-        <button type="button" onClick=${this.confirm} disabled=${busy}>${busy ? "Working…" : `Yes, ${label.toLowerCase()}`}</button> <button type="button" onClick=${this.close}>Cancel</button>
+        <button type="button" onClick=${this.confirm} disabled=${busy || (spending && (!est || !!est.refusal))}>${busy ? "Working…" : `Yes, ${label.toLowerCase()}`}</button> <button type="button" onClick=${this.close}>Cancel</button>
       </div>`;
     return html`<div class="action" role="status">
       <p>${`${label}: done. The server answered:`}</p>

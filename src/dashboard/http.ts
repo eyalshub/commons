@@ -38,6 +38,8 @@ const TYPES: Record<string, string> = {
 };
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
+/** GETs answered on the main thread, not the reader. */
+const MAIN_THREAD = new Set(["/memories/preview", "/estimate"]);
 
 /** A route path ("/conversations/:id") as a matcher; routes without parameters are tried first, so "memories/preview" wins over "memories/:id". */
 export function compile(routes: Route[]) {
@@ -136,8 +138,8 @@ export function createDashboard(deps: DashboardDeps): Dashboard {
     const start = performance.now();
     try {
       const body = method === "POST" ? await readJson(req) : undefined;
-      // memories/preview writes its embedding row and calls a model: it stays here with the POSTs
-      const out = deps.reader && method === "GET" && found.route.path !== "/memories/preview"
+      // memories/preview writes its embedding row and calls a model, and estimate needs the write routes' deps: both stay here with the POSTs
+      const out = deps.reader && method === "GET" && !MAIN_THREAD.has(found.route.path)
         ? await deps.reader.read(found.route.path, found.params, query.toString())
         : await found.route.handle(found.params, query, body);
       if (out instanceof Download)

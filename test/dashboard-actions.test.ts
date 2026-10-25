@@ -328,19 +328,74 @@ test("the Memory page's actions, sent as the page builds them (actionRequest), l
   store.remove(d.memoryId, "cli", "cli");
   store.undelete(d.memoryId, "cli");
 
-  /** Audit rows with each memory id replaced by its order of first appearance (ids differ between the two databases). */
+  /**
+   * Audit rows with the whole row before and after, each memory id (the row's, `id`, `superseded_by`) replaced by its order of first appearance
+   * (ids differ between the two databases); timestamps, `recorded_by` and `valid_from` (today on each side) dropped.
+   */
   const rows = (x: DatabaseSync) => {
     const seen: string[] = [];
-    return (x.prepare("select a.memory_id, a.action, a.reason, am.source from memory_audit a left join memory_audit_meta am on am.audit_id = a.id order by a.at, a.rowid").all() as Obj[]).map(({ memory_id, ...r }) => {
-      if (!seen.includes(memory_id)) seen.push(memory_id);
-      return { memory: seen.indexOf(memory_id), ...r } as Obj;
-    });
+    const n = (id: string) => (seen.includes(id) ? seen : (seen.push(id), seen)).indexOf(id);
+    const row = (json: string | null) => {
+      if (json === null) return null;
+      const { created_at: _c, updated_at: _u, last_reviewed_at: _l, recorded_by: _r, valid_from: _v, ...o } = JSON.parse(json) as Obj;
+      return { ...o, id: n(o.id), superseded_by: o.superseded_by === null ? null : n(o.superseded_by) };
+    };
+    return (x.prepare("select a.memory_id, a.action, a.reason, am.source, a.before_json, a.after_json from memory_audit a left join memory_audit_meta am on am.audit_id = a.id order by a.at, a.rowid").all() as Obj[])
+      .map(({ memory_id, before_json, after_json, ...r }) => ({ memory: n(memory_id), ...r, before: row(before_json), after: row(after_json) }) as Obj);
   };
   const cli = rows(db);
   expect(cli.map((r) => r.action)).toEqual(["insert", "superseded", "supersede", "restore", "restore", "move", "move", "remove", "remove", "restore", "restore"]);
+  expect(cli.filter((r) => r.action === "move").map((r) => r.after.project)).toEqual([null, null]); // the chain moved to global
   expect(rows(c.db)).toEqual(cli.map((r) => ({ ...r, reason: r.reason === "cli" ? "dashboard" : r.reason, source: r.source === "cli" ? "dashboard" : r.source })));
   const decisions = (x: DatabaseSync) => x.prepare("select source, outcome from save_decisions order by at, rowid").all();
   expect(decisions(c.db)).toEqual([{ source: "dashboard", outcome: "created" }, { source: "correction", outcome: "superseded" }]);
   expect(decisions(db)).toEqual([{ source: "cli", outcome: "created" }, { source: "correction", outcome: "superseded" }]);
   expect(c.db.prepare("select target_kind, target_id, label, note, status from annotations").all()).toEqual([{ target_kind: "memory", target_id: id, label: "memory_wrong", note: "stale", status: "open" }]);
+});
+
+test("GET estimate: the calls each POST charges with tokens and dollars, the total, today's spend, the cap and the POST's own refusal (D5, §10.7)", async () => {
+  const c = await start();
+  const [, turnA] = await c.replay(2);
+  const est = (action: string, body: unknown) => c.get(`/estimate?action=${action}&body=${encodeURIComponent(JSON.stringify(body))}`);
+  c.config.memory.embedding = { provider: "anthropic", model: "embed-x" } as never; // an unpriced embedding: counted at the $0.001 bound
+  const before = c.db.prepare("select (select count(*) from requests) + (select count(*) from memories) + (select count(*) from save_decisions) as n").get();
+
+  const add = { kind: "fact", title: "Deploy", content: "rsync to deploy@host", project: "alpha" };
+  const a = await est("add", add);
+  expect(a.status).toBe(200);
+  expect(a.body.parts.map((p: Obj) => p.call)).toEqual(["judge", "judge", "judge", "embedding"]);
+  expect(a.body.parts[0]).toMatchObject({ model: "claude-haiku-4-5", input_tokens: 1334, output_tokens: 1024 });
+  expect(a.body.parts[3]).toEqual({ call: "embedding", model: "embed-x", input_tokens: 9, output_tokens: 0, usd: 0.001 });
+  expect(a.body.total_usd).toBeCloseTo(a.body.parts.reduce((t: number, p: Obj) => t + p.usd, 0), 12);
+  expect(a.body).toMatchObject({ action: "add", spent_today: 0, cap: 1, refusal: null });
+  expect((await est("correct", { content: "uses helix" })).body.parts).toEqual([{ call: "embedding", model: "embed-x", input_tokens: 70, output_tokens: 0, usd: 0.001 }]); // a blank title counts 200 characters
+  expect((await est("preview", { q: "x".repeat(5000), project: "alpha" })).body.parts).toEqual([{ call: "embedding", model: "embed-x", input_tokens: 667, output_tokens: 0, usd: 0.001 }]);
+
+  // over the cap: the estimate says it will be refused, in the POST's words, and the POST then refuses with exactly them
+  c.config.dashboard.daily_spend_cap_usd = 0.000001;
+  const over = await est("add", add);
+  expect(over.body.refusal).toMatch(/daily_spend_cap_usd: \$0\.0000 spent today of \$0\.000001; this action needs about \$/);
+  const posted = await c.post("/memories", add);
+  expect(posted).toEqual({ status: 409, body: { error: over.body.refusal } });
+  const compare = { request_id: turnA.id, models: ["claude-haiku-4-5"], body: "client" };
+  const ce = await est("compare", compare);
+  expect(ce.body.parts).toHaveLength(1);
+  expect(ce.body.parts[0]).toMatchObject({ call: "completion", model: "claude-haiku-4-5" });
+  expect((await c.post("/compare", compare)).body.error).toBe(ce.body.refusal);
+
+  // an unpriced completion: no total (never $0), refused before any call
+  c.config.dashboard.daily_spend_cap_usd = 1;
+  c.config.models.push({ name: "mystery-1", provider: "anthropic", tier: "deep" });
+  const u = await est("compare", { ...compare, models: ["mystery-1"] });
+  expect(u.body.parts[0]).toMatchObject({ model: "mystery-1", usd: null });
+  expect(u.body.total_usd).toBeNull();
+  expect(u.body.refusal).toMatch(/no price for mystery-1/);
+
+  // the POST's validation and refusals: 400 for a bad body or action, 404 for a missing row, 409 with memory disabled (no worker)
+  expect((await est("add", { kind: "fact" })).status).toBe(400);
+  expect((await c.get("/estimate?action=nope")).status).toBe(400);
+  expect((await c.get("/estimate?action=add&body=%7B")).status).toBe(400);
+  expect((await est("compare", { ...compare, request_id: "rq_none" })).status).toBe(404);
+  // GET writes nothing
+  expect(c.db.prepare("select (select count(*) from requests) + (select count(*) from memories) + (select count(*) from save_decisions) as n").get()).toEqual(before);
 });

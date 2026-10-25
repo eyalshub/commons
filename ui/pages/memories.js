@@ -1,12 +1,11 @@
 // @ts-check
 // Memory (§7.1): what does it know? Filters in the URL (project / global / _unassigned, state, kind, source, text), cursor pages, a row opens the detail;
 // the preview search ("what would be injected for this text in project P", §9.4, a spending call) and Add.
-import { Component } from "../vendor/preact.module.js";
 import { html, table, whenCell, Load, ErrorBox } from "../lib/view.js";
 import { get } from "../lib/api.js";
 import { link } from "../lib/url.js";
 import { num } from "../lib/format.js";
-import { Act, confirmText, projectText, score } from "./memory.js";
+import { Act, confirmText, Dialog, estimateView, onEscape, projectText, score } from "./memory.js";
 
 const PAGE = 50;
 const PASS = ["project", "state", "kind", "source", "q", "cursor"];
@@ -65,20 +64,26 @@ export function listView(page, state, tz) {
 
 /**
  * Preview search: the text and project, then what it will cost and Yes / Cancel, then the hits; a refusal (spend cap, the 300 ms budget) as the server wrote it.
- * @extends {Component<{ project?: string }, { q: string, project: string, step: string, items: any[] | null, error: Error | null, busy: boolean }>}
+ * Its confirmation shows the server's estimate (`GET estimate`, action preview); Yes stays off while it is missing or says refused.
+ * @typedef {{ q: string, project: string, step: string, items: any[] | null, error: Error | null, busy: boolean, est: any, estError: Error | null }} PreviewState
  */
-export class Preview extends Component {
+export class Preview extends Dialog {
   /** @param {{ project?: string }} props */
   constructor(props) {
     super(props);
-    this.state = { q: "", project: props.project ?? "", step: "form", items: /** @type {any[] | null} */ (null), error: /** @type {Error | null} */ (null), busy: false };
+    /** @type {PreviewState} */
+    this.state = { q: "", project: props.project ?? "", step: "form", items: null, error: null, busy: false, est: null, estError: null };
     /** @param {SubmitEvent} e */
     this.review = (e) => {
       e.preventDefault();
       const f = new FormData(/** @type {HTMLFormElement} */ (e.currentTarget));
-      this.setState({ q: String(f.get("q") ?? ""), project: String(f.get("project") ?? "").trim(), step: "confirm", error: null });
+      const q = String(f.get("q") ?? "");
+      const project = String(f.get("project") ?? "").trim();
+      this.setState({ q, project, step: "confirm", error: null, est: null, estError: null });
+      get("estimate", { action: "preview", body: JSON.stringify({ q, ...(project ? { project } : {}) }) }).then((est) => this.setState({ est }), (err) => this.setState({ estError: err }));
     };
     this.cancel = () => this.setState({ step: "form", error: null, busy: false });
+    this.escape = onEscape(this.cancel);
     this.run = async () => {
       this.setState({ busy: true, error: null });
       try {
@@ -90,16 +95,20 @@ export class Preview extends Component {
     };
   }
   render() {
-    const { q, project, step, items, error, busy } = this.state;
+    return html`<div class="act" ref=${this.setBox} onKeyDown=${this.escape}>${this.step()}</div>`;
+  }
+  step() {
+    const { q, project, step, items, error, busy, est, estError } = this.state;
     const form = html`<form class="filters row" onSubmit=${this.review} aria-label="Preview search">
-      <label>Text<input name="q" value=${q} required maxLength=${20_000} size=${50} /></label>
+      <label>Text<input name="q" value=${q} required maxLength=${2000} size=${50} /></label>
       <label>Project (blank: global only)<input name="project" value=${project} /></label>
       <button type="submit">Preview…</button></form>`;
     if (step === "form") return form;
     if (step === "confirm")
       return html`<div class="action" role="group" aria-label="Preview search: confirm"><p dir="auto">${confirmText("preview", { input: { q, project } })}</p>
+        ${estimateView(est, estError)}
         <${ErrorBox} error=${error} />
-        <button type="button" onClick=${this.run} disabled=${busy}>${busy ? "Searching…" : "Yes, search"}</button> <button type="button" onClick=${this.cancel}>Cancel</button></div>`;
+        <button type="button" onClick=${this.run} disabled=${busy || !est || !!est.refusal}>${busy ? "Searching…" : "Yes, search"}</button> <button type="button" onClick=${this.cancel}>Cancel</button></div>`;
     return html`${form}<${ErrorBox} error=${error} /><p class="muted" dir="auto">${`For "${q}" in ${project ? `project ${project}` : "global memories only"}:`}</p>${table(previewTable(items ?? []))}`;
   }
 }

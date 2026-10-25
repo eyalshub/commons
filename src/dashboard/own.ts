@@ -5,7 +5,12 @@ import type { EmbedOf } from "../memory/search.ts";
 import type { TypedError } from "../record.ts";
 import { todayIn } from "../time.ts";
 import type { DashboardDeps } from "./http.ts";
-import { checkSpend, DASHBOARD_CONVERSATION, DASHBOARD_PURPOSE } from "./spend.ts";
+import { checkSpend, DASHBOARD_CONVERSATION, DASHBOARD_PURPOSE, embedUsd } from "./spend.ts";
+
+/** One call a spending action may make, estimated before it (D5, §10.7): what the estimate route shows and spendRefusal sums. */
+export type Part = { call: "embedding" | "judge" | "reflection" | "completion"; model: string; input_tokens: number; output_tokens: number; usd: number | null };
+/** Input tokens as the estimates count them: 3 characters a token, rounded up. */
+export const tokens = (chars: number) => Math.ceil(chars / 3);
 
 /** A model call's TypedError as an `error` event of this serve run (the dashboard has no stderr of its own). */
 export const logOf = (deps: DashboardDeps) => (e: TypedError) =>
@@ -27,6 +32,12 @@ export function embedder(deps: DashboardDeps, timeoutMs: number): EmbedOf {
   return e && deps.config.providers[e.provider]?.key ? (text) => embed(ownCalls(deps), { ...e, text, timeoutMs }) : null;
 }
 
+/** The embedding an action makes on `chars` characters, when an embedder is configured (else none: keyword search). */
+export function embedParts(deps: DashboardDeps, chars: number): Part[] {
+  const e = deps.config.memory.embedding;
+  return e && embedder(deps, 0) ? [{ call: "embedding", model: e.model, input_tokens: tokens(chars), output_tokens: 0, usd: embedUsd(deps.catalog, e.model, chars) }] : [];
+}
+
 /** The judge model when its provider has a key, else silent (as the CLI decides). */
 export function judgeOf(deps: DashboardDeps): Judge {
   const model = deps.config.memory.judge_model;
@@ -43,7 +54,7 @@ export function contextDeps(deps: DashboardDeps): ContextDeps {
  * D5, §10.7, before any call: why the action is refused, or null. A part with no estimate (a completion on a model with no in and out price)
  * refuses the action, so no dashboard call is ever counted as $0 for want of a price.
  */
-export function spendRefusal(deps: DashboardDeps, parts: { model: string; usd: number | null }[]): string | null {
+export function spendRefusal(deps: DashboardDeps, parts: Pick<Part, "model" | "usd">[]): string | null {
   const unpriced = parts.find((p) => p.usd === null);
   if (unpriced) return `no price for ${unpriced.model}: a dashboard action needs a priced model to stay under dashboard.daily_spend_cap_usd`;
   const estimate = parts.reduce((s, p) => s + p.usd!, 0);

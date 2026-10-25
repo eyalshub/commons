@@ -3,10 +3,10 @@ import { previewSearch } from "../context.ts";
 import { exportAnnotations } from "../eval.ts";
 import type { DashboardDeps } from "./http.ts";
 import { metric, METRICS, share, splitPairs } from "./metrics.ts";
-import { contextDeps, spendRefusal } from "./own.ts";
+import { contextDeps, embedParts, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
-import { addDays, dayStart, embedUsd } from "./spend.ts";
+import { addDays, dayStart } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
 
@@ -54,6 +54,10 @@ const cursor = z.string().optional().transform((c, ctx) => {
 /** A date (UTC day) or an instant; `end` turns a date into the next day's start, so `to` includes it. */
 const when = (end: boolean) => z.string().refine((s) => DATE.test(s) || INSTANT.test(s), "a YYYY-MM-DD date or an ISO instant").transform((s) => (DATE.test(s) ? dayStart(end ? addDays(s, 1) : s, "UTC") : s)).optional();
 const text = z.string().min(1).max(500).optional();
+/** memories/preview's query; the estimate route reads the same fields. */
+export const PREVIEW = z.object({ q: z.string().min(1).max(20_000), project: text });
+/** The preview's one embedding: the request path's query, head and tail 1,000 characters (2,001 with the joint). */
+export const previewParts = (deps: DashboardDeps, q: string) => embedParts(deps, Math.min(q.length, 2001));
 
 /** zod over the query string; a failure is a 400 naming the field. */
 function parse<T extends z.ZodTypeAny>(schema: T, query: URLSearchParams): z.output<T> {
@@ -127,13 +131,10 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     }),
     // §9.4: the request path's search on typed text; with an embedder its call is an own call in cv_dashboard, under the spend cap
     get("/memories/preview", async (_, query) => {
-      const p = parse(z.object({ q: z.string().min(1).max(20_000), project: text }), query);
+      const p = parse(PREVIEW, query);
       const ctx = contextDeps(deps);
-      const e = deps.config.memory.embedding;
-      if (ctx.embedOf && e) {
-        const why = spendRefusal(deps, [{ model: e.model, usd: embedUsd(deps.catalog, e.model, Math.min(p.q.length, 2001)) }]);
-        if (why) throw new ApiError(409, why);
-      }
+      const why = spendRefusal(deps, previewParts(deps, p.q));
+      if (why) throw new ApiError(409, why);
       try {
         const hits = await previewSearch(ctx, { text: p.q, project: p.project ?? null });
         return { items: hits.map(({ embedding, belowFloor, ...h }) => ({ ...h, has_embedding: embedding !== null, injected: !belowFloor })) };

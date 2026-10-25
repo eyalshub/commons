@@ -273,7 +273,7 @@ describe("edges", () => {
 // ---- stage 5: Memory pages --------------------------------------------------------------------------------
 
 import { memoryQuery, memoryTable, previewTable } from "../ui/pages/memories.js";
-import { actionRequest, actionsFor, auditDiff, chainTable, confirmText, decisionTable, retrievalTable } from "../ui/pages/memory.js";
+import { Act, actionRequest, actionsFor, auditDiff, chainTable, confirmText, decisionTable, estimateText, onEscape, oneLine, retrievalTable } from "../ui/pages/memory.js";
 
 const cells = (r: any) => r.cells.map((c: any) => (c && typeof c === "object" ? c.text : c));
 
@@ -359,21 +359,18 @@ describe("memory pages", () => {
     expect(actionsFor({ memory: null, deleted: true, audit: [{ action: "remove" }, { action: "expire" }] })).toEqual(["flag"]); // expired: gone for good
   });
 
-  test("confirmation text says what happens, what it may cost and, for delete, how to undo", () => {
+  test("confirmation text says what happens, which models it may call and, for delete, how to undo", () => {
     const memory = { id: "m1", state: "active", project: "personal", title: "Editor", content: "uses vim", superseded_by: null };
     const chain = [{ id: "m2", state: "superseded", superseded_by: "m1" }];
     const add = confirmText("add", { input: { kind: "fact", title: "Deploy", content: "rsync to deploy@host", project: "alpha" } });
     expect(add).toContain("alpha");
-    expect(add).toMatch(/embedding call of about 9 tokens/); // ⌈(6 + 20) / 3⌉
-    expect(add).toMatch(/up to 3 judge calls/);
-    expect(add).toContain("dashboard.daily_spend_cap_usd");
+    expect(add).toMatch(/embedding model.*judge up to 3 times/);
     expect(confirmText("add", { input: { kind: "fact", title: "t", content: "c", global: true } })).toMatch(/global/);
 
     const correct = confirmText("correct", { memory, chain, input: { content: "uses helix" } });
     expect(correct).toMatch(/supersede/i);
     expect(correct).toMatch(/restor/i); // the old value stays restorable
-    expect(correct).toMatch(/embedding call of about \d+ tokens/);
-    expect(correct).toContain("dashboard.daily_spend_cap_usd");
+    expect(correct).toMatch(/embedding model once/);
     expect(correct).not.toMatch(/judge/);
     expect(confirmText("correct", { memory, chain, input: { content: "uses zed", valid_from: "2099-01-01" } })).toMatch(/schedul.*2099-01-01/i);
 
@@ -394,10 +391,39 @@ describe("memory pages", () => {
     expect(confirmText("restore", { memory: { ...memory, id: "m2", state: "superseded", superseded_by: "m1" }, chain })).toMatch(/m1.*superseded row/);
     expect(confirmText("undelete", { memory: null, chain: [], id: "m1" })).toMatch(/back.*as (it|they) w/);
     expect(confirmText("flag", { memory, chain, input: { label: "memory_wrong" } })).toMatch(/memory_wrong.*Inbox/);
-    const preview = confirmText("preview", { input: { q: "x".repeat(30_000), project: "alpha" } });
-    expect(preview).toMatch(/about 667 tokens/); // the query is cut at 2,001 characters, as the request path does
+    const preview = confirmText("preview", { input: { q: "which editor", project: "alpha" } });
+    expect(preview).toMatch(/project alpha/);
     expect(preview).toMatch(/nothing is saved/i);
-    expect(preview).toContain("dashboard.daily_spend_cap_usd");
+  });
+
+  test("estimate text: the server's dollars per call and in total, unknown never $0, the refusal when over the cap, today's spend against the cap", () => {
+    const judge = { call: "judge", model: "claude-haiku-4-5", input_tokens: 1334, output_tokens: 1024, usd: 0.006454 };
+    const embedding = { call: "embedding", model: "embed-x", input_tokens: 9, output_tokens: 0, usd: 0.001 };
+    const priced = estimateText({ parts: [judge, judge, judge, embedding], total_usd: 0.020362, spent_today: 0.05, cap: 1, refusal: null });
+    expect(priced).toBe(
+      "Estimated cost: at most $0.02 (input at 3 characters a token, the whole output budget). Calls: 3 × judge on claude-haiku-4-5 (1,334 in / 1,024 out tokens each, $0.006454 each); embedding on embed-x (9 in tokens, $0.001). Dashboard actions spent $0.05 today of the $1.00 daily cap (dashboard.daily_spend_cap_usd).",
+    );
+    const unpriced = estimateText({ parts: [{ ...judge, usd: null }], total_usd: null, spent_today: 0, cap: 1, refusal: "no price for claude-haiku-4-5: a dashboard action needs a priced model to stay under dashboard.daily_spend_cap_usd" });
+    expect(unpriced).toMatch(/^It will be refused before any call: no price for claude-haiku-4-5/);
+    expect(unpriced).toMatch(/no price\)/);
+    expect(unpriced).not.toMatch(/\$0\.00 \(/);
+    expect(estimateText({ parts: [{ ...judge, usd: null }], total_usd: null, spent_today: 0, cap: 1, refusal: null })).toMatch(/at most unknown/);
+    expect(estimateText({ parts: [], total_usd: 0, spent_today: 0, cap: 1, refusal: null })).toMatch(/^No model call/);
+    expect(estimateText({ parts: [embedding], total_usd: 0.001, spent_today: 0.9995, cap: 1, refusal: "dashboard.daily_spend_cap_usd: $0.9995 spent today of $1; this action needs about $0.0010" })).toMatch(/^It will be refused before any call: dashboard\.daily_spend_cap_usd/);
+  });
+
+  test("Correct pre-fills one line (a browser input drops line breaks), and Escape cancels a dialog", () => {
+    expect(oneLine("  uses vim\r\n  and tmux \n\nalways ")).toBe("uses vim and tmux always");
+    const act = new Act({ action: "correct", id: "m1", memory: { id: "m1", state: "active", content: "a\nb", title: "t" }, chain: [], onDone: () => {} });
+    act.state = { ...act.state, step: "form" };
+    const content = walk(act.render()).find((n) => n.type === "input" && n.props.name === "content")!;
+    expect(content.props.value).toBe("a b");
+    expect(textOf(act.render())).toContain("line breaks become spaces");
+    let cancelled = 0;
+    const esc = onEscape(() => cancelled++);
+    esc({ key: "Enter", preventDefault() {} } as any);
+    esc({ key: "Escape", preventDefault() {} } as any);
+    expect(cancelled).toBe(1);
   });
 
   test("action requests: each action's route and body, as the page sends them", () => {
