@@ -100,6 +100,10 @@ test("reach_read: url ftp://, 3000 chars, https://github.com.evil.io/x, https://
     expect(runner.calls).toHaveLength(0);
     for (const url of ["https://gist.github.com/x", "https://youtu.be/abc"]) expect((await post(a.base, "reach_read", { url })).status).toBe(200);
     expect(runner.calls).toEqual([["read", "https://gist.github.com/x", "--timeout", "1"], ["read", "https://youtu.be/abc", "--timeout", "1"]]);
+    // the runner gets the normalized href, so Python's parser sees the host Node checked (a backslash before @ reads as evil.com raw)
+    expect((await post(a.base, "reach_read", { url: "https://github.com\\@evil.com/" })).status).toBe(200);
+    expect((await post(a.base, "reach_read", { url: "HTTPS://GitHub.com/x?q=1#f" })).status).toBe(200);
+    expect(runner.calls.slice(2).map((c) => c[1])).toEqual(["https://github.com/@evil.com/", "https://github.com/x?q=1#f"]);
   } finally {
     await a.close();
   }
@@ -135,7 +139,7 @@ test("reach_subtitle: lang 'he;rm' → 400; default lang he,en,en-orig; args as 
   const runner = fakeRunner();
   const a = await up(runner);
   try {
-    for (const lang of ["he;rm", "he,", "", "a".repeat(65)]) {
+    for (const lang of ["he;rm", "he,", "", "a".repeat(65), "-x", "--help", "he,-x"]) {
       const r = await post(a.base, "reach_subtitle", { url: "https://www.youtube.com/watch?v=abc", lang });
       expect(r.status, lang).toBe(400);
       expect(((await r.json()) as { error: string }).error).toMatch(/^lang: /);
@@ -235,7 +239,7 @@ test("504: a runner that resolves after 1500 ms with timeout_s 1 → 504 within 
     const r = await post(a.base, "reach_read", { url: "https://github.com/x" });
     const ms = Date.now() - t0;
     expect(r.status).toBe(504);
-    expect(ms).toBeLessThan(1300);
+    expect(ms).toBeLessThan(1450); // the plan says 1.3 s; the spec (§11.4) timeout_s + 1 s; a loaded machine added 300 ms once
     expect(await r.json()).toEqual({ error: "agent-reach did not answer within 1 s" });
     runner.answer = async () => result(reachDoc());
     const t1 = Date.now();

@@ -54,7 +54,7 @@ const URL_FIELD = z.string().max(2048).superRefine((s, ctx) => {
   else if (u.username || u.password) ctx.addIssue({ code: "custom", message: "must not carry credentials" });
   else if (!hostOk(u.hostname))
     ctx.addIssue({ code: "custom", message: `host ${u.hostname} is not a channel (${REACH_HOSTS.join(", ")}); read other pages with your own page fetch tool` });
-});
+}).transform((s) => new URL(s).href); // the normalized href goes to agent-reach: Python's parser must see the host Node checked (a raw backslash before @ reads differently)
 const SCHEMAS = {
   reach_read: z.object({ url: URL_FIELD }),
   reach_search: z.object({
@@ -62,7 +62,7 @@ const SCHEMAS = {
     query: z.string().min(1).max(500).refine((q) => !q.startsWith("-"), "must not start with -"),
     limit: z.number().int().min(1).max(20).default(5),
   }),
-  reach_subtitle: z.object({ url: URL_FIELD, lang: z.string().max(64).regex(/^[a-zA-Z-]+(,[a-zA-Z-]+)*$/, "comma-separated language codes").default(DEFAULT_LANG) }),
+  reach_subtitle: z.object({ url: URL_FIELD, lang: z.string().max(64).regex(/^[a-zA-Z][a-zA-Z-]*(,[a-zA-Z][a-zA-Z-]*)*$/, "comma-separated language codes").default(DEFAULT_LANG) }),
 };
 
 /** The argument list of one call (§5); every value is one argv entry, so nothing is ever parsed by a shell. */
@@ -183,7 +183,9 @@ export function createTools(deps: ToolsDeps): Tools {
       return { ...timeout, reached: false };
     }
     try {
-      const out = await within(run(reachArgs(tool, input, reach.timeout_s), deadline - Date.now()), deadline - Date.now());
+      const left = deadline - Date.now();
+      if (left <= 0) return { ...timeout, reached: false }; // the slot came at the deadline: execFile would run with no timeout (0) or throw (negative)
+      const out = await within(run(reachArgs(tool, input, reach.timeout_s), left), left);
       if (out === TIMEOUT || out.timedOut) return { ...timeout, reached: true };
       const doc = parseDoc(out.stdout);
       if (!doc) return { status: 502, body: { error: out.stderr.slice(0, 500) || "no JSON on stdout" }, reached: true, ok: false, exit: out.code };
