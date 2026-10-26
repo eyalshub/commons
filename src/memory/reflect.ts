@@ -17,6 +17,8 @@ export const WITHHELD_LINE = "[result withheld: web content]";
 const CUT = 2000;
 const HEAD = 4000;
 const TAIL = 8000;
+const CHUNK_CHARS = HEAD + TAIL; // the pre-chunking head + tail: one chunk costs what one pass cost before M10 Stage 1b
+const MAX_CHUNKS = 4; // bounds a pass to four calls; the next pass continues after the last chunk returned
 
 /** Anthropic content[] text blocks joined by "\n", else OpenAI choices[0].message.content; "" when neither or the JSON is unreadable. */
 function replyText(responseJson: string): string {
@@ -30,19 +32,24 @@ function replyText(responseJson: string): string {
   }
 }
 
-/** The turns after `afterTurn` (through `toTurn` when given), from already-masked columns only, cut after masking (spec §10.5 step 2); null when there are none. A tool named in `withheldTools` keeps its name and loses its result (M7 §5). */
-export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number, toTurn?: number, withheldTools: string[] = []): Transcript | null {
+/**
+ * The turns after `afterTurn` (through `toTurn` when given), from already-masked columns only, cut after masking (spec §10.5 step 2), as
+ * turn-aligned chunks of at most CHUNK_CHARS characters, at most MAX_CHUNKS of them (the turns after those are not returned); `[]` when
+ * there is no turn. A turn longer than a chunk is its own chunk, cut to head 4,000 + "…" + tail 8,000. A tool named in `withheldTools`
+ * keeps its name and loses its result (M7 §5); `withheld` counts per chunk.
+ */
+export function buildTranscript(db: DatabaseSync, conversationId: string, afterTurn: number, toTurn?: number, withheldTools: string[] = []): Transcript[] {
   const upTo = toTurn === undefined ? "" : " and idx <= ?";
   const turns = db.prepare(`select id, idx, prompt_text from turns where conversation_id = ? and idx > ?${upTo} order by idx`).all(conversationId, afterTurn, ...(toTurn === undefined ? [] : [toTurn])) as {
     id: string; idx: number; prompt_text: string | null;
   }[];
-  if (!turns.length) return null;
   const requests = db.prepare("select id, response_json from requests where turn_id = ? and origin = 'client' order by seq");
   const tools = db.prepare("select name, result_text from tool_calls where request_id = ? order by rowid");
-  const lines: string[] = [];
-  const withheld = { count: 0, names: [] as string[] };
+  const chunks: Transcript[] = [];
+  let chunk: Transcript | null = null;
   for (const t of turns) {
-    lines.push(`USER: ${(t.prompt_text ?? "").slice(0, CUT)}`);
+    const lines = [`USER: ${(t.prompt_text ?? "").slice(0, CUT)}`];
+    const withheld = { count: 0, names: [] as string[] };
     for (const r of requests.all(t.id) as { id: string; response_json: string | null }[]) {
       const text = r.response_json === null ? "" : replyText(r.response_json);
       if (text) lines.push(`ASSISTANT: ${text.slice(0, CUT)}`);
@@ -55,10 +62,24 @@ export function buildTranscript(db: DatabaseSync, conversationId: string, afterT
         }
       }
     }
+    const whole = lines.join("\n");
+    const text = whole.length > CHUNK_CHARS ? `${whole.slice(0, HEAD)}\n…\n${whole.slice(-TAIL)}` : whole; // a cut turn is still over CHUNK_CHARS, so it never shares a chunk
+    if (chunk && chunk.text.length + 1 + text.length > CHUNK_CHARS) {
+      chunks.push(chunk);
+      chunk = null;
+      if (chunks.length === MAX_CHUNKS) return chunks;
+    }
+    if (!chunk) chunk = { text, fromTurn: t.idx, toTurn: t.idx, turns: 1, withheld };
+    else {
+      chunk.text += `\n${text}`;
+      chunk.toTurn = t.idx;
+      chunk.turns++;
+      chunk.withheld.count += withheld.count;
+      for (const name of withheld.names) if (!chunk.withheld.names.includes(name)) chunk.withheld.names.push(name);
+    }
   }
-  const whole = lines.join("\n");
-  const text = whole.length > HEAD + TAIL ? `${whole.slice(0, HEAD)}\n…\n${whole.slice(-TAIL)}` : whole;
-  return { text, fromTurn: turns[0]!.idx, toTurn: turns.at(-1)!.idx, turns: turns.length, withheld };
+  if (chunk) chunks.push(chunk);
+  return chunks;
 }
 
 /** sha256 hex of the reflection system prompt: which prompt a run used (reflection_run_meta). */
@@ -168,7 +189,7 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
   const { db } = deps;
   const conv = db.prepare("select project, reflected_through from conversations where id = ?").get(conversationId) as { project: string | null; reflected_through: number } | undefined;
   if (!conv) return null;
-  const transcript = buildTranscript(db, conversationId, conv.reflected_through, undefined, deps.withheldTools);
+  const transcript = buildTranscript(db, conversationId, conv.reflected_through, undefined, deps.withheldTools)[0]; // Task 2 reflects every chunk
   if (!transcript) return null;
   const t0 = Date.now();
   const run: ReflectionRun = {

@@ -37,7 +37,7 @@ export function requestOf(db: DatabaseSync, a: { target_kind: string; target_id:
 export async function dryRun(deps: ReflectDeps, conversationId: string, range: { fromTurn?: number; toTurn?: number } = {}) {
   const conv = deps.db.prepare("select reflected_through from conversations where id = ?").get(conversationId) as { reflected_through: number } | undefined;
   if (!conv) throw new Error(`conversation ${conversationId} not found`);
-  const t = buildTranscript(deps.db, conversationId, range.fromTurn !== undefined ? range.fromTurn - 1 : conv.reflected_through, range.toTurn, deps.withheldTools);
+  const t = buildTranscript(deps.db, conversationId, range.fromTurn !== undefined ? range.fromTurn - 1 : conv.reflected_through, range.toTurn, deps.withheldTools)[0]; // Task 2 reflects every chunk
   if (!t) throw new RangeError(`conversation ${conversationId} has no turns to reflect in that range`);
   const { system, user } = reflectionPrompt(t.text, deps.today(), deps.maxMemories);
   let parsed: Parsed = { ok: false };
