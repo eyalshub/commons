@@ -237,8 +237,8 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
   const commonsMs = Math.ceil(since(arrival));
-  // a failed model is cooled the moment its attempt is classified, not after the fallback's stream ends, and only when the tier has another candidate
-  const onAttempt = (a: Attempt) => { if (all.length > 1) cool.coolDown(a.model, a.retryAfter); };
+  // a failed model is cooled the moment its attempt is classified, not after the fallback's stream ends; forward only calls this when a fallback was attempted
+  const onAttempt = (a: Attempt) => cool.coolDown(a.model, a.retryAfter);
   const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt }, res);
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 

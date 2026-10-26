@@ -73,7 +73,7 @@ Passing output ends with `Test Files  8 passed (8)` and `Tests  111 passed (111)
 node -e "import('./src/sse.ts').then(()=>import('./src/forward.ts'))"
 ```
 
-M7 Task 4 added 6 tests (429 then 200, refused then 200, 503 then 503, a 400 with a fallback set, a stream closed after its first byte, no fallback set): 35 in `forward.test.ts`, and `npm test` prints `Tests  671 passed (671)` after the Stage 3 review. The mock now takes a script per requested model (`byModel`) and records the model of every call.
+M7 Task 4 added 6 tests (429 then 200, refused then 200, 503 then 503, a 400 with a fallback set, a stream closed after its first byte, no fallback set): 35 in `forward.test.ts`, and `npm test` prints `Tests  671 passed (671)` after the Stage 3 review (the 6 here plus 6 `fallback`, 10 `server`, 1 `dashboard-api`, 1 `ui-lib`, plus the M6.5 closing-fix server test, on top of 646). The mock now takes a script per requested model (`byModel`) and records the model of every call.
 
 The tests start one `node:http` mock upstream on `127.0.0.1` in `beforeAll`; each test sets a script (status, content type, body or SSE frames, delay, die, hang) and reads back the headers and body the mock received. No network, no real keys.
 

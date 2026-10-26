@@ -1039,4 +1039,14 @@ test("a pick: alias on /p/<provider>/v1 falls back inside that provider only; wi
   } finally {
     await b.close();
   }
+  // bound (globally) to claude-a of anthropic, asked on /p/anthropic2: the fallback is anthropic2's claude-c, and claude-a is cooled since a fallback was attempted
+  const cool2 = new Cooldowns();
+  const c = await startCommons([line()], { aliases, providers: second, cooldowns: cool2, models: [BAL("claude-a"), C, BAL("claude-b")], statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(c.base, body({ model: "bal" }), "/p/anthropic2/v1/messages")).status).toBe(200);
+    expect(called(c)).toEqual(["claude-a", "claude-c"]);
+    expect(cool2.isCool("claude-a")).toBe(true);
+  } finally {
+    await c.close();
+  }
 });
