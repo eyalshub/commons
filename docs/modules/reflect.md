@@ -1,13 +1,13 @@
 # Module notes: reflect
 
-Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Tasks 2 and 3 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.5 (all), §10.3, §4, §16.
+Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Tasks 2 and 3 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.5 (all), §10.3, §4, §16. M10 Stage 1b (chunked reflection): `docs/superpowers/plans/2026-10-26-m10-memory-v2.md`, Stage 1b.
 
 ## 1. What it does
 
-`buildTranscript` turns a conversation's unreflected turns into `USER:` / `ASSISTANT:` / `TOOL <name>:` lines, read only from columns that are already masked, then cut.
+`buildTranscript` turns a conversation's unreflected turns into `USER:` / `ASSISTANT:` / `TOOL <name>:` lines, read only from columns that are already masked, in turn-aligned chunks of at most 12,000 characters, at most four per call (M10 Stage 1b); only a single turn longer than a chunk is cut.
 `reflectionPrompt` puts the §10.5 rules in the system text and the transcript, XML-escaped, inside `<transcript>` in the user message.
 `parseReflection` reads the model's reply tolerantly and checks each memory, so a reply that cannot be read is `ok: false`, never an empty success.
-`reflectConversation` runs one pass: transcript, ask (one JSON-only retry), save each memory through `saveMemory`, then one `reflection_runs` row and the watermark in one transaction; every failure is counted as one.
+`reflectConversation` runs one pass: the chunks, one ask per chunk (one JSON-only retry each), save each memory through `saveMemory`, then one `reflection_runs` row and the watermark in one transaction; every failure is counted as one. A conversation with more than four chunks is finished by the next passes, each continuing after the last chunk the previous one asked.
 
 ## 2. What it exports, and who uses it
 
@@ -43,6 +43,13 @@ M7 Stage 2 (Task 3; spec §5):
 - Each run writes `reflection_run_meta(reflection_run_id, prompt_hash, raw_reply_path)` in the run row's transaction.
 - See `evidence.md` §3 for the two pinned names kept at M3's (`ref_` ids, the first raw reply file's name).
 
+M10 Stage 1b (Tasks 1 and 2; commits 6aebaf8, 993cd3f): chunked reflection.
+
+- `buildTranscript(db, conversationId, afterTurn, toTurn?, withheldTools = [])` keeps its name and parameters and returns `Transcript[]`: chunks in turn order, `[]` when there is no turn (callers that tested for `null` test for an empty array). A chunk is whole turns (a turn = its USER line plus that turn's ASSISTANT and TOOL lines, built and cut per line exactly as before). Turns are added to the current chunk while its text stays within `CHUNK_CHARS = 12_000` (the old head + tail, so one chunk costs what one pass cost before); a turn that would push it over starts the next chunk. A single turn longer than `CHUNK_CHARS` is its own chunk, cut to head 4,000 + `"\n…\n"` + tail 8,000: the only place the cut survives (a cut turn is still over `CHUNK_CHARS`, so it never shares a chunk). At most `MAX_CHUNKS = 4` chunks per call; the turns after them are not returned (the loop stops reading there). Each chunk carries its own `fromTurn`, `toTurn`, `turns` and `withheld`. Both constants are unexported; `src/dashboard/actions.ts` mirrors them as `TRANSCRIPT_CHARS` and `MAX_CHUNKS` for the estimate. A conversation that fits is one chunk whose text is byte-identical to the pre-chunking transcript (pinned by the two-turn fixture's exact text).
+- `reflectConversation` loops over the chunks: one ask per chunk with the nudge retry, parse, save through `saveMemory` with the same idempotency key (a memory returned by two chunks is saved once, the second is `unchanged`); `saveDeps(conversationId, runId)` is bound once per pass, at the first chunk that parsed. One `reflection_runs` row per pass: `from_turn` the first chunk's `fromTurn`, `to_turn` the last chunk that was asked (the failing one included on a call failure), `turns`, `memories_returned`, `saved`, `unchanged`, `failed`, usage summed over the chunks asked, `attempts` the total calls, `ms` the whole pass. `parse_ok` is true when at least one chunk parsed and none failed to parse. Failures: a parse failure on a chunk (after its nudge) loses that chunk's memories, sets `failure: "parse"` (unless a save failure already set `"save"`), writes that chunk's masked raw reply as `<conversationId>-<from_turn>.txt` for the first chunk and `<conversationId>-<from_turn>-c<n>.txt` for chunk `n` after it (a repeat adds the run id as before), and the loop continues; a call failure on a chunk stops the loop with `failure: "call"`: the chunks before it are saved and idempotent, so `reflected_through` advances to the last chunk that was asked and handled before it whose saves all went through (nothing advances when the failing chunk is the first, as before); a save failure keeps the old rule and the park count. The `reflection.results_withheld` event sums `withheld` over the chunks asked.
+- When `buildTranscript` returned fewer turns than exist (the cap), `reflected_through = ` the last returned chunk's `toTurn`, so `pickConversation` picks the conversation again on the next poll (it still has turns after `reflected_through`) and the SessionEnd hook's pass is followed by the poll's: twelve chunks' worth of turns reflect in three consecutive passes with three contiguous run rows, every memory saved once (tests in `test/reflect.test.ts` and `test/worker.test.ts`).
+- `dryRun` (`eval.ts`) loops over the same chunk list (`eval.md` §2) and the dashboard estimate prices one reflection call per chunk a pass may ask (`eval.md` §5).
+
 ## 3. Decisions not in the plan, and why
 
 - **`valid_from: null` is read as absent**, not as an invalid item. Models often write `null` for an optional field; dropping the whole memory for it would lose a durable fact. Any other non-date value still makes the item invalid.
@@ -54,13 +61,21 @@ M7 Stage 2 (Task 3; spec §5):
 - **The transaction is `begin` / `commit` on `deps.db` directly**, not `MemoryStore.tx`: `ReflectDeps` has no store outside `saveDeps`, and the body is synchronous.
 - **The date sentence says today's date is stated first in the user message** (spec: "which the instruction supplies"); the plan pins `Today is <today>.` in the user message, so the system text points there instead of repeating it.
 
+M10 Stage 1b:
+
+- **The dashboard estimate counts turns, not chunks.** The brief says the estimate uses the same chunk list; the estimate route may not read `response_json` (§11.2, pinned by the SQL-capture test in `test/dashboard-actions.test.ts`) and chunking needs the bodies. A chunk holds at least one turn, so the estimate prices `min(MAX_CHUNKS, max(1, unreflected turns))` reflection calls, each at a full chunk: an upper bound, as the estimate already was.
+- **A save failure outranks a later parse failure in `run.failure`.** With `"parse"` the watermark moves past every chunk; with a lost retryable save in an earlier chunk that would skip the memory for good, so `"save"` stays and the park rule applies. The watermark on a call failure likewise stops before a chunk whose save failed.
+- **`raw_reply_path` records the first failed chunk's file** when several chunks of one pass fail to parse (one column); the other files are on disk under their `-c<n>` names.
+- **`parse_ok` = at least one chunk parsed and none failed**, which is the old meaning for one chunk; a run whose only asked chunk failed with `call` is `parse_ok: false`, as before.
+- **A dry run over a range longer than four chunks stops short**: its `to_turn` is the last chunk's `toTurn`, not the requested end.
+
 ## 4. How to test
 
 ```bash
 npx vitest run test/reflect.test.ts
 ```
 
-Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memory-probes.json` run here; `test/memory-save.test.ts` runs the other 18 and checks the file holds 20). The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  294 passed (294)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does. The pass tests use a scripted `ask`, the real `saveMemory` on a `MemoryStore` over the same database with a silent judge and `embedOf: null`, and a store whose `insert` throws for one title to stand in for locked and refused saves.
+Passes with `Tests  44 passed (44)` after M10 Stage 1b (28 at M3; Stage 1b added four `buildTranscript` chunk tests, replaced the whole-transcript cut test, and added four pass tests: three passes over twelve chunks, a memory in two chunks, a call failure on chunk 3 of 4, a parse failure on chunk 2 of 3). The chunk tests build turns of about 5,900 characters (`mediumTurn`: two fit a chunk, three do not) through the recording path. At M3 the file printed `Tests  28 passed (28)` (the two reflection probes of `fixtures/memory-probes.json` run here; `test/memory-save.test.ts` runs the other 18 and checks the file holds 20). The full gate, `npm test`, prints `Test Files  19 passed (19)` and `Tests  294 passed (294)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/reflect.ts')"` prints nothing. The transcript tests seed `openDb(":memory:")` through `RecordStore.write` + `TurnTracker.apply` with masking on, as the request path does. The pass tests use a scripted `ask`, the real `saveMemory` on a `MemoryStore` over the same database with a silent judge and `embedOf: null`, and a store whose `insert` throws for one title to stand in for locked and refused saves.
 
 ## 5. Known limits
 
@@ -74,6 +89,10 @@ Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memo
 - **A crash between the saves and the run row** leaves the saved memories and no run row; the rerun finds them through their idempotency keys, so nothing is saved twice, but they count as `unchanged` then.
 - **A repeated parse failure on the same `from_turn`** (only after a manual watermark reset) is kept as `<conversationId>-<from_turn>-<runId>.txt`; the first keeps the M3 name. Raw reply files are never pruned.
 - **Turns are the M1 turn rows**: a failed first request opens no turn (record-and-turns §5), so its prompt never reaches reflection until the client's retry opens the turn.
+- **A memory that spans two chunks** (stated in one, corrected in the next) reaches the judge as two saves in order: the normal conflict path (`same` / `conflict` / `distinct`), not one memory. M10 Stage 1b.
+- **A pass costs up to four reflection calls** (eight with every nudge), one per chunk; a 100k-character session is three passes, a minute apart under the worker's poll.
+- **A turn over 12,000 characters still loses its middle**: it is cut to head 4,000 + tail 8,000 as the whole transcript was before.
+- **Chunk boundaries are by character count, not by topic**: a fact and its correction can fall in different chunks (see the first limit); a chunk never splits a turn, so the question and its answer stay together.
 
 ## 6. What the next stage needs to know
 
@@ -81,3 +100,4 @@ Passes with `Tests  28 passed (28)` (the two reflection probes of `fixtures/memo
 - `reflectConversation` never touches `reflecting_since`: the caller claims before and releases after, also when it throws (the run-row transaction can fail on a locked database; it then rolls back and rethrows, with nothing written).
 - The picker skips `last_failure = 'save'` (parked) and, for one quiet period, a conversation whose latest run failed with `call`; `last_failure = 'parse'` is informational, the watermark already moved past those turns.
 - `null` means there was nothing to reflect and no row was written.
+- M10 Stage 1b: a run row's `to_turn` is the last chunk asked, not the end of the conversation; `reflected_through` after a pass may be below the last turn when the conversation had more than four chunks (the next pass continues). Stage 3 (confidence, recency) reads `reflection_runs` unchanged.
