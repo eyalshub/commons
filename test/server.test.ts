@@ -1195,3 +1195,68 @@ test("memory disabled: 204, no event", async () => {
   expect(got).toEqual([]);
   expect(hookEvents()).toEqual([]);
 });
+
+// --- M7 whole-branch review: the fallback model's own failure is cooled; both-fail and memory-block fallbacks ----------
+
+test("tier {A, B, C}, A and B 503: request 1 calls A then B, the client gets B's 503, both are cool (B for its Retry-After); request 2 is served by C through the cooldown skip", async () => {
+  const cooldowns = new Cooldowns();
+  const statusByModel = { "claude-a": { status: 503 }, "claude-b": { status: 503, headers: { "retry-after": "30" } } };
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b"), BAL("claude-c")], cooldowns, statusByModel });
+  try {
+    const first = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(first.status).toBe(503);
+    expect((await first.json()).error.message).toBe("mock upstream answered 503");
+    expect(called(a)).toEqual(["claude-a", "claude-b"]);
+    expect(servedOf(a.db)).toEqual(["claude-b"]);
+    expect(cooldowns.isCool("claude-a")).toBe(true);
+    expect(cooldowns.isCool("claude-b", Date.now() + 20_000)).toBe(true); // B's Retry-After 30 s, past the 5 s default
+    const second = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(second.status).toBe(200);
+    await second.text();
+    expect(called(a)).toEqual(["claude-a", "claude-b", "claude-c"]);
+    expect(servedOf(a.db)).toEqual(["claude-b", "claude-c"]);
+    expect(fallbackEvents(a).map((e) => [e.code, e.json.from, e.json.to])).toEqual([["fallback.unavailable", "claude-a", "claude-b"], ["fallback.cooldown", "claude-a", "claude-c"]]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("both attempts fail (A 503, B 502): exactly two upstream calls, one fallback.unavailable event, the client gets B's error and the row is upstream.http_502 on served_model B", async () => {
+  const a = await startCommons([line()], { ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], statusByModel: { "claude-a": { status: 503 }, "claude-b": { status: 502 } } });
+  try {
+    const res = await postTo(a.base, body({ model: "commons-auto" }));
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.message).toBe("mock upstream answered 502");
+    expect(called(a)).toEqual(["claude-a", "claude-b"]);
+    expect(servedOf(a.db)).toEqual(["claude-b"]);
+    expect(fallbackEvents(a).map((e) => [e.code, e.json.from, e.json.to, e.json.status])).toEqual([["fallback.unavailable", "claude-a", "claude-b", 503]]);
+    expect(a.events().filter((e) => e.kind === "error").map((e) => e.code)).toEqual(["upstream.http_502"]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("a fallback on a chat-profile request with a memory block: both upstream bodies carry the identical block bytes; one context_items write; served_model and the price are B's", async () => {
+  await c.close();
+  const OAI = (name: string, price: number): ModelEntry => ({ name, provider: "openai", tier: "balanced", price: { in: price, out: price } });
+  c = await startChat({
+    aliases: { ...AUTO.aliases, "commons-task": { model: "gpt-5-codex" } }, models: [OAI("gpt-a", 1000), OAI("gpt-b", 1)], statusByModel: { "gpt-a": { status: 503 } },
+    memory: { enabled: true, seed: [{ kind: "preference", title: "Trips", content: "plan a trip by train", project: null }] },
+  });
+  const res = await post("/v1/chat/completions", JSON.stringify(chatBody("commons-auto", "plan a trip")), LC);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("x-commons-context")).toBe("memory=1; status=ok");
+  await res.text();
+  expect(c.mock.calls.map((m) => (m.body as Obj).model)).toEqual(["gpt-a", "gpt-b"]);
+  const sent = c.mock.calls.map((m) => (m.body as Obj).messages.at(-1).content as string);
+  expect(sent[0]).toContain("<commons_memory");
+  expect(sent[1]).toBe(sent[0]);
+  expect(blocks()).toHaveLength(1);
+  expect(c.db.prepare("select count(*) as n from context_items").get()).toEqual({ n: 1 });
+  expect(servedOf(c.db)).toEqual(["gpt-b"]);
+  const { conversation_id } = c.db.prepare("select conversation_id from requests").get() as Obj;
+  const cost = priceRequests(c.store.pricedRows(conversation_id), new Catalog(c.config));
+  expect(cost.lines).toHaveLength(1);
+  const [l] = cost.lines; // B's $1 per million on every token, not A's $1000
+  expect(l).toMatchObject({ model: "gpt-b", computed: expect.closeTo((l!.usage.input! + l!.usage.output!) / 1e6, 12) });
+});

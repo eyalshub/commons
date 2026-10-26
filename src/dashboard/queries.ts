@@ -296,6 +296,9 @@ function inboxCount(db: DatabaseSync): number {
     n("select count(*) as n from conversations where last_failure = 'save'");
 }
 
+/** The event kinds the Errors page and the inbox's new codes list (M7 review: fallback, hook, reflection were written but never shown). */
+const SHOWN_KINDS = "('error', 'refusal', 'auth', 'fallback', 'hook', 'reflection')";
+
 export function inbox(db: DatabaseSync, now = new Date()) {
   const week = isoWeek(now);
   return {
@@ -304,7 +307,7 @@ export function inbox(db: DatabaseSync, now = new Date()) {
     open_annotations: db.prepare("select id, target_kind, target_id, label, ref_id, note, created_at from annotations where status = 'open' order by created_at desc, id desc limit 200").all(),
     // first seen this week: this week's events of a (code, owner, kind) with none before (events_kind_at, events_code_at), not every event grouped
     new_error_codes: db
-      .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events e where kind in ('error', 'refusal', 'auth') and code is not null
+      .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events e where kind in ${SHOWN_KINDS} and code is not null
         and at >= ? and not exists (select 1 from events o where o.code = e.code and o.at < ? and o.kind = e.kind and o.owner is e.owner)
         group by code, owner, kind order by first_at desc`)
       .all(week.start, week.start),
@@ -680,8 +683,8 @@ export function compareGroup(db: DatabaseSync, id: string) {
 }
 
 export function errors(db: DatabaseSync, w: Window) {
-  const stmt = db.prepare(`select at, kind, code, owner, retry, message, conversation_id, request_id from events where kind in ('error', 'refusal', 'auth') and at >= ? and at < ? order by at, id`);
-  const perHour = "select substr(at, 1, 13) as h, count(*) as n from events where kind in ('error', 'refusal', 'auth') and at >= ? and at < ? group by 1";
+  const stmt = db.prepare(`select at, kind, code, owner, retry, message, conversation_id, request_id from events where kind in ${SHOWN_KINDS} and at >= ? and at < ? order by at, id`);
+  const perHour = `select substr(at, 1, 13) as h, count(*) as n from events where kind in ${SHOWN_KINDS} and at >= ? and at < ? group by 1`;
   const rows = byHour(db, "errors", perHour, (a, b) => stmt.all(a, b) as Record<string, any>[], w);
   const firstSeen = db.prepare("select min(at) as at from events where code = ?");
   const groups = [...groupBy(rows, (r) => `${r.code}\u0000${r.owner}\u0000${r.retry}\u0000${r.kind}`)].map(([, rs]) => {

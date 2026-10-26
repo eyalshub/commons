@@ -467,3 +467,14 @@ test("stage 6 reads: reflection/status lists parked conversations and maintenanc
   expect(runs[0]).toEqual({ id: expect.any(String), version: expect.any(String), started_at: expect.any(String), prices: expect.any(Object) });
   expect(runs.find((r: Obj) => r.id === c.run.id).prices["claude-sonnet-4-5"]).toMatchObject({ in: 3, out: 15 });
 });
+
+test("errors and inbox list the M7 kinds: one fallback, hook and reflection event each appears in the errors groups and in inbox new_error_codes with its kind", async () => {
+  const c = await start({ seeded: false });
+  const added = [["fallback", "fallback.rate_limited"], ["hook", "hook.session_end"], ["reflection", "reflection.results_withheld"]] as const;
+  const insert = c.db.prepare("insert into events(id, at, run_id, kind, code) values (?, ?, ?, ?, ?)");
+  added.forEach(([kind, code], i) => insert.run(`ev_m7_${i}`, new Date().toISOString(), c.run.id, kind, code));
+  const groups = (await c.api("/errors?range=1d")).body.groups as Obj[];
+  expect(added.map(([, code]) => groups.find((g) => g.code === code)?.kind)).toEqual(["fallback", "hook", "reflection"]);
+  const codes = (await c.api("/inbox")).body.new_error_codes as Obj[];
+  expect(added.map(([, code]) => codes.find((g) => g.code === code)?.kind)).toEqual(["fallback", "hook", "reflection"]);
+});

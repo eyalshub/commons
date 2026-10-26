@@ -27,6 +27,7 @@ export type Captured = {
   servedModel: string; // the model of the attempt that answered
   servedProvider: string;
   attempts: Attempt[]; // the failed first attempt, when the fallback ran
+  retryAfter: string | null; // the answering attempt's Retry-After header (M7 review: a failed fallback model is cooled by it)
   firstByteMs: number | null;
   responseBody: unknown | null;
   error: TypedError | null;
@@ -165,6 +166,10 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
     req.onAttempt?.(first);
     const cap = (await attempt({ ...req, resolved: req.fallback! }, sink, t0, false)) as Captured;
     cap.attempts = [first];
+    // M7 review: the fallback model's own fallback-class failure cools it too; it stays the request's error and is never a third call
+    const code = cap.error?.code;
+    const reason = code === "upstream.unreachable" ? "unreachable" : code === "client.aborted" ? null : reasonOf(cap.status, false);
+    if (reason) req.onAttempt?.({ model: req.fallback!.model, provider: req.fallback!.providerName, reason, status: reason === "unreachable" ? null : cap.status, retryAfter: cap.retryAfter, ms: Date.now() - t0 });
     return cap;
   }
   return first;
@@ -178,7 +183,7 @@ async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack
   const clientModel = req.body.model as string;
   const cap: Captured = {
     status: 0, stream, summary: { text: "", toolCalls: [], stopReason: null }, usage: nullUsage(), costUsd: null,
-    servedModel: req.resolved.model, servedProvider: req.resolved.providerName, attempts: [], firstByteMs: null, responseBody: null, error: null, parseFault: null,
+    servedModel: req.resolved.model, servedProvider: req.resolved.providerName, attempts: [], retryAfter: null, firstByteMs: null, responseBody: null, error: null, parseFault: null,
     translated, droppedFields: [],
   };
   const failed = (status: number | null, retryAfter: string | null): Attempt =>
@@ -190,6 +195,7 @@ async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack
   try {
     const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: req.signal });
     cap.status = res.status;
+    cap.retryAfter = res.headers.get("retry-after");
     if (mayFallBack && reasonOf(res.status, false) && !aborted()) {
       res.body?.cancel().catch(() => undefined); // the failed body is dropped, never sent; not awaited, so a body that never ends cannot hold the fallback
       return failed(res.status, res.headers.get("retry-after"));
