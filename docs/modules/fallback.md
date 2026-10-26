@@ -4,7 +4,7 @@ Files: `src/fallback.ts`; changes in `src/forward.ts` (the second attempt), `src
 
 ## 1. What it does
 
-A request whose model is a tier alias (`pick:`, `commons-auto` included) and whose first upstream attempt fails before its first byte (429, 5xx, or no connection) is tried once more on the next model of the tier, before the client is headed; the failed model is cooled for `Retry-After` (capped at 60 s, default 5 s) whenever a fallback was attempted (there was something to fall to).
+A request whose model is a tier alias (`pick:`, `commons-auto` included) and whose first upstream attempt fails before its first byte (429, 5xx, or no connection) is tried once more on the next model of the tier, before the client is headed; the failed model is cooled for `Retry-After` (capped at 60 s, default 5 s) whenever a fallback was attempted (there was something to fall to), and a fallback model that fails the same way is cooled too.
 A cool bound model is skipped for the request when the tier has a warm candidate; the binding is left as it is and comes back when the cooldown ends.
 Every attempt that did not answer is one `fallback.<reason>` event on the request's row, and Models & routing counts them per model.
 
@@ -33,7 +33,7 @@ From `src/dashboard/queries.ts`: `models()` gains `fallbacks: { model, count, la
 
 - **Candidates are yaml catalog models only.** The spec says "catalog models of the same tier"; a discovered model (M6.5) has no tier, so `ofTier` never reads the discovered lists. A tier alias can therefore only fall to models the user listed with that tier.
 - **A provider's own URL falls back like `/v1`** for a tier alias (M6.5 closing fix): aliases resolve on every URL (M6.5 spec C1), so `/p/<provider>/…` with `commons-auto` goes through `route` and the binding, and a `pick:` alias there gets the same one fallback. A named or passthrough model on `/p/` is never swapped (`aliasPick` is undefined for it): "the user's call is never swapped". On a provider URL the candidates are that provider's models of the tier only (Stage 3 review): a tier whose other models all belong to other providers gives no fallback and no cooldown there (the only-candidate rule).
-- **The second attempt's error goes to the client, with one attempt entry** (the plan's forward tests: "503 then 503: the client gets the second 503, attempts has one entry"). Spec §8's test paragraph says "A's error class goes to the client, two attempt events"; the plan is the later, concrete text and was built as written. The fallback's own failure is the request's error (`upstream.http_<status>` event) and does not cool the fallback model.
+- **The second attempt's error goes to the client, with one attempt entry** (the plan's forward tests: "503 then 503: the client gets the second 503, attempts has one entry"). Spec §8's test paragraph says "A's error class goes to the client, two attempt events"; the plan is the later, concrete text and was built as written. The fallback's own failure is the request's error (`upstream.http_<status>` event); since the whole-branch review it also cools the fallback model (its `Retry-After`, else 5 s) through the same `onAttempt`, with no third call and no second `fallback.*` event.
 - **A cooldown skip passes no fallback to `forward`** (the plan's `else` branch): the request served by the warm candidate fails as a named model would. One fallback per request, never a chain.
 - **`firstByteMs` counts from the request's start**, so a request that fell back shows the time the client waited, not the fallback's own latency.
 - **`forward` cancels the failed body** (`res.body?.cancel()`, fire-and-forget, its rejection ignored) rather than draining it: a drain with no timeout would let a body that never ends block the fallback forever, at the price of that one connection not being reused.
@@ -53,7 +53,7 @@ Passing output ends with `Tests  671 passed (671)` (646 before this stage: 6 `fa
 ## 5. Known limits
 
 - **One fallback, no chain, no same-model retry.** A tier of three with two models down answers the second model's error; the third is never tried in that request (it will serve the next one, once both are cool).
-- **The fallback's failure cools nothing**, and a cooldown skip's candidate gets no fallback: a tier whose bound model is cool and whose next model is also failing answers that failure on every request until the bound model is warm.
+- **A cooldown skip's candidate gets no fallback**: a request served by the warm candidate fails as a named model would. Its failure cools it like any fallback model's, so the next request skips to the model after it.
 - **Nothing after the first byte**: a stream that dies mid-way, a 200 with a bad body, a translated non-stream body cut mid-way (`upstream.unreachable` with a status already known) stay what they were.
 - **The cooldown is per process and per model name**, not per provider: the same name on two providers is one entry. A restart forgets every cooldown (by design).
 - **Agent mode keys on the chat profile only**: a request with no profile is agent mode, even from a chat UI without a token.
@@ -64,6 +64,6 @@ Passing output ends with `Tests  671 passed (671)` (646 before this stage: 6 `fa
 ## 6. What the next stage needs to know
 
 - `Captured.servedModel` is the row's `served_model` from now on; `resolved.model` in `server.ts` is the first attempt's. Anything keyed by the answering model (price snapshot, `provider_kind`) reads `served` / `captured.servedModel`.
-- `fallback.*` events ride the request's id: a conversation timeline can join them through `events_request`; the Errors page does not list them (kind `fallback` is not `error`).
+- `fallback.*` events ride the request's id: a conversation timeline can join them through `events_request`; the Errors page and the inbox's new codes list them by kind beside `error`, `refusal`, `auth`, `hook` and `reflection` (whole-branch review).
 - `startCommons(fixture, { statusByModel: { A: { status: 429, headers: { "retry-after": "2" } } }, routing, cooldowns })`: `statusByModel` is read per call, so a test can delete an entry to "recover" a model.
 - `ofTier` returns the yaml entries only; if discovered models should ever be candidates, give them a tier first (config) rather than widening `ofTier`.

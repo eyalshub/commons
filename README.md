@@ -119,7 +119,7 @@ Each pass prints one line (`<conversation>  turns 3-7  returned 2  saved 1  unch
 
 ### Reflection when a session ends
 
-Claude Code can tell Commons that a session is over, so its conversation is reflected at once instead of after the quiet window. A `SessionEnd` hook posts the event to `POST /v1/hooks/claude-code`; Commons answers 202 `{ "queued": true }` and reflects in the background (204 when there is nothing new, the session is unknown, or memory is off). With client profiles configured the token must be an agent profile's. Commons reads only `hook_event_name`, `session_id` and `reason`; it never opens the transcript, and neither the session id nor the token is stored. In `~/.claude/settings.json` (or a repository's `.claude/settings.json`):
+Claude Code can tell Commons that a session is over, so its conversation is reflected at once instead of after the quiet window. A `SessionEnd` hook posts the event to `POST /v1/hooks/claude-code`; Commons answers 202 `{ "queued": true }` and reflects in the background (204 when there is nothing new, the session is unknown, or memory is off). A token is needed only when `require_token` is on, and then it must be an agent profile's; a chat profile's token is refused either way. Commons reads only `hook_event_name`, `session_id` and `reason`; it never opens the transcript, and neither the session id nor the token is stored. In `~/.claude/settings.json` (or a repository's `.claude/settings.json`):
 
 ```json
 { "hooks": { "SessionEnd": [ { "hooks": [ { "type": "http", "url": "http://127.0.0.1:4000/v1/hooks/claude-code", "timeout": 1, "headers": { "Authorization": "Bearer $COMMONS_TOKEN" }, "allowedEnvVars": ["COMMONS_TOKEN"] } ] } ] } }
@@ -132,6 +132,7 @@ The same with a command hook, for a Claude Code without the `http` type:
 ```
 
 Without a profile token, drop the `headers` line (or the `-H "Authorization…"` part). The hook's own budget is 1.5 s; Commons replies before any model call starts. The event shows on the Errors page as `hook.session_end` (with `queued`) or `hook.unknown_session`.
+
 ## Routing: commons-auto
 
 A client that asks for the model `commons-auto` gets the alias's pick from `commons.yaml` (`aliases: { commons-auto: { pick: balanced } }`: the first catalog model of that tier, or `{ model: <name> }`), and its conversation stays bound to that model. The binding lasts while it is used: 24 hours after the conversation's last `commons-auto` request it expires, and the next one picks again. A bound model that has left the catalog is re-picked at once. Every re-pick to a different model is recorded in the row's `switched_from`, so `cost` and the database show where a conversation changed models. A `pick` takes the first model of the tier whose provider speaks the client's format natively; when the tier has none, an Anthropic-format client gets the first model of the tier, translated (see "Claude Code on any model"), and a conversation bound to a translated model stays on it. An OpenAI-format client is never translated: with no `openai`-kind model of the tier the request is a 400 `model_unresolved`, and on a conversation bound to an `anthropic`-kind model it gets the stateless pick and leaves the binding as is. Any other model name is passed through unchanged.
