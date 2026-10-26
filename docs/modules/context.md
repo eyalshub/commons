@@ -1,6 +1,6 @@
 # Module notes: context injection
 
-Files: `src/context.ts`; wiring in `src/server.ts`, `src/cli.ts`, `src/record.ts` (`ensureConversation`), `test/helpers/mock-upstream.ts`. Tests: `test/context.test.ts`, the last two tests of `test/server.test.ts`, the last test of `test/replay.test.ts`. Plan: Task 6 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §9 step 4 and §10.4.
+Files: `src/context.ts`; wiring in `src/server.ts`, `src/cli.ts`, `src/record.ts` (`ensureConversation`), `test/helpers/mock-upstream.ts`. Tests: `test/context.test.ts`, the last two tests of `test/server.test.ts`, the last test of `test/replay.test.ts`. Plan: Task 6 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §9 step 4 and §10.4. M7 Stage 4 (Tasks 6–7, date header and memory budget): `src/time.ts` (`weekdayOf`), plan `docs/superpowers/plans/2026-10-25-m7-reliability-and-memory-safety.md`, spec §6–§7.
 
 ## 1. What it does
 
@@ -27,6 +27,14 @@ From `src/context.ts` (all four used by the server; tests use all four):
 
 - M6 stage 2: `applyContext` args gain `chat?: boolean` (the server passes it for a `mode: chat` profile): retrieval's "the body has tools" gate becomes "the delta is not a side call", so a chat UI's toolless turn gets memory. The server never calls `applyContext` for a chat side call (profiles.md §3).
 - `REQUEST_EMBED_MS = 200` (M5 Task 9, D3): the request-path embedding deadline inside the 300 ms context budget; `serve` (`cli.ts`) passes it as `embed`'s `timeoutMs`.
+
+M7 Stage 4 (Task 6 date header, Task 7 budget and no-repeat):
+
+- `ContextDeps` gains `timezone?: string` (Task 6; `serve` and the CLI pass `config.timezone`; without it a chat turn gets the M6 block) and `budgetBytes: number` (Task 7, required; `config.memory.inject_budget_bytes` in `cli.ts` twice, `dashboard/own.ts` and `test/helpers/mock-upstream.ts`).
+- `type DateHeader = { today: string; weekday: string; timezone: string }` (built in `decide()` from `deps.today()` and `weekdayOf`; `src/time.ts` has no `dateHeader` helper, review nit). `renderBlock(items, today, header?: DateHeader)`: with a header the opening tag is `<commons_memory today="…" weekday="…" timezone="…" note="… The date above is today's date; trust it over your training data.">`; without one the M6 bytes exactly. `weekday` is `weekdayOf(today)` from `src/time.ts` (the English weekday of the ISO date), so a fixed clock gives a fixed header.
+- `ContextStatus` gains `"budget"`. In chat mode (`chat` and `deps.timezone` set) a turn with no items still stores and inserts the date-only block (header line and closing tag) with status `empty`, or `budget` when the budget dropped its items; in agent mode those turns store `""` and insert nothing, as `empty` always did.
+- `itemBytes(block: string): number`: the UTF-8 bytes of the lines between the opening and closing tag (the `- […] …` item lines; newlines not counted). Tags and the date header count 0, so `""` and a date-only block are 0. Counted at read time, no new column.
+- `decide()`, for the new turn only: `present` is the set of stored rows `withStoredBlocks` re-inserted into this request's body (the same walk, keyed by `turnKey`); `seen` is the union of their `item_ids`. A hit in `seen` is not rendered and keeps its `candidates` row with `injected: false` (no-repeat). Then `bytes = Σ itemBytes(present) + itemBytes(new block)`; when there are new items and `bytes > budgetBytes` they are dropped, the block is stored as for no hits and the status is `budget`. Re-inserted blocks are never cut or re-rendered. The stored `item_ids` and `items` list only what the block carries.
 
 From `src/record.ts`: `RecordStore.ensureConversation(identity, at): string | null` inserts the conversation row with `request_count 0` when missing. The coalesce rule for `project` is the same as in `write`. It returns the stored project.
 
@@ -56,6 +64,10 @@ M6 stage 1b (Task 5):
 - **Tests updated on purpose (M6 review point 3):** `test/context.test.ts` "embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with a 300 ms budget gets keyword hits, status ok, block injected" now builds its embedder with `requestEmbedOf` and asserts the failed embedding row in the client's conversation (`origin commons`, `purpose embedding`) and none under `cv_commons`. It is the only one: no test in `server.test.ts`, `replay.test.ts` or `cli.test.ts` configures `memory.embedding`, so no `seq` or `request_count` assertion changed.
 - **`requestEmbedOf` lives in `context.ts`**, beside `REQUEST_EMBED_MS`, so `serve` and the tests use the same binding (`cli.ts` cannot be imported).
 - **`MemoryHit.keyword` is optional in the type** (see `evidence.md` §3).
+- **M7 Stage 4, `budget` only when something was dropped.** A turn whose fresh hits are all repeats, or that has no hits, is `empty` even when the earlier blocks alone exceed the budget: nothing new was cut. `budget` means this turn had new items and lost them.
+- **M7 Stage 4, `candidates.injected` follows the stored block.** Before Task 7 it was `!belowFloor`; now a hit dropped by no-repeat or by the budget is `injected: false`, which is how the Conversations page tells a repeat from an injection (spec §7, no new column).
+- **M7 Stage 4, `test/dashboard-api.test.ts` "conversation detail" updated on purpose.** It asserted status `ok` on every request with context items; under no-repeat the fixture's seq 7 has two items with `injected: false` and status `empty` (spec §7), so it now expects `ok` when any item is injected, else `empty`.
+- **M7 Stage 4, the metrics golden gained `budget: 0`.** `test/fixtures/metrics-stage3a.json` carries the new `context_status_split` group key in every grouping; the plan adds it to the group list, so the "no definition change" golden had to carry it. `test/replay.test.ts` was not edited (see §5).
 
 ## 4. How to test
 
@@ -63,7 +75,7 @@ M6 stage 1b (Task 5):
 npm test
 ```
 
-A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)` at this stage (256 after the M2 closing review): 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
+A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)` at this stage (256 after the M2 closing review): 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. M7 Stage 4 (Tasks 6–7): 685 tests, 8 added by Task 7 (6 in `context`, 1 in `config`, 1 in `metrics`); all passing after the replay expectations were updated for no-repeat (§5). Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/context.ts')"
@@ -80,6 +92,10 @@ node -e "import('./src/context.ts')"
 - **History re-insertion runs on agent side calls and `count_tokens` too** (a chat-mode side call skips `applyContext` entirely) (behaviour 1, "always"). A side call whose user message repeats a turn's exact person text gets that turn's block. A token count of a turn whose block exists counts it, which matches what is sent.
 - **The block is appended after the client's last content block**, so it sits after any `cache_control` breakpoint on that block. On the turn's first request it is uncached input; it is cached from the next request on.
 - **`context_blocks` is never pruned.** One row per turn per conversation, kept for as long as the conversation exists.
+- **The header is a date, not a time** (M7 §6): the block is stored once per turn and re-inserted for the turn's lifetime, so a time would go stale within a minute; an old turn keeps the date of the day it opened.
+- **The budget never cuts a re-inserted block.** The cache prefix rule wins: a conversation already over `inject_budget_bytes` keeps every earlier block whole and only new turns go without memories. The budget is bytes of item lines, not tokens, and does not count the tags or the date header.
+- **No-repeat looks at the request body, not the conversation.** After a client-side compaction the earlier user messages are gone, their blocks are not re-inserted, and the same memory is injected again. Two concurrent first requests of one turn compute `seen` from the same body, so the loser carries the winner's bytes as before.
+- **The replay fixture repeats hits (Task 7 finding, user decision 2026-10-26: keep no-repeat, update the expectations).** In `fixtures/claude-code-loop.jsonl` seq 2 injects all three seeded memories and seq 7's two hits are both among them, so seq 7 is `empty` with no block and its `usage_input` equals the memory-off run; only seq 2 carries a block uncached. The two replay tests now assert that; their cache invariants (uncached parts equal elsewhere, `cache_read` never lower, seq 3 ≥ 0.9 cached) are unchanged. Spec §7 assumed the fixture had no repeated hits across turns; it has, and says so now.
 
 ## 6. What the next stage needs to know
 
@@ -88,3 +104,4 @@ node -e "import('./src/context.ts')"
 - `delta_json` gains `context: { status, items }` only when injection ran. `TurnTracker.apply` still gets the plain delta, so turn inference is unchanged.
 - To test with memory, call `startCommons(fixture, { memory: { enabled: true, seed } })`. Seed rows need words the query shares (FTS is the only signal without `embedOf`). The project comes from `x-commons-project` or the system prompt's working directory (`sync-tools` in the replay fixture); a `null` project sees global rows only.
 - Removing or editing a memory does not change blocks already stored for past turns. That is deliberate (cache stability), but a removed memory's (already masked) text stays in `context_blocks` until the conversation is deleted. `commons memory remove` (Task 7) may want to say so.
+- M7 Stage 4: the settings page shows `memory.inject_budget_bytes` through the config JSON view; `metrics.context_status_split` groups include `budget`; `injected_per_turn` still counts `ok` and `empty` rows only. Stage 5 (the `SessionEnd` hook) touches none of this.

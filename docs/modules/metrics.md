@@ -34,9 +34,9 @@ Definitions as built (rows in `[from 00:00, to + 1 00:00)` of `tz`; "client row"
 | `commons_added_ms_p95`, `context_ms_p95` | `request_meta.commons_ms` of client rows; `context_ms` of any row |
 | `embed_timeout_rate` | failed / all request-path embeddings (`origin commons`, purpose `embedding`, no reflection run, not `cv_commons`); every failed one counts, timed out or not (a request-path embedding fails almost only by its 200 ms timeout) |
 | `error_rate` | (failed client rows + `refusal` and `auth` events + request-path `error` events of owner commons not tied to a failed row) / (client rows + `refusal` and `auth` events) |
-| `context_status_split` | (timeout + error) / turn-starting requests with a context status (`request_meta.context_status`) |
+| `context_status_split` | (timeout + error) / turn-starting requests with a context status (`request_meta.context_status`); groups `ok`, `cached`, `empty`, `timeout`, `error`, `skipped`, `budget` (M7 Task 7: a turn whose new memories the per-conversation budget dropped; not a fresh retrieval for `injected_per_turn`) |
 | `injected_per_turn` | mean injected context items per turn start whose status is `ok` or `empty` |
-| `below_floor_share` | context items with `injected = 0` / all, of requests in range |
+| `below_floor_share` | context items with `injected = 0` / all, of requests in range. Since M7 Task 7 `injected = 0` also covers hits dropped by no-repeat or by the budget (no reason column, spec §7), so in long chats the number mixes floor misses with repeats |
 | `judge_silent_rate`, `judge_ms_p95` | over decisions whose judge was asked (not `not_asked`, not null) |
 | `save_outcome_mix` | count of decisions; groups the share per outcome |
 | `reflection_failure_rate`, `memory_yield` | runs with a failure or `failed > 0` / runs; mean `saved` of runs without a failure |
