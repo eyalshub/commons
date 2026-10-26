@@ -141,7 +141,7 @@ function serve(): void {
   const context = {
     db, store: new MemoryStore(db, (t: string) => store.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log,
     embedOf: embedding ? requestEmbedOf(own, embedding) : null,
-    today: today(config),
+    today: today(config), timezone: config.timezone,
   };
   const worker = config.memory.enabled ? workerDeps(config, store, sink, runId) : undefined;
   // the dashboard's reflection, judge and embedding calls carry the "dashboard." purpose prefix, so the daily spend cap counts them
@@ -461,7 +461,7 @@ async function evaluate(): Promise<void> {
     const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: sink.log };
     const context: ContextDeps = {
       db, store: new MemoryStore(db, (t) => records.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log: sink.log,
-      embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config),
+      embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config), timezone: config.timezone,
     };
     const reflect = workerDeps(config, records, sink, runId).reflect;
     const out = await runEval({ db, context, reflect, compare: { catalog, store: records, log: sink.log }, runId }, ids ? { annotationIds: ids } : { status: status! }, "cli");

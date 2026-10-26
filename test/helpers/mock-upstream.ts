@@ -202,7 +202,7 @@ export async function startCommons(
   const embedOf = opts.memory?.embedOf ?? null;
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
-  const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", log: (e: TypedError) => logs.push(e) };
+  const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, timeoutMs: 300, today: () => "2026-10-21", timezone: config.timezone, log: (e: TypedError) => logs.push(e) };
   const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest, ...(opts.cooldowns ? { cooldowns: opts.cooldowns } : {}) };
   const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

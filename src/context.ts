@@ -6,9 +6,12 @@ import { escapeXml } from "./memory/prompts.ts";
 import { searchMemories, type EmbedOf, type MemoryHit } from "./memory/search.ts";
 import type { MemoryStore } from "./memory/store.ts";
 import type { TypedError } from "./record.ts";
+import { weekdayOf } from "./time.ts";
 import { personText, type Delta } from "./turns.ts";
 
-export type ContextDeps = { db: DatabaseSync; store: MemoryStore; embedOf: EmbedOf; limit: number; timeoutMs: number; today: () => string; log: (e: TypedError) => void };
+/** `timezone` (M7 §6): set from config.timezone by serve and the CLI; with it a chat turn's block opens with today's date. */
+export type ContextDeps = { db: DatabaseSync; store: MemoryStore; embedOf: EmbedOf; limit: number; timeoutMs: number; today: () => string; log: (e: TypedError) => void; timezone?: string };
+export type DateHeader = { today: string; weekday: string; timezone: string };
 export type ContextStatus = "ok" | "empty" | "cached" | "timeout" | "error" | "skipped";
 /** One row of context_items: a hit or below-floor row of a fresh retrieval, or (lost race) a winner's item with its rank only. */
 export type ContextCandidate = { memoryId: string; rank: number; score: number; cosine: number | null; keyword: number | null; injected: boolean };
@@ -38,14 +41,17 @@ export function turnKey(personTextOfMessage: string): string {
   return createHash("sha256").update(personTextOfMessage).digest("hex");
 }
 
-/** The spec §9.4 block; each item cut to 300 characters, then XML-escaped. */
-export function renderBlock(items: MemoryHit[], today: string): string {
+const DATE_NOTE = `${NOTE} The date above is today's date; trust it over your training data.`;
+
+/** The spec §9.4 block; each item cut to 300 characters, then XML-escaped. With a `header` (chat mode, M7 §6) the tag carries today, weekday and timezone; without one, the M6 bytes. */
+export function renderBlock(items: MemoryHit[], today: string, header?: DateHeader): string {
+  const open = header ? `<commons_memory today="${header.today}" weekday="${header.weekday}" timezone="${escapeXml(header.timezone)}" note="${DATE_NOTE}">` : `<commons_memory note="${NOTE}">`;
   const lines = items.map((m) => {
     const future = m.state === "scheduled" && m.valid_from > today;
     const tags = [m.kind, ...(future ? [] : [`since ${m.valid_from}`]), ...(m.recorded_by ? [`shared by ${escapeXml(m.recorded_by)}`] : [])];
     return `- [${tags.join(", ")}] ${escapeXml(`${m.title}: ${m.content}`.slice(0, ITEM_CHARS))}${future ? ` (from ${m.valid_from})` : ""}`;
   });
-  return [`<commons_memory note="${NOTE}">`, ...lines, "</commons_memory>"].join("\n");
+  return [open, ...lines, "</commons_memory>"].join("\n");
 }
 
 /** A copy of the message with the block as its last text block (array content) or after a blank line (string content). */
@@ -146,7 +152,10 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
     if (found === null) return result(body, "timeout");
     const hits = found.filter((h) => !h.belowFloor);
 
-    const block = hits.length ? renderBlock(hits, deps.today()) : "";
+    const today = deps.today();
+    // chat mode (M7 §6): the block opens with today's date even with no hits; the weekday follows deps.today(), so a fixed clock gives a fixed header
+    const header = args.chat && deps.timezone ? { today, weekday: weekdayOf(today), timezone: deps.timezone } : undefined;
+    const block = hits.length || header ? renderBlock(hits, today, header) : "";
     // a concurrent request of the same turn may have stored first; its block wins so every request carries the same bytes
     const won = db.prepare("insert into context_blocks(conversation_id, turn_key, block, item_ids, created_at) values (?, ?, ?, ?, ?) on conflict do nothing").run(
       conversationId, key, block, JSON.stringify(hits.map((h) => h.id)), new Date().toISOString(),
@@ -160,7 +169,7 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
     if (!row.block) return result(body, "empty");
     const out = [...(body.messages as unknown[])];
     out[end - 1] = withBlock(out[end - 1], row.block, format);
-    return result({ ...body, messages: out }, "ok", items);
+    return result({ ...body, messages: out }, items.length ? "ok" : "empty", items); // a date-only block is inserted with status empty
   } catch (e) {
     deps.log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
     return result(body, "error");
