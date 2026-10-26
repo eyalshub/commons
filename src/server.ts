@@ -9,7 +9,7 @@ import { errorBody } from "./errors.ts";
 import { Cooldowns, pickFallback, type Attempt } from "./fallback.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
-import { firstPersonText, identify, type Identity } from "./identity.ts";
+import { conversationIdOf, firstPersonText, identify, type Identity } from "./identity.ts";
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
@@ -24,7 +24,9 @@ export type ServerDeps = {
   dashboard?: Dashboard; // /_commons/, mounted only by serve on its 127.0.0.1 listener (M6 §10.1)
   runId?: string; // the engine run whose price snapshot gains each used discovered price (M6.5 C3)
   cooldowns?: Cooldowns; // M7: the per-model cooldown; serve builds one, tests pass their own
+  worker?: { request(conversationId: string): boolean }; // M7 §10: the reflection worker's handle for the SessionEnd hook
 };
+const HOOK_ROUTE = "/v1/hooks/claude-code";
 
 const BODY_LIMIT = 20 * 1024 * 1024;
 const JSON_HDR = { "content-type": "application/json" };
@@ -112,6 +114,41 @@ const typed = (e: unknown, code: string): TypedError => {
 
 const defaultLog = (e: TypedError) => console.error(JSON.stringify(e));
 
+/**
+ * POST /v1/hooks/claude-code (M7 §10): a Claude Code SessionEnd hook asks for reflection now. The reply goes out before any reflection work
+ * starts (the hook's 1.5 s budget). Reads hook_event_name, session_id and reason only: transcript_path and cwd are never opened, and
+ * session_id and the token are never stored or logged (the conversation id is its derivation, as for the x-claude-code-session-id header).
+ */
+async function hook(deps: ServerDeps, req: IncomingMessage, res: ServerResponse, matched: ReturnType<typeof matchProfile>): Promise<void> {
+  const nothing = () => {
+    res.writeHead(204);
+    res.end();
+  };
+  if (matched && matched.profile.mode !== "agent") {
+    deps.event?.({ kind: "auth", code: "auth", owner: "client", message: `the SessionEnd hook takes an agent profile's token; ${matched.name} is mode ${matched.profile.mode}` });
+    return reply(res, req.headers["anthropic-version"] ? "anthropic" : "openai", 401, "auth", "the SessionEnd hook accepts an agent profile's token only");
+  }
+  const raw = await readBody(req);
+  let json: { hook_event_name?: unknown; session_id?: unknown; reason?: unknown } | null = null;
+  try {
+    json = raw === null ? null : JSON.parse(raw);
+  } catch {
+    // not JSON: nothing to do, as for any other event
+  }
+  if (json?.hook_event_name !== "SessionEnd" || typeof json.session_id !== "string" || !json.session_id || !deps.config.memory.enabled || !deps.worker) return nothing();
+  const conversationId = conversationIdOf(json.session_id);
+  const row = deps.store.conversation(conversationId);
+  if (!row) {
+    deps.event?.({ kind: "hook", code: "hook.unknown_session" });
+    return nothing();
+  }
+  if (row.turn_count <= row.reflected_through) return nothing();
+  const queued = deps.worker.request(conversationId); // queues only: the pass starts after this handler returns
+  res.writeHead(202, JSON_HDR);
+  res.end(JSON.stringify({ queued }));
+  deps.event?.({ kind: "hook", code: "hook.session_end", conversationId, json: { reason: typeof json.reason === "string" ? json.reason : null, queued } });
+}
+
 async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: ServerResponse): Promise<void> {
   let url = (req.url ?? "").split("?")[0]!;
   // /p/<provider>/v1/...: the same routes scoped to one provider (M6.5); the name never reaches a path or file
@@ -134,6 +171,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
     deps.event?.({ kind: "auth", code: "auth", owner: "client", message: `no client profile matches the token of ${req.method} ${url}` });
     return reply(res, format, 401, "auth", "a client profile token is required (require_token)");
   }
+  if (req.method === "POST" && url === HOOK_ROUTE) return hook(deps, req, res, matched);
   if (scope !== undefined && !Object.hasOwn(deps.config.providers, scope))
     return refuse(ROUTES[url]?.format ?? (req.headers["anthropic-version"] ? "anthropic" : "openai"), 404, "not_found", `no provider named ${scope}`);
   if (req.method === "GET" && url === "/v1/models") {

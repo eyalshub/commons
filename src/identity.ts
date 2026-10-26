@@ -32,6 +32,11 @@ function canon(v: unknown): string {
 
 const sha256 = (s: string) => createHash("sha256").update(s);
 
+/** The conversation id of a session id or key: "cv_" + the first 22 base64url characters of its sha256 (the SessionEnd hook derives it from `session_id` the same way, M7 §10). */
+export function conversationIdOf(seed: string): string {
+  return "cv_" + sha256(seed).digest("base64url").slice(0, 22);
+}
+
 export function conversationKey(system: unknown, tools: unknown): string {
   if (typeof system === "string") system = [{ type: "text", text: system }];
   return sha256(canon(system) + "\x1f" + canon(tools)).digest("hex");
@@ -94,7 +99,7 @@ export function identify(headers: Headers, body: Record<string, unknown>, format
     const chatSession = fromChat ?? fromHeader;
     const chatId = chatKey(system, body.tools, firstPersonText(body));
     return {
-      conversationId: "cv_" + sha256(chatSession ?? chatId).digest("base64url").slice(0, 22),
+      conversationId: conversationIdOf(chatSession ?? chatId),
       conversationKey: chatId,
       sessionId: chatSession,
       client,
@@ -105,7 +110,7 @@ export function identify(headers: Headers, body: Record<string, unknown>, format
     };
   }
   return {
-    conversationId: "cv_" + sha256(sessionId ?? key).digest("base64url").slice(0, 22),
+    conversationId: conversationIdOf(sessionId ?? key),
     conversationKey: key,
     sessionId,
     client,

@@ -68,6 +68,7 @@ export type ConversationRow = {
   last_at: string;
   request_count: number;
   turn_count: number;
+  reflected_through: number;
 };
 export type RequestRow = {
   id: string;

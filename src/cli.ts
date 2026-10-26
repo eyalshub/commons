@@ -148,8 +148,10 @@ function serve(): void {
   const worker = config.memory.enabled ? workerDeps(config, store, sink, runId) : undefined;
   // the dashboard's reflection, judge and embedding calls carry the "dashboard." purpose prefix, so the daily spend cap counts them
   const dashboardWorker = config.memory.enabled ? workerDeps(config, store, sink, runId, DASHBOARD_PURPOSE) : undefined;
+  let handle: ReturnType<typeof startWorker> | undefined; // set once the worker starts, inside listen
   const deps: ServerDeps = {
     config, catalog, store, turns: new TurnTracker(store), context, log, event: sink.event, runId, cooldowns: new Cooldowns(),
+    worker: { request: (id) => handle?.request(id) ?? false }, // the SessionEnd hook (M7 §10); false before the worker runs or with memory off
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   };
@@ -163,7 +165,7 @@ function serve(): void {
   });
   warmUp(reader);
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
-    if (worker) startWorker(worker);
+    if (worker) handle = startWorker(worker);
     discovery.start();
     const port = (server.address() as AddressInfo).port;
     // the dashboard lives on this listener only (§10.1); its Host check needs the bound port

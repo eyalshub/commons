@@ -166,6 +166,7 @@ export async function startCommons(
     discovered?: DiscoveredSource; // M6.5: the catalog's discovered lists
     routing?: Config["routing"]; // M7: default { fallback: true }
     cooldowns?: Cooldowns; // M7: the test's own, pre-cooled
+    hookWorker?: ServerDeps["worker"]; // M7 Task 8: the SessionEnd hook's worker handle (a fake in tests)
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -203,7 +204,7 @@ export async function startCommons(
   for (const m of opts.memory?.seed ?? []) memories.insert(m, embedOf ? await embedOf(`${m.title}
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, budgetBytes: config.memory.inject_budget_bytes, timeoutMs: 300, today: () => "2026-10-21", timezone: config.timezone, log: (e: TypedError) => logs.push(e) };
-  const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest, ...(opts.cooldowns ? { cooldowns: opts.cooldowns } : {}) };
+  const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest, ...(opts.cooldowns ? { cooldowns: opts.cooldowns } : {}), ...(opts.hookWorker ? { worker: opts.hookWorker } : {}) };
   const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

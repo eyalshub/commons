@@ -15,6 +15,7 @@ import { COMMONS_CONVERSATION } from "../src/llm.ts";
 import { renderCostTable, priceRequests } from "../src/cost.ts";
 import type { EmbedOf } from "../src/memory/search.ts";
 import { Cooldowns } from "../src/fallback.ts";
+import { conversationIdOf } from "../src/identity.ts";
 
 type Obj = Record<string, any>;
 
@@ -1102,4 +1103,95 @@ test("chat side call: no block", async () => {
   await res.text();
   expect((c.mock.calls[0]!.body as Obj).messages).toEqual([{ role: "user", content: "### Task:\nGenerate a concise title." }]);
   expect(blocks()).toEqual([]);
+});
+
+// --- M7 Task 8: POST /v1/hooks/claude-code (SessionEnd → reflection now) ----------------------------------
+
+const HOOK = "/v1/hooks/claude-code";
+const sessionEnd = (session = SESSION_A, over: Obj = {}) => JSON.stringify({ hook_event_name: "SessionEnd", session_id: session, reason: "other", transcript_path: "/never/opened.jsonl", cwd: "/never/read", permission_mode: "default", ...over });
+const hookEvents = () => c.events().filter((e) => e.kind === "hook").map((e) => [e.code, e.conversation_id, e.json ? JSON.parse(e.json) : null]);
+/** A server with memory on and a fake worker that records the ids it was asked for and answers `queued`. */
+async function startHooked(over: Parameters<typeof startCommons>[1] = {}) {
+  const got: string[] = [];
+  const state = { queued: true };
+  await c.close();
+  c = await startCommons(script, { memory: { enabled: true }, hookWorker: { request: (id) => (got.push(id), state.queued) }, ...over });
+  return { got, state };
+}
+/** One agent turn through the gateway for SESSION_A, so its conversation has an unreflected turn. */
+const oneTurn = async (headers: Record<string, string> = JSON_HDR) => (await post("/v1/messages", JSON.stringify(body()), headers)).text();
+
+test("POST /v1/hooks/claude-code SessionEnd for a session with an unreflected turn: 202 { queued: true } within 100 ms, no upstream call; hook.session_end event { reason 'other', queued true } on that conversation; the fake worker got the conversation id", async () => {
+  const { got } = await startHooked();
+  await oneTurn();
+  const id = conversationIdOf(SESSION_A);
+  expect(c.db.prepare("select turn_count, reflected_through from conversations where id = ?").get(id)).toEqual({ turn_count: 1, reflected_through: 0 });
+  const t0 = performance.now();
+  const res = await post(HOOK, sessionEnd());
+  expect(res.status).toBe(202);
+  expect(await res.json()).toEqual({ queued: true });
+  expect(performance.now() - t0).toBeLessThan(100);
+  expect(c.mock.calls).toHaveLength(1); // the turn's own call; the hook made none
+  expect(got).toEqual([id]);
+  expect(hookEvents()).toEqual([["hook.session_end", id, { reason: "other", queued: true }]]);
+  expect(JSON.stringify(c.events())).not.toContain(SESSION_A);
+});
+
+test("the same post while pending: 202 { queued: false }", async () => {
+  const { got, state } = await startHooked();
+  await oneTurn();
+  state.queued = false; // the fake worker already holds a pass for this conversation
+  const res = await post(HOOK, sessionEnd());
+  expect(res.status).toBe(202);
+  expect(await res.json()).toEqual({ queued: false });
+  expect(got).toEqual([conversationIdOf(SESSION_A)]);
+  expect(hookEvents()).toEqual([["hook.session_end", conversationIdOf(SESSION_A), { reason: "other", queued: false }]]);
+});
+
+test("unknown session_id: 204 and one hook.unknown_session event with no conversation_id; the session id appears in no events row", async () => {
+  const { got } = await startHooked();
+  const res = await post(HOOK, sessionEnd(SESSION_B));
+  expect(res.status).toBe(204);
+  expect(await res.text()).toBe("");
+  expect(got).toEqual([]);
+  expect(hookEvents()).toEqual([["hook.unknown_session", null, null]]);
+  expect(JSON.stringify(c.events())).not.toContain(SESSION_B);
+});
+
+test("hook_event_name Stop: 204, no event", async () => {
+  const { got } = await startHooked();
+  await oneTurn();
+  const res = await post(HOOK, sessionEnd(SESSION_A, { hook_event_name: "Stop" }));
+  expect(res.status).toBe(204);
+  expect(got).toEqual([]);
+  expect(hookEvents()).toEqual([]);
+});
+
+test("profiles configured, wrong token: 401; chat-mode profile's token: 401", async () => {
+  const { got } = await startHooked({ clients: { ...CHAT_CLIENTS, claude: { token: "cc-token-0003", mode: "agent", side_models: [] } }, requireToken: true });
+  const agent = { ...JSON_HDR, authorization: "Bearer cc-token-0003" };
+  await oneTurn(agent);
+  const wrong = await post(HOOK, sessionEnd(), { ...JSON_HDR, authorization: "Bearer wrong-token" });
+  const authError = { error: { message: expect.any(String), type: "invalid_request_error", code: "auth" } }; // no anthropic-version header: the OpenAI shape, as every 401 without one
+  expect(wrong.status).toBe(401);
+  expect(await wrong.json()).toEqual(authError);
+  const chat = await post(HOOK, sessionEnd(), LC);
+  expect(chat.status).toBe(401);
+  expect(await chat.json()).toEqual(authError);
+  expect(got).toEqual([]);
+  expect(hookEvents()).toEqual([]);
+  expect(JSON.stringify(c.events())).not.toContain("wrong-token");
+  const ok = await post(HOOK, sessionEnd(), agent); // the agent profile's token opens the route
+  expect(ok.status).toBe(202);
+  expect(await ok.json()).toEqual({ queued: true });
+  expect(got).toEqual([conversationIdOf(SESSION_A)]);
+});
+
+test("memory disabled: 204, no event", async () => {
+  const { got } = await startHooked({ memory: { enabled: false } });
+  await oneTurn();
+  const res = await post(HOOK, sessionEnd());
+  expect(res.status).toBe(204);
+  expect(got).toEqual([]);
+  expect(hookEvents()).toEqual([]);
 });

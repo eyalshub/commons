@@ -322,3 +322,31 @@ test("maintain writes audit source maintenance and the promotion's save decision
   const sources = db.prepare("select a.action, m.source from memory_audit a join memory_audit_meta m on m.audit_id = a.id order by a.rowid").all() as { action: string; source: string }[];
   expect(sources.map((r) => `${r.action}/${r.source}`)).toEqual(["superseded/maintenance", "supersede/maintenance", "promote/maintenance", "insert/maintenance", "promote/maintenance"]);
 });
+
+// --- M7 Task 8: the SessionEnd hook's request() ------------------------------------------------------
+
+test("request(id) queues a pass that reflects a conversation inside its quiet window; a second request while pending returns false; after the pass a new request returns true", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_a", { lastClient: minutesAgo(1) }); // one minute quiet: the picker leaves it alone for 14 more
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  let asked = 0;
+  const w = worker(db, async (id) => {
+    asked++;
+    await gate;
+    return reply(`About ${id}`);
+  });
+  const loop = startWorker(w.deps, { pollMs: 1_000_000 });
+  await loop.tick();
+  expect(conv(db, "cv_a").reflected_through).toBe(0); // not quiet long enough: nothing picked
+  expect(loop.request("cv_a")).toBe(true);
+  expect(loop.request("cv_a")).toBe(false); // one pending pass per conversation
+  expect(asked).toBe(0); // request only queues; the pass runs on the chain after the caller returns
+  open();
+  await loop.tick(); // the chain runs the requested pass, then this tick
+  expect(asked).toBe(1);
+  expect(conv(db, "cv_a")).toEqual({ reflected_through: 2, reflecting_since: null, last_failure: null });
+  expect(w.logs.filter((l) => "from_turn" in l).map((l) => l.conversation_id)).toEqual(["cv_a"]);
+  expect(loop.request("cv_a")).toBe(true); // the earlier pass is done: a new request queues again
+  await loop.stop();
+});

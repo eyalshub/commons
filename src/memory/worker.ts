@@ -72,8 +72,9 @@ export type WorkerDeps = {
   event?: (e: EventInput) => void; // maintenance results and failures (M6 Task 2)
 };
 
-/** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`. All work runs one piece at a time. */
-export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainMs?: number } = {}): { stop: () => Promise<void>; tick: () => Promise<void> } {
+/** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`. All work runs one piece at a time.
+ * `request(id)` (M7 §10, the SessionEnd hook) queues one pass for that conversation on the same chain, quiet or not, claimed and released as a tick's pass is; false while one is already pending for it. */
+export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainMs?: number } = {}): { stop: () => Promise<void>; tick: () => Promise<void>; request: (conversationId: string) => boolean } {
   const { pollMs = 60_000, maintainMs = 3_600_000 } = opts;
   const { db } = deps.reflect;
   let stopped = false;
@@ -92,16 +93,19 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
     deps.log(m);
     deps.event?.({ kind: "maintenance", code: "maintenance.done", json: m });
   };
-  const reflectOnce = async () => {
-    const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
-    if (id && claim(db, id, deps.reflect.now())) {
-      try {
-        await reflectConversation(deps.reflect, id);
-      } finally {
-        release(db, id);
-      }
+  const reflectClaimed = async (id: string) => {
+    if (!claim(db, id, deps.reflect.now())) return;
+    try {
+      await reflectConversation(deps.reflect, id);
+    } finally {
+      release(db, id);
     }
   };
+  const reflectOnce = async () => {
+    const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
+    if (id) await reflectClaimed(id);
+  };
+  const pending = new Set<string>();
   // Each run schedules the next after it ends, so a slow pass never stacks up behind its own timer.
   const every = (work: () => Promise<void>, ms: number) => {
     const next = () => {
@@ -118,6 +122,12 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
   every(reflectOnce, pollMs)();
   return {
     tick: () => serial(reflectOnce),
+    request: (id) => {
+      if (pending.has(id)) return false;
+      pending.add(id);
+      void serial(() => reflectClaimed(id).finally(() => pending.delete(id)));
+      return true;
+    },
     stop: async () => {
       stopped = true;
       for (const t of timers) clearTimeout(t);
