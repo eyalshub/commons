@@ -222,6 +222,9 @@ test("EXPLAIN QUERY PLAN: every list and metric query reads requests through a c
   };
   for (const f of [() => q.windowRows(c.db, window), () => q.turnStarts(c.db, window), () => spentToday(c.db, "UTC")])
     expect(plan(sqlOf(f)).join(" | ")).toMatch(/SEARCH r USING COVERING INDEX requests_window \(at>\? AND at<\?\)/);
+  // M7 Task 5 step 3: the Models & routing fallbacks query reads events through events_kind_at (dashboard-api.md)
+  const fallbacks = [...seen].find((sql) => sql.includes("kind = 'fallback'"))!;
+  expect(plan(fallbacks).join(" | ")).toMatch(/SEARCH events USING INDEX events_kind_at \(kind=\? AND at>\? AND at<\?\)/);
 });
 
 test("models: two fallback.rate_limited events from A and one fallback.cooldown from A in the window → fallbacks [{ model A, count 3, lastReason cooldown }]; events outside the window are not counted", async () => {

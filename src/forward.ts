@@ -15,6 +15,7 @@ export type UpstreamRequest = {
   signal: AbortSignal;
   endpoint?: "messages" | "count_tokens"; // anthropic only; default messages
   fallback?: Resolved; // M7: tried once when `resolved` fails before its first byte (429, 5xx, no connection); never after
+  onAttempt?: (a: Attempt) => void; // M7: called as soon as the first attempt is classified as failed, before the fallback runs (the server cools the model here)
 };
 
 export type Captured = {
@@ -161,6 +162,7 @@ export async function forward(req: UpstreamRequest, sink: Sink): Promise<Capture
   const t0 = Date.now();
   const first = await attempt(req, sink, t0, req.fallback !== undefined);
   if ("reason" in first) {
+    req.onAttempt?.(first);
     const cap = (await attempt({ ...req, resolved: req.fallback! }, sink, t0, false)) as Captured;
     cap.attempts = [first];
     return cap;
@@ -189,7 +191,7 @@ async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack
     const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: req.signal });
     cap.status = res.status;
     if (mayFallBack && reasonOf(res.status, false) && !aborted()) {
-      await res.arrayBuffer().catch(() => undefined); // the failed body is drained, never sent
+      res.body?.cancel().catch(() => undefined); // the failed body is dropped, never sent; not awaited, so a body that never ends cannot hold the fallback
       return failed(res.status, res.headers.get("retry-after"));
     }
     const outHeaders: Record<string, string> = {};

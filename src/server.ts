@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import type { Dashboard } from "./dashboard/http.ts";
 import { errorBody } from "./errors.ts";
-import { Cooldowns, pickFallback } from "./fallback.ts";
+import { Cooldowns, pickFallback, type Attempt } from "./fallback.ts";
 import type { EventInput } from "./events.ts";
 import { forward } from "./forward.ts";
 import { firstPersonText, identify, type Identity } from "./identity.ts";
@@ -204,7 +204,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
   const cool = (deps.cooldowns ??= new Cooldowns());
   const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? deps.catalog.aliasPick(body.model) : undefined;
-  const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind) : [];
+  const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind).filter((r) => scope === undefined || r.providerName === scope) : []; // /p/<provider>: that provider's models only
   let fallback: Resolved | undefined;
   let skipped: Resolved | undefined;
   if (tier) {
@@ -237,7 +237,9 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && k !== "x-api-key" && k !== "authorization") headers[k] = v;
   const commonsMs = Math.ceil(since(arrival));
-  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback }, res);
+  // a failed model is cooled the moment its attempt is classified, not after the fallback's stream ends, and only when the tier has another candidate
+  const onAttempt = (a: Attempt) => { if (all.length > 1) cool.coolDown(a.model, a.retryAfter); };
+  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt }, res);
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
@@ -281,10 +283,9 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       log({ code: "record.price_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) }, ids);
     }
   }
-  // M7 §8: one event per attempt that did not answer, on the request's row; a failed model is cooled only when the tier has another candidate
+  // M7 §8: one event per attempt that did not answer, on the request's row (the cooldown itself happened in onAttempt)
   if (skipped) deps.event?.({ kind: "fallback", code: "fallback.cooldown", ...ids, json: { from: skipped.model, to: resolved.model, status: null, retry_after: null, tier } });
   for (const a of captured.attempts) {
-    if (all.length > 1) cool.coolDown(a.model, a.retryAfter);
     deps.event?.({ kind: "fallback", code: `fallback.${a.reason}`, ...ids, json: { from: a.model, to: captured.servedModel, status: a.status, retry_after: a.retryAfter, tier } });
   }
   if (captured.error) log(captured.error, ids);

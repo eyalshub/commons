@@ -995,3 +995,48 @@ test("routing.fallback false: A 429 passed through, no cooldown, no event, one c
     await a.close();
   }
 });
+
+test("the failed model is cool at failure time: A 429 then B streams slowly; A is cool while B's stream is still open", async () => {
+  const cooldowns = new Cooldowns();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const a = await startCommons([line()], {
+    ...AUTO, models: [BAL("claude-a"), BAL("claude-b")], cooldowns,
+    statusByModel: { "claude-a": { status: 429, headers: { "retry-after": "60" } } }, hold: (b) => (b.model === "claude-b" ? gate : undefined),
+  });
+  try {
+    const res = await postTo(a.base, body({ model: "commons-auto", stream: true }));
+    expect(res.status).toBe(200); // headed by B's first frame; B's stream is held open
+    expect(called(a)).toEqual(["claude-a", "claude-b"]);
+    expect(cooldowns.isCool("claude-a")).toBe(true);
+    release();
+    await res.text();
+    expect(fallbackEvents(a)).toEqual([expect.objectContaining({ code: "fallback.rate_limited", json: expect.objectContaining({ from: "claude-a", to: "claude-b" }) })]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("a pick: alias on /p/<provider>/v1 falls back inside that provider only; with only the bound model there: no fallback, no cooldown", async () => {
+  const second = (url: string) => ({ anthropic2: { kind: "anthropic" as const, key: PROVIDER_KEYS.anthropic, url } });
+  const C: ModelEntry = { name: "claude-c", provider: "anthropic2", tier: "balanced" };
+  const aliases = { bal: { pick: "balanced" as const } };
+  const a = await startCommons([line()], { aliases, providers: second, models: [BAL("claude-a"), C, BAL("claude-b")], statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(a.base, body({ model: "bal" }), "/p/anthropic/v1/messages")).status).toBe(200);
+    expect(called(a)).toEqual(["claude-a", "claude-b"]); // claude-c is next in the tier but belongs to anthropic2
+    expect(fallbackEvents(a)).toEqual([expect.objectContaining({ code: "fallback.rate_limited", json: expect.objectContaining({ from: "claude-a", to: "claude-b" }) })]);
+  } finally {
+    await a.close();
+  }
+  const cooldowns = new Cooldowns();
+  const b = await startCommons([line()], { aliases, providers: second, cooldowns, models: [BAL("claude-a"), C], statusByModel: { "claude-a": { status: 429 } } });
+  try {
+    expect((await postTo(b.base, body({ model: "bal" }), "/p/anthropic/v1/messages")).status).toBe(429);
+    expect(called(b)).toEqual(["claude-a"]);
+    expect(cooldowns.isCool("claude-a")).toBe(false);
+    expect(fallbackEvents(b)).toEqual([]);
+  } finally {
+    await b.close();
+  }
+});
