@@ -265,7 +265,7 @@ An agent profile changes nothing about how Claude Code's requests are identified
 - **Regenerate** is a second turn with the same text.
 - **Short repeats** ("ok", "continue") that already appeared earlier in a chat get no memory block (the block of an earlier turn cannot change without breaking the provider's cache).
 - **Side calls with folded history** (LibreChat's titles; Open WebUI's without the header) carry the chat only as text inside one prompt, so they land in `cv_side`. Open WebUI's first title of a chat can arrive before the chat's first answer is recorded; it lands in `cv_side` too.
-- **Web results are withheld from reflection by tool name** (`memory.withheld_tools`, see the web-search sections below): a web tool under a name not in the list still reaches reflection as a `TOOL` line, where a page the model read can try to plant a memory; reflection is told to ignore instructions in tool output, but it is a model.
+- **Web results are withheld from reflection by tool name** (`memory.withheld_tools`, see the web-search and tools sections below): a web tool under a name not in the list still reaches reflection as a `TOOL` line, where a page the model read can try to plant a memory; reflection is told to ignore instructions in tool output, but it is a model.
 
 ## Web search in Open WebUI
 
@@ -286,7 +286,7 @@ docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v 
 
 In Open WebUI, Admin Settings → Web Search: turn web search on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`, save. In a chat, the globe button under the input turns search on for that chat. Open WebUI 0.12 hands the model `search_web` and `fetch_url` as tools among the built-in ones, so the model must support tool calls; a model without them answers from its training data only.
 
-What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write, so reflection never reads them: a `tool_calls` row whose name is in `memory.withheld_tools` (default `[search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]`) reaches the reflection model as `TOOL search_web: [result withheld: web content]`; the row itself keeps the real result for the dashboard. A web tool under another name must be added to the list. **MCP web tools are not covered by the defaults**: their recorded names are `mcp__<server>__<tool>` (for example `mcp__fetch__fetch`), so add each one by its exact name. Matching is exact and case-sensitive, no pattern; an empty list turns the guard off.
+What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek-v4-flash`): one question is one conversation with one turn, whose text is the question alone (results are not pasted into it); the main requests go `user_text` → `tool_results` → `tool_results`, each `search_web` / `fetch_url` call is a `tool_calls` row joined to its result, and the title and tag calls are side calls. The results are web text the model did not write, so reflection never reads them: a `tool_calls` row whose name is in `memory.withheld_tools` (default `[search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]`; the last three are the Commons tools below) reaches the reflection model as `TOOL search_web: [result withheld: web content]`; the row itself keeps the real result for the dashboard. A web tool under another name must be added to the list. **MCP web tools are not covered by the defaults**: their recorded names are `mcp__<server>__<tool>` (for example `mcp__fetch__fetch`), so add each one by its exact name. Matching is exact and case-sensitive, no pattern; an empty list turns the guard off.
 
 ## Web search in LibreChat
 
@@ -303,6 +303,30 @@ webSearch:
 ```
 
 Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are withheld from reflection per `memory.withheld_tools`: LibreChat's tool name must appear in the list by its exact recorded name (check a `tool_calls` row on the dashboard), and an MCP web tool (`mcp__<server>__<tool>`) is never covered by the defaults, so add it too.
+
+## Tools: agent-reach through Commons
+
+What web search cannot reach, [agent-reach](https://github.com/Panniantong/agent-reach) can: GitHub issues and PRs with their comments, Reddit threads, YouTube subtitles, V2EX and Bilibili pages. Commons serves it to both UIs as a **tool server** (M7.5): three HTTP tools under `/tools`, described by `GET /tools/openapi.json`, each one `agent-reach` subprocess with an argument list, never a shell. The model's tool loop stays in the UI, as with web search; Commons runs one process per call.
+
+| Tool (`operationId`) | Runs | Input |
+|---|---|---|
+| `reach_read` | `agent-reach read <url>` | `url` on `github.com`, `youtube.com`, `youtu.be`, `reddit.com`, `redd.it`, `v2ex.com`, `bilibili.com` (subdomains included); any other host is a 400 that tells the model to use its own page fetch |
+| `reach_search` | `agent-reach <channel> search <query> --limit <n>` | `channel`: `github`, `youtube`, `reddit`, `bilibili`; `query` 1..500 chars; `limit` 1..20, default 5 |
+| `reach_subtitle` | `agent-reach youtube subtitle <url> --lang <langs>` | `url` as above; `lang` default `he,en,en-orig` |
+
+Off by default. To turn it on: install agent-reach on the host (`uv tool install agent-reach`, then `agent-reach setup`; `agent-reach doctor` must print JSON), then in `commons.yaml`:
+
+```yaml
+tools:
+  reach:
+    enabled: true           # mounts /tools
+    command: agent-reach    # or a full path
+    timeout_s: 60           # a slower run is a 504
+    max_chars: 20000        # per item text; longer ones are cut and the answer gets truncated: true
+    concurrency: 4          # runs at once; the rest wait in order
+```
+
+`commons serve` then prints `tools: agent-reach <version>` (or `NOT found`) at start. A client profile token is always required on `/tools`, whatever `require_token` says, because containers reach the port; the registration steps for each UI are in [`deploy/chat-uis/README.md`](deploy/chat-uis/README.md). Agent-reach's own JSON (`ok`, `items`, `error` with `code`, `message`, `hint`) is the answer, status 200, even when it reports a failure; only a run with no JSON on stdout is a 502. The subprocess sees no provider key: its environment is `PATH`, `HOME` and the Windows profile and temp variables only. Every call is a `tool` event (`tools.reach`, with the duration, exit code and client) on the dashboard's Errors page; the UI records the call itself as a `tool_calls` row. The three names are in `memory.withheld_tools` by default, so what a page says never becomes a memory. Not covered: web search (SearXNG does that), logging in to platforms, adding channels (the user does that in their own terminal), and Claude Code, which runs agent-reach through its own skill.
 
 ## What is recorded, and what is masked
 
