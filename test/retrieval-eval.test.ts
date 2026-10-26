@@ -45,24 +45,28 @@ test("the fixture is what the brief asks: 8-dimension vectors, three near-identi
   expect(DUP_COSINE).toBe(0.92);
 });
 
-test("retrievalEval on the synthetic set (current scorer): 12 cases, recall 8/11, mrr 0.65, avoid 0, 3 duplicate pairs; (b) (c) (d) fail as designed", async () => {
+// Under the binary keyword term without dedup (before M10 Stage 1 Task 2) this set measured recall 8/11, mrr 0.65, avoid 0, 3 duplicate pairs:
+// (b) the three near-identical rows filled the 3 slots, (c) the rare-word row lost to the common-word rows, (d) the common-word row outranked the 0.90 row.
+test("retrievalEval on the synthetic set: 12 cases, recall 10/11, mrr 0.783, avoid 0, no duplicate pairs; (b) (c) (d) pass with the rank term and dedup", async () => {
   const { db, store, idOf, context } = seed();
   const path = setFile(idOf);
   const r = await retrievalEval({ db, context }, { setPath: path });
   expect(r.cases).toBe(12);
-  expect(r.recall).toBeCloseTo(8 / 11, 6);
-  expect(r.mrr).toBeCloseTo(0.65, 6);
+  expect(r.recall).toBeCloseTo(10 / 11, 6);
+  expect(r.mrr).toBeCloseTo((0.5 + 1 / 3 + 1 + 6) / 10, 6); // (b) second, (c) third, (d) first, six basic cases first, "pager schedule" still missed
   expect(r.avoidRate).toBe(0);
-  expect(r.dupPairs).toBe(3);
+  expect(r.dupPairs).toBe(0);
   const line = (n: number) => r.perCase.find((c) => c.source === `${path}:${n}`)!;
-  // (b) the three near-identical rows fill the 3 slots; the different relevant row is out (two of them share a title, so ids come from the store)
+  // (b) one of the three near-identical rows is kept, the other two are skipped, so the different relevant row gets a slot (two share a title, so ids come from the store)
   const dupIds = store.visible("p-dup").filter((m) => m.title.startsWith("Deploy")).map((m) => m.id);
   expect(dupIds).toHaveLength(3);
-  expect(line(10).got.sort()).toEqual(dupIds.sort());
-  // (c) the rare-word row (cosine 0.40 + keyword) loses to the common-word rows (cosine 0.41 and up + keyword)
-  expect(line(11).got).toEqual([idOf["Alpha cluster"], idOf["Beta cluster"], idOf["Gamma cluster"]]);
-  // (d) the common-word row (cosine 0.50 + "the") outranks the 0.90 row without a keyword hit
-  expect(line(12).got).toEqual([idOf["Go-live owner"], idOf["Go-live checklist"]]);
+  expect(line(10).got).toHaveLength(2);
+  expect(dupIds).toContain(line(10).got[0]);
+  expect(line(10).got[1]).toBe(idOf["Rollback steps"]);
+  // (c) the rare word is BM25 rank 1 (keyword 1): 0.7 × 0.40 + 0.3 beats the "the" rows at rank 2–4 (0.7 × 0.41 + 0.3 × 0.95 at best)
+  expect(line(11).got).toEqual([idOf["Alpha cluster"], idOf["Beta cluster"], idOf["Quorvex host"]]);
+  // (d) "the" ranks the common-word row third among the keyword hits (keyword 0.9): 0.7 × 0.50 + 0.27 < 0.7 × 0.90
+  expect(line(12).got).toEqual([idOf["Go-live checklist"], idOf["Go-live owner"]]);
   // a keyword hit under the cosine floor is not injected
   expect(line(9).got).toEqual([]);
   // a case without expect or avoid counts only in `cases`

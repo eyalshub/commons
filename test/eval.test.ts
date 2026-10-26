@@ -21,13 +21,19 @@ type Obj = Record<string, any>;
 
 const fixture: FixtureLine[] = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const TODAY = "2026-10-22";
-const VECTOR = new Float32Array([1, 0.5, 0.25]); // one direction for every text: every visible memory is a hit
+const VECTOR = new Float32Array([1, 0.5, 0.25]); // the query direction: every memory below is a hit for it
+// memories sit on a ring 50° from VECTOR (cosine 0.64 with it, 0.83 with each other): all above the floor, none a near-duplicate (M10 dedup)
+const unit = (v: number[]) => v.map((x) => x / Math.hypot(...v));
+const [U, V] = [unit([1, 0.5, 0.25]), unit([-0.5, 1, 0])];
+const W = [U[1]! * V[2]! - U[2]! * V[1]!, U[2]! * V[0]! - U[0]! * V[2]!, U[0]! * V[1]! - U[1]! * V[0]!];
+const ring = (i: number) => new Float32Array([0, 1, 2].map((k) => Math.cos(0.873) * U[k]! + Math.sin(0.873) * (Math.cos((i * Math.PI) / 4) * V[k]! + Math.sin((i * Math.PI) / 4) * W[k]!)));
 const SEED: MemoryInput[] = [
   { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
   { kind: "preference", title: "Shell style", content: "bash scripts use set -euo pipefail", project: null },
   { kind: "fact", title: "Elsewhere", content: "a memory of another project", project: "other" },
   { kind: "fact", title: "Gone soon", content: "deleted before the eval", project: null },
 ];
+const SEED_VECTOR = new Map(SEED.map((m, i) => [`${m.title}\n${m.content}`, ring(i)])); // the mock embeds a seed as title, newline, content
 
 const open: { close(): Promise<void> }[] = [];
 afterEach(async () => {
@@ -36,7 +42,7 @@ afterEach(async () => {
 
 /** The claude-code fixture's first two requests with memory on; eval deps whose reflection call and judge are canned. */
 async function setup(judge: Judge) {
-  const c = await startCommons(fixture, { memory: { enabled: true, seed: SEED, embedOf: async () => VECTOR } });
+  const c = await startCommons(fixture, { memory: { enabled: true, seed: SEED, embedOf: async (text) => SEED_VECTOR.get(text) ?? VECTOR } });
   open.push(c);
   const bodies = rebuildRequests(fixture);
   for (let i = 0; i < 2; i++)
@@ -63,14 +69,14 @@ test("eval: missed_memory passes when ref_id is injected; wrong_memory_injected 
   // the judge's verdict depends on which existing memory it is shown
   const judge: Judge = async (_, existing) => (existing.id === ids.same ? "same" : existing.id === ids.distinct ? "distinct" : null);
   const { c, deps, turnA, mem, annotate } = await setup(judge);
-  const reflected = (title: string) => c.memories.insert({ kind: "fact", title, content: `${title} content`, project: "sync-tools", source_conversation_id: turnA.conversation_id }, VECTOR);
-  ids = { same: reflected("Judged same").id, distinct: reflected("Judged distinct").id, silent: reflected("Judged silent").id };
+  const reflected = (title: string, i: number) => c.memories.insert({ kind: "fact", title, content: `${title} content`, project: "sync-tools", source_conversation_id: turnA.conversation_id }, ring(i));
+  ids = { same: reflected("Judged same", 4).id, distinct: reflected("Judged distinct", 5).id, silent: reflected("Judged silent", 6).id };
   // the run that saved them: turns 1..1 of turn A's conversation
   c.db.prepare("insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, model, ms) values ('ref_1', ?, ?, 1, 1, 1, 3, 3, 0, 0, 1, 1, 'm', 1)").run(turnA.conversation_id, new Date().toISOString());
   for (const id of Object.values(ids)) c.db.prepare("insert into save_decisions(id, at, run_id, source, reflection_run_id, memory_id, outcome) values (?, ?, ?, 'reflection', 'ref_1', ?, 'created')").run(`sd_${id}`, new Date().toISOString(), c.run.id, id);
   const gone = mem("Gone soon");
   c.memories.remove(gone, "cli", "cli");
-  const nothing = c.memories.insert({ kind: "fact", title: "Typed by hand", content: "no reflection run", project: null }, VECTOR);
+  const nothing = c.memories.insert({ kind: "fact", title: "Typed by hand", content: "no reflection run", project: null }, ring(7));
 
   annotate("a_missed", "request", turnA.id, "missed_memory", mem("Shell style"));
   annotate("a_missed_no", "request", turnA.id, "missed_memory", mem("Elsewhere")); // another project: never visible

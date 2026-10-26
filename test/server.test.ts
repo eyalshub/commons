@@ -492,7 +492,7 @@ test("a turn-starting request writes context_items for its request id; later req
   await (await post("/v1/messages", JSON.stringify(body()))).text();
   const [first, second] = rows();
   const items = c.db.prepare("select * from context_items order by rank").all() as Obj[];
-  expect(items).toEqual([{ request_id: first!.id, memory_id: expect.stringMatching(/^mem_/), rank: 1, score: 1, cosine: null, keyword: 1, injected: 1 }]);
+  expect(items).toEqual([{ request_id: first!.id, memory_id: expect.stringMatching(/^mem_/), rank: 1, score: 0.3, cosine: null, keyword: 1, injected: 1 }]);
   expect(c.db.prepare("select count(*) as n from context_items where request_id = ?").get(second!.id)).toEqual({ n: 0 });
   expect(c.db.prepare("select lost_race from request_meta where request_id = ?").get(first!.id)).toEqual({ lost_race: 0 });
 });
