@@ -49,7 +49,7 @@ M6 stage 1b (Task 4): `maintain` passes source `maintenance` to `promoteDue`, `d
 npx vitest run test/worker.test.ts test/cli.test.ts
 ```
 
-Passes with `Tests  50 passed (50)` (16 + 34). M7 Stage 5 (Task 8): the full gate is `Tests  699 passed (699)` over 39 files, 7 added (1 in `worker`, 6 in `server`); 692 before. The full gate, `npm test`, prints `Test Files  20 passed (20)` and `Tests  321 passed (321)`; `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/worker.ts')"` prints nothing. Worker tests seed rows by SQL with a fixed clock and a scripted `ask`; a `before insert` trigger raising `database is locked` stands in for a failing save. CLI tests spawn `node src/cli.ts` asynchronously against a local `node:http` mock provider, with conversations recorded through `RecordStore` + `TurnTracker`.
+Passes with `Tests  50 passed (50)` (16 + 34). M7 Stage 5 (Task 8): the full gate is `Tests  699 passed (699)` over 39 files, 7 added (1 in `worker`, 6 in `server`); 692 before (at M3, when this doc was written, the full gate printed `Test Files  20 passed (20)` and `Tests  321 passed (321)`). `npm run typecheck` and `npm run check` print nothing after their headers; `node -e "import('./src/memory/worker.ts')"` prints nothing. Worker tests seed rows by SQL with a fixed clock and a scripted `ask`; a `before insert` trigger raising `database is locked` stands in for a failing save. CLI tests spawn `node src/cli.ts` asynchronously against a local `node:http` mock provider, with conversations recorded through `RecordStore` + `TurnTracker`.
 
 ## 5. Known limits
 
