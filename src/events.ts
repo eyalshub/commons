@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { TypedError } from "./record.ts";
 
-export type EventKind = "error" | "refusal" | "maintenance" | "auth" | "dashboard.timing" | "dashboard.slow_query" | "reflection" | "discovery" | "fallback" | "hook";
+export type EventKind = "error" | "refusal" | "maintenance" | "auth" | "dashboard.timing" | "dashboard.slow_query" | "reflection" | "discovery" | "fallback" | "hook" | "tool";
 export type EventInput = {
   kind: EventKind;
   code?: string;

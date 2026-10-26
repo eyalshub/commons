@@ -112,7 +112,7 @@ const two = "providers: { anthropic: { kind: anthropic, key: $A }, oa: { kind: o
 
 test("memory defaults: enabled, quiet 15, judge and reflection model = first fast model, inject 5", () => {
   const c = loadConfig(write(two), { A: "k" });
-  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, inject_budget_bytes: 32768, withheld_tools: ["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"] });
+  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, inject_budget_bytes: 32768, withheld_tools: ["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"] });
   const given = loadConfig(write(two + "memory: { judge_model: big }\n"), { A: "k" });
   expect(given.memory.judge_model).toBe("big");
   expect(given.memory.reflection_model).toBe("small");
@@ -203,8 +203,8 @@ test("listen_extra: a non-empty list is a ConfigError naming the field (a contai
   expect(loadConfig(write(base), { A: "k" }).listen_extra).toEqual([]);
 });
 
-test("config: memory.withheld_tools defaults to the six names; an empty list is accepted; a non-string entry is a ConfigError", () => {
-  expect(loadConfig(write(base), { A: "k" }).memory.withheld_tools).toEqual(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"]);
+test("config: memory.withheld_tools defaults to the nine names; an empty list is accepted; a non-string entry is a ConfigError", () => {
+  expect(loadConfig(write(base), { A: "k" }).memory.withheld_tools).toEqual(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]);
   expect(loadConfig(write(base + "memory: { withheld_tools: [] }\n"), { A: "k" }).memory.withheld_tools).toEqual([]);
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
@@ -230,4 +230,16 @@ test("config: inject_budget_bytes default 32768; 0 is a ConfigError", () => {
   expect(loadConfig(write(two + "memory: { inject_budget_bytes: 1000 }\n"), { A: "k" }).memory.inject_budget_bytes).toBe(1000);
   expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(/^memory\.inject_budget_bytes: /);
+});
+
+test("config: tools defaults; memory.withheld_tools default includes reach_read, reach_search, reach_subtitle; timeout_s 0 is a ConfigError", () => {
+  const c = loadConfig(write(base), { A: "k" });
+  expect(c.tools).toEqual({ reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 } });
+  expect(c.memory.withheld_tools).toEqual(expect.arrayContaining(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]));
+  expect(loadConfig(write(base + "tools: { reach: { enabled: true, command: /opt/agent-reach } }\n"), { A: "k" }).tools.reach).toMatchObject({ enabled: true, command: "/opt/agent-reach", timeout_s: 60 });
+  for (const bad of ["timeout_s: 0", "max_chars: 50", "concurrency: 0", "concurrency: 33", "command: ''"]) {
+    const file = write(`${base}tools: { reach: { ${bad} } }\n`);
+    expect(() => loadConfig(file, { A: "k" })).toThrow(ConfigError);
+    expect(() => loadConfig(file, { A: "k" })).toThrow(new RegExp(`^tools\.reach\.${bad.split(":")[0]}: `));
+  }
 });
