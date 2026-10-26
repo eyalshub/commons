@@ -7,7 +7,7 @@ import { priceRequests, type PricedRow } from "./cost.ts";
 import { rebuildClientBody } from "./dashboard/rebuild.ts";
 import { send } from "./llm.ts";
 import { JSON_ONLY_NUDGE, reflectionPrompt } from "./memory/prompts.ts";
-import { buildTranscript, parseReflection, type Parsed, type ReflectDeps } from "./memory/reflect.ts";
+import { buildTranscript, parseReflection, type Parsed, type ReflectDeps, type ReflectedMemory } from "./memory/reflect.ts";
 import { cosine, DUP_COSINE, type MemoryHit } from "./memory/search.ts";
 import type { MemoryRow } from "./memory/store.ts";
 
@@ -33,21 +33,35 @@ export function requestOf(db: DatabaseSync, a: { target_kind: string; target_id:
   return r?.id ?? null;
 }
 
-/** POST reflection/dry-run and the memory evals: the transcript of turns `fromTurn..toTurn` (default: the unreflected ones) through the reflection call, retried once with the nudge as a run does. Saves nothing. */
+/**
+ * POST reflection/dry-run and the memory evals: the transcript of turns `fromTurn..toTurn` (default: the unreflected ones) through the
+ * reflection call, one per chunk as a pass asks them (at most four chunks, so `to_turn` can stop short of the range), each retried once
+ * with the nudge. `parse_ok` is false when any chunk failed to parse; `items` and `invalid` gather the chunks that parsed. Saves nothing.
+ */
 export async function dryRun(deps: ReflectDeps, conversationId: string, range: { fromTurn?: number; toTurn?: number } = {}) {
   const conv = deps.db.prepare("select reflected_through from conversations where id = ?").get(conversationId) as { reflected_through: number } | undefined;
   if (!conv) throw new Error(`conversation ${conversationId} not found`);
-  const t = buildTranscript(deps.db, conversationId, range.fromTurn !== undefined ? range.fromTurn - 1 : conv.reflected_through, range.toTurn, deps.withheldTools)[0]; // Task 2 reflects every chunk
-  if (!t) throw new RangeError(`conversation ${conversationId} has no turns to reflect in that range`);
-  const { system, user } = reflectionPrompt(t.text, deps.today(), deps.maxMemories);
-  let parsed: Parsed = { ok: false };
-  for (const prompt of [user, `${user}\n\n${JSON_ONLY_NUDGE}`]) {
-    parsed = parseReflection((await deps.ask(conversationId, system, prompt, "")).text, deps.maxMemories); // no run id: a dry run is not a run
-    if (parsed.ok) break;
+  const chunks = buildTranscript(deps.db, conversationId, range.fromTurn !== undefined ? range.fromTurn - 1 : conv.reflected_through, range.toTurn, deps.withheldTools);
+  if (!chunks.length) throw new RangeError(`conversation ${conversationId} has no turns to reflect in that range`);
+  const items: ReflectedMemory[] = [];
+  const invalid: { item: unknown; reason: string }[] = [];
+  let parseOk = true;
+  for (const t of chunks) {
+    const { system, user } = reflectionPrompt(t.text, deps.today(), deps.maxMemories);
+    let parsed: Parsed = { ok: false };
+    for (const prompt of [user, `${user}\n\n${JSON_ONLY_NUDGE}`]) {
+      parsed = parseReflection((await deps.ask(conversationId, system, prompt, "")).text, deps.maxMemories); // no run id: a dry run is not a run
+      if (parsed.ok) break;
+    }
+    if (!parsed.ok) parseOk = false;
+    else {
+      items.push(...parsed.memories);
+      invalid.push(...parsed.invalidItems);
+    }
   }
   return {
-    conversation_id: conversationId, from_turn: t.fromTurn, to_turn: t.toTurn, turns: t.turns, parse_ok: parsed.ok,
-    items: parsed.ok ? parsed.memories : [], invalid: parsed.ok ? parsed.invalidItems : [],
+    conversation_id: conversationId, from_turn: chunks[0]!.fromTurn, to_turn: chunks.at(-1)!.toTurn, turns: chunks.reduce((s, t) => s + t.turns, 0), parse_ok: parseOk,
+    items, invalid,
   };
 }
 

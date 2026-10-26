@@ -419,9 +419,13 @@ test("GET estimate for compare, eval, run and dry-run reads no body column on th
   const stored = c.db.prepare("select octet_length(request_json) as bytes, request_json from requests where id = ?").get(turnA.id) as Obj;
   const out = JSON.parse(stored.request_json).max_tokens ?? 4096;
   const [client, forwarded, evalEst, run, dry] = answers as [Obj, Obj, Obj, Obj, Obj];
-  // run and dry-run: one reflection call (both attempts) on the longest transcript reflection keeps, 12,000 characters plus the prompt
-  expect(dry.parts).toEqual([{ call: "reflection", model: "claude-haiku-4-5", input_tokens: 2 * Math.ceil(15_000 / 3), output_tokens: 4096, usd: expect.any(Number) }]);
-  expect(run.parts[0]).toEqual(dry.parts[0]);
+  // run and dry-run: one reflection call (both attempts) per chunk the pass may ask (one per unreflected turn at most, four at most), each at a full 12,000-character chunk plus the prompt (M10 Stage 1b)
+  const unreflected = (c.db.prepare("select count(*) as n from turns t join conversations v on v.id = t.conversation_id where t.conversation_id = ? and t.idx > v.reflected_through").get(turnA.conversation_id) as Obj).n as number;
+  expect(unreflected).toBeGreaterThan(0);
+  const reflectionCall = { call: "reflection", model: "claude-haiku-4-5", input_tokens: 2 * Math.ceil(15_000 / 3), output_tokens: 4096, usd: expect.any(Number) };
+  expect(dry.parts).toEqual(Array.from({ length: Math.min(4, unreflected) }, () => reflectionCall));
+  expect(run.parts.slice(0, dry.parts.length)).toEqual(dry.parts);
+  expect((await est("dry_run", { conversation_id: turnA.conversation_id, from_turn: 1, to_turn: 1 })).body.parts).toEqual([reflectionCall]); // one turn: one chunk
   expect(client.parts).toEqual([{ call: "completion", model: "claude-haiku-4-5", input_tokens: Math.ceil(stored.bytes / 3), output_tokens: out, usd: expect.any(Number) }]);
   expect(forwarded.parts[0].input_tokens).toBeGreaterThan(client.parts[0].input_tokens); // the stored memory block is counted
   // memory_baseline: with memory (the blocks) and without, on the served model; the slow flag: one compare on the served model

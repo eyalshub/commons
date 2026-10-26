@@ -19,7 +19,8 @@ const JUDGE_CHARS = 4000;
 const JUDGE_OUT = 1024;
 const REFLECTION_OUT = 2048;
 const REFLECTION_PROMPT_CHARS = 3000;
-const TRANSCRIPT_CHARS = 12_000; // reflect.ts keeps head 4,000 + tail 8,000
+const TRANSCRIPT_CHARS = 12_000; // reflect.ts: one chunk (a turn over it is cut to head 4,000 + tail 8,000)
+const MAX_CHUNKS = 4; // reflect.ts asks at most four chunks per pass
 const DEFAULT_OUT = 4096;
 export const ESTIMATE_BODY_MAX = 4096;
 
@@ -79,6 +80,12 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
     const call = estimateUsd(catalog, model, "anthropic", chars + REFLECTION_PROMPT_CHARS, REFLECTION_OUT);
     return { call: "reflection", model, input_tokens: 2 * tokens(chars + REFLECTION_PROMPT_CHARS), output_tokens: 2 * REFLECTION_OUT, usd: call === null ? null : 2 * call };
   };
+  /** The turns a pass (or a dry run over `fromTurn..toTurn`) would read, counted in `turns` only (no body column, §11.2). */
+  const unreflectedTurns = (conversationId: string, fromTurn?: number, toTurn?: number): number =>
+    (db.prepare("select count(*) as n from turns t join conversations c on c.id = t.conversation_id where t.conversation_id = ? and t.idx > coalesce(?, c.reflected_through) and t.idx <= coalesce(?, t.idx)")
+      .get(conversationId, fromTurn === undefined ? null : fromTurn - 1, toTurn ?? null) as { n: number }).n;
+  /** One reflection call per chunk the pass may ask: a chunk holds at least one turn, so `turns` bounds them, MAX_CHUNKS caps them; at least one. */
+  const reflectionCalls = (turns: number): Part[] => Array.from({ length: Math.min(MAX_CHUNKS, Math.max(1, turns)) }, () => reflectionCall(TRANSCRIPT_CHARS));
   /** Saving every item a reflection may return. */
   const saves = (): Part[] => [...judgePart(items * JUDGED), ...Array.from({ length: items }, () => embedPart(1000)).flat()];
   /**
@@ -111,7 +118,12 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
   const evalParts = (annotations: Obj[]): Part[] =>
     annotations.flatMap((a): Part[] => {
       if (a.label === "missed_memory" || a.label === "wrong_memory_injected") return embedPart(2000);
-      if (a.label === "memory_wrong" || a.label === "memory_should_not_exist") return [reflectionCall(TRANSCRIPT_CHARS), ...judgePart(items)]; // a dry run, one judge call per item
+      if (a.label === "memory_wrong" || a.label === "memory_should_not_exist") {
+        // a dry run over the memory's reflection run (eval.ts reflection()), one judge call per item
+        const memoryId = (a.target_kind === "memory" ? a.target_id : a.ref_id) as string | null;
+        const run = memoryId ? (db.prepare("select r.to_turn - r.from_turn + 1 as turns from save_decisions d join reflection_runs r on r.id = d.reflection_run_id where d.memory_id = ? order by d.at limit 1").get(memoryId) as { turns: number } | undefined) : undefined;
+        return [...reflectionCalls(run?.turns ?? 1), ...judgePart(items)];
+      }
       const requestId = a.label === "memory_baseline" || COMPARE_LABELS.includes(a.label) ? requestOf(db, a as { target_kind: string; target_id: string }) : null;
       if (!requestId || !db.prepare("select 1 from requests where id = ?").get(requestId)) return [];
       const r = requestRow(requestId);
@@ -137,18 +149,18 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       const p = parse(PREVIEW, body);
       return { p, parts: previewParts(deps, p.q) };
     },
-    // run and dry_run are priced at the longest transcript reflection keeps (head and tail), not by building it: that reads response_json (§11.2)
+    // run and dry_run are priced at a full chunk per call, not by building the transcript: that reads response_json (§11.2)
     run: (body: unknown) => {
       const { conversation_id } = parse(z.object({ conversation_id: id }), body);
       const w = worker();
       if (!db.prepare("select 1 from conversations where id = ?").get(conversation_id)) throw new ApiError(404, `conversation ${conversation_id} not found`);
-      return { p: { conversation_id }, w, parts: [reflectionCall(TRANSCRIPT_CHARS), ...saves()] };
+      return { p: { conversation_id }, w, parts: [...reflectionCalls(unreflectedTurns(conversation_id)), ...saves()] };
     },
     dry_run: (body: unknown) => {
       const p = parse(z.object({ conversation_id: id, from_turn: z.number().int().positive().optional(), to_turn: z.number().int().positive().optional() }), body);
       const w = worker();
       if (!db.prepare("select 1 from conversations where id = ?").get(p.conversation_id)) throw new ApiError(404, `conversation ${p.conversation_id} not found`);
-      return { p, w, parts: [reflectionCall(TRANSCRIPT_CHARS)] }; // a dry run saves nothing: no judge, no embedding
+      return { p, w, parts: reflectionCalls(unreflectedTurns(p.conversation_id, p.from_turn, p.to_turn)) }; // a dry run saves nothing: no judge, no embedding
     },
     compare: (body: unknown) => {
       const p = parse(z.object({ request_id: id, models: z.array(z.string().min(1).max(200)).min(1).max(8), body: z.enum(["client", "forwarded"]).default("client"), annotation_id: id.optional() }), body);

@@ -184,62 +184,79 @@ const sum = (a: number | null, b: number | null) => (a === null || b === null ? 
 const retryable = (e: unknown) => (e as { retry?: unknown } | null)?.retry === "backoff" || /database is locked|SQLITE_BUSY/.test(e instanceof Error ? e.message : String(e));
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** One pass over a conversation's unreflected turns (spec §10.5 steps 2–6); the caller holds the claim. null when there is nothing to reflect. */
+/** One pass over a conversation's unreflected turns (spec §10.5 steps 2–6), one ask per chunk (M10 Stage 1b); the caller holds the claim. null when there is nothing to reflect. */
 export async function reflectConversation(deps: ReflectDeps, conversationId: string): Promise<ReflectionRun | null> {
   const { db } = deps;
   const conv = db.prepare("select project, reflected_through from conversations where id = ?").get(conversationId) as { project: string | null; reflected_through: number } | undefined;
   if (!conv) return null;
-  const transcript = buildTranscript(db, conversationId, conv.reflected_through, undefined, deps.withheldTools)[0]; // Task 2 reflects every chunk
-  if (!transcript) return null;
+  const chunks = buildTranscript(db, conversationId, conv.reflected_through, undefined, deps.withheldTools);
+  if (!chunks.length) return null;
   const t0 = Date.now();
   const run: ReflectionRun = {
     id: `ref_${randomBytes(8).toString("hex")}`, conversation_id: conversationId, at: deps.now(),
-    from_turn: transcript.fromTurn, to_turn: transcript.toTurn, turns: transcript.turns,
+    from_turn: chunks[0]!.fromTurn, to_turn: chunks[0]!.toTurn, turns: 0,
     memories_returned: 0, saved: 0, unchanged: 0, failed: 0, parse_ok: false, attempts: 0, failure: null,
     model: deps.model, usage_input: null, usage_output: null, ms: 0,
   };
-  const { system, user } = reflectionPrompt(transcript.text, deps.today(), deps.maxMemories);
+  let system = "";
   let rawReplyPath: string | null = null;
+  let saveDeps: SaveDeps | undefined;
+  const withheld = { count: 0, names: [] as string[] };
+  let parsedChunks = 0;
+  let parseFailed = false;
+  let saveFailed = false;
+  // the last chunk handled (parsed, or parse failed) with every save so far good: where a call failure on a later chunk may leave the watermark
+  let safeThrough: number | null = null;
 
-  let parsed: Parsed = { ok: false };
-  for (const prompt of [user, `${user}\n\n${JSON_ONLY_NUDGE}`]) {
-    run.attempts++;
-    let out: Completion;
-    try {
-      out = await deps.ask(conversationId, system, prompt, run.id);
-    } catch (e) {
-      const t = e as Partial<TypedError>;
-      deps.log({ code: "reflection.call_failed", owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: messageOf(e) });
-      run.failure = "call";
-      break;
+  for (const [n, chunk] of chunks.entries()) {
+    run.to_turn = chunk.toTurn;
+    run.turns += chunk.turns;
+    withheld.count += chunk.withheld.count;
+    for (const name of chunk.withheld.names) if (!withheld.names.includes(name)) withheld.names.push(name);
+    const prompt = reflectionPrompt(chunk.text, deps.today(), deps.maxMemories);
+    system = prompt.system;
+    let parsed: Parsed = { ok: false };
+    let out: Completion | null = null;
+    for (const user of [prompt.user, `${prompt.user}\n\n${JSON_ONLY_NUDGE}`]) {
+      run.attempts++;
+      try {
+        out = await deps.ask(conversationId, system, user, run.id);
+      } catch (e) {
+        const t = e as Partial<TypedError>;
+        deps.log({ code: "reflection.call_failed", owner: t.owner ?? "commons", retry: t.retry ?? "unknown", message: messageOf(e) });
+        run.failure = "call";
+        break;
+      }
+      run.usage_input = run.attempts === 1 ? out.usage.input : sum(run.usage_input, out.usage.input);
+      run.usage_output = run.attempts === 1 ? out.usage.output : sum(run.usage_output, out.usage.output);
+      parsed = parseReflection(out.text, deps.maxMemories);
+      if (parsed.ok) break;
+      deps.log({ code: "reflection.parse_failed", owner: "provider", retry: "input_change", length: out.text.length } as TypedError);
     }
-    run.usage_input = run.attempts === 1 ? out.usage.input : sum(run.usage_input, out.usage.input);
-    run.usage_output = run.attempts === 1 ? out.usage.output : sum(run.usage_output, out.usage.output);
-    parsed = parseReflection(out.text, deps.maxMemories);
-    if (parsed.ok) break;
-    deps.log({ code: "reflection.parse_failed", owner: "provider", retry: "input_change", length: out.text.length } as TypedError);
-    if (run.attempts === 2) {
+    if (run.failure === "call") break; // the chunks before this one are saved and idempotent; this one and the rest wait for the next pass
+    if (!parsed.ok) {
       mkdirSync(deps.failuresDir, { recursive: true });
-      // the first failure of a from_turn keeps M3's name; a repeat adds the run id instead of overwriting it
-      const text = deps.mask(out.text);
-      let name = `${conversationId}-${run.from_turn}.txt`;
+      // the first failure of a from_turn keeps M3's name (a later chunk adds -c<n>); a repeat adds the run id instead of overwriting it
+      const text = deps.mask(out!.text);
+      const base = `${conversationId}-${run.from_turn}${n ? `-c${n + 1}` : ""}`;
+      let name = `${base}.txt`;
       try {
         writeFileSync(join(deps.failuresDir, name), text, { flag: "wx" });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        name = `${conversationId}-${run.from_turn}-${run.id}.txt`;
+        name = `${base}-${run.id}.txt`;
         writeFileSync(join(deps.failuresDir, name), text);
       }
-      rawReplyPath = `${basename(deps.failuresDir)}/${name}`; // relative to data_dir
-      run.failure = "parse";
+      rawReplyPath ??= `${basename(deps.failuresDir)}/${name}`; // relative to data_dir; the first failed chunk's file
+      parseFailed = true;
+      if (run.failure === null) run.failure = "parse"; // a save failure outranks it: the watermark must not move past the lost save
+      if (!saveFailed) safeThrough = chunk.toTurn;
+      continue;
     }
-  }
-
-  if (parsed.ok) {
-    run.parse_ok = true;
-    run.memories_returned = parsed.memories.length + parsed.invalid;
-    run.failed = parsed.invalid;
-    const saveDeps = deps.saveDeps(conversationId, run.id);
+    parsedChunks++;
+    run.memories_returned += parsed.memories.length + parsed.invalid;
+    run.failed += parsed.invalid;
+    saveDeps ??= deps.saveDeps(conversationId, run.id);
     for (const _ of parsed.invalidItems) saveDeps.onDecision?.({ source: "reflection", reflectionRunId: run.id, outcome: "invalid", errorCode: "reflection.invalid_item" });
     for (const m of parsed.memories) {
       const input: MemoryInput = {
@@ -255,10 +272,15 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
         const again = retryable(e);
         deps.log({ code: "reflection.save_failed", owner: "commons", retry: again ? "backoff" : "never", message: messageOf(e) });
         run.failed++;
-        if (again) run.failure = "save";
+        if (again) {
+          run.failure = "save";
+          saveFailed = true;
+        }
       }
     }
+    if (!saveFailed) safeThrough = chunk.toTurn;
   }
+  run.parse_ok = parsedChunks > 0 && !parseFailed;
   run.ms = Date.now() - t0;
 
   db.exec("begin");
@@ -277,13 +299,16 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
       const streak = recent.findIndex((r) => r.failure !== "save");
       if ((streak < 0 ? recent.length : streak) % PARK_AFTER === 0)
         db.prepare("update conversations set last_failure = ? where id = ?").run(run.failure, conversationId);
+    } else if (safeThrough !== null) {
+      // a call failure after at least one chunk went through: those chunks' memories are saved, so the next pass starts after them
+      db.prepare("update conversations set reflected_through = ? where id = ?").run(safeThrough, conversationId);
     }
     db.exec("commit");
   } catch (e) {
     db.exec("rollback");
     throw e;
   }
-  if (transcript.withheld.count > 0) deps.event?.({ kind: "reflection", code: "reflection.results_withheld", refId: run.id, conversationId, json: transcript.withheld });
+  if (withheld.count > 0) deps.event?.({ kind: "reflection", code: "reflection.results_withheld", refId: run.id, conversationId, json: withheld });
   deps.log(run);
   return run;
 }

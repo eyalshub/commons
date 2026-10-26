@@ -350,3 +350,19 @@ test("request(id) queues a pass that reflects a conversation inside its quiet wi
   expect(loop.request("cv_a")).toBe(true); // the earlier pass is done: a new request queues again
   await loop.stop();
 });
+
+test("M10 Stage 1b: the hook's request() reflects the first four chunks of a long conversation (24 of 30 turns); the poll gets the rest once it is quiet, in a second contiguous run", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_long", { lastClient: minutesAgo(1), turns: 30 });
+  db.prepare("update turns set prompt_text = prompt_text || ? where conversation_id = 'cv_long'").run(` ${"u".repeat(1980)}`); // about 2,000 characters a turn: six turns a chunk
+  const w = worker(db);
+  const loop = startWorker(w.deps, { pollMs: 1_000_000 });
+  expect(loop.request("cv_long")).toBe(true);
+  await loop.tick(); // the requested pass, then a tick that finds nothing quiet
+  expect(conv(db, "cv_long")).toEqual({ reflected_through: 24, reflecting_since: null, last_failure: null });
+  db.prepare("update requests set at = ? where conversation_id = 'cv_long'").run(minutesAgo(30));
+  await loop.tick();
+  expect(conv(db, "cv_long").reflected_through).toBe(30);
+  expect(w.logs.filter((l) => "from_turn" in l).map((l) => [l.from_turn, l.to_turn, l.turns, l.attempts])).toEqual([[1, 24, 24, 4], [25, 30, 6, 1]]);
+  await loop.stop();
+});

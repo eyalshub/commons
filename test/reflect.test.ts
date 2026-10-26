@@ -602,3 +602,62 @@ test("buildTranscript with toTurn stops at that turn; without it unchanged", () 
   expect(buildTranscript(db, CV, 0)).toEqual(buildTranscript(db, CV, 0, 2));
   expect(buildTranscript(db, CV, 1, 1)).toEqual([]);
 });
+
+// ---- M10 Stage 1b: a pass reflects every chunk it gets ----
+
+const chunkReply = (i: number) => reply([{ kind: "fact", title: `Chunk ${i}`, content: `fact from chunk ${i}` }]);
+const titles = (r: ReturnType<typeof reflector>) => r.memStore.list({}).map((m) => m.title).sort();
+
+test("twelve chunks' worth of turns reflect in three consecutive passes: three run rows with contiguous from/to turns, four calls each, every memory saved once; a fourth pass finds nothing", async () => {
+  const s = setup();
+  for (let i = 1; i <= 24; i++) mediumTurn(s, i);
+  const r = reflector(s, Array.from({ length: 12 }, (_, i) => chunkReply(i + 1)));
+  const passes = [await r.run(), await r.run(), await r.run()];
+  expect(passes.map((p) => [p!.from_turn, p!.to_turn, p!.turns, p!.attempts, p!.memories_returned, p!.saved, p!.unchanged, p!.failure, p!.parse_ok])).toEqual([
+    [1, 8, 8, 4, 4, 4, 0, null, true],
+    [9, 16, 8, 4, 4, 4, 0, null, true],
+    [17, 24, 8, 4, 4, 4, 0, null, true],
+  ]);
+  expect(r.runs().map((row) => [row.from_turn, row.to_turn, row.turns])).toEqual([[1, 8, 8], [9, 16, 8], [17, 24, 8]]);
+  expect(r.conv()).toEqual({ reflected_through: 24, last_failure: null });
+  expect(titles(r)).toEqual(Array.from({ length: 12 }, (_, i) => `Chunk ${i + 1}`).sort());
+  expect(r.asked.map((a) => a.user.includes("turn-9 "))).toEqual([false, false, false, false, true, false, false, false, false, false, false, false]); // the fifth call is chunk 5 (turns 9–10)
+  expect(await r.run()).toBeNull();
+});
+
+test("a memory returned by chunks 1 and 2 is saved once, the second is unchanged (same idempotency key); the run row sums both chunks' turns, attempts and usage; saveDeps bound once", async () => {
+  const s = setup();
+  for (let i = 1; i <= 4; i++) mediumTurn(s, i);
+  const r = reflector(s, [chunkReply(1), chunkReply(1)]);
+  expect(await r.run()).toMatchObject({ from_turn: 1, to_turn: 4, turns: 4, attempts: 2, memories_returned: 2, saved: 1, unchanged: 1, failed: 0, parse_ok: true, failure: null, usage_input: 20, usage_output: 10 });
+  expect(titles(r)).toEqual(["Chunk 1"]);
+  expect(r.conv()).toEqual({ reflected_through: 4, last_failure: null });
+  expect(r.saveIds).toEqual([CV]);
+});
+
+test("a call failure on chunk 3 of 4 stops the pass: failure call, to_turn the failing chunk's, reflected_through at chunk 2's toTurn (its memories are saved); the next pass starts at chunk 3", async () => {
+  const s = setup();
+  for (let i = 1; i <= 8; i++) mediumTurn(s, i);
+  const r = reflector(s, [chunkReply(1), chunkReply(2), timeout()]);
+  expect(await r.run()).toMatchObject({ from_turn: 1, to_turn: 6, turns: 6, attempts: 3, saved: 2, failure: "call", parse_ok: true, usage_input: 20 });
+  expect(r.conv()).toEqual({ reflected_through: 4, last_failure: null });
+  expect(r.codes("reflection.call_failed")).toHaveLength(1);
+  r.next(chunkReply(3), chunkReply(4));
+  expect(await r.run()).toMatchObject({ from_turn: 5, to_turn: 8, turns: 4, attempts: 2, saved: 2, failure: null });
+  expect(r.conv()).toEqual({ reflected_through: 8, last_failure: null });
+  expect(r.asked.map((a) => a.user.includes("turn-5 "))).toEqual([false, false, true, true, false]); // chunk 3 (turns 5–6): the failed call, then the next pass's first
+  expect(titles(r)).toEqual(["Chunk 1", "Chunk 2", "Chunk 3", "Chunk 4"]);
+});
+
+test("a parse failure on chunk 2 of 3 (after the nudge) loses that chunk's memories only: failure parse, parse_ok false, raw reply kept as <conversation>-<from_turn>-c2.txt, the loop goes on and the watermark passes every chunk", async () => {
+  const s = setup();
+  for (let i = 1; i <= 6; i++) mediumTurn(s, i);
+  const r = reflector(s, [chunkReply(1), "no idea", "still no idea", chunkReply(3)]);
+  const run = (await r.run())!;
+  expect(run).toMatchObject({ from_turn: 1, to_turn: 6, turns: 6, attempts: 4, saved: 2, memories_returned: 2, failure: "parse", parse_ok: false, usage_input: 40 });
+  expect(r.codes("reflection.parse_failed").map((l) => l.length)).toEqual(["no idea".length, "still no idea".length]);
+  expect(readFileSync(join(r.failuresDir, `${CV}-1-c2.txt`), "utf8")).toBe("still no idea");
+  expect(s.db.prepare("select raw_reply_path from reflection_run_meta where reflection_run_id = ?").get(run.id)).toEqual({ raw_reply_path: `reflection-failures/${CV}-1-c2.txt` });
+  expect(r.conv()).toEqual({ reflected_through: 6, last_failure: "parse" });
+  expect(titles(r)).toEqual(["Chunk 1", "Chunk 3"]);
+});
