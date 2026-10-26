@@ -1,4 +1,8 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect } from "vitest";
+import type { FixtureLine } from "./helpers/replay.ts";
 import { createTools, type RunResult, type Runner } from "../src/tools.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 
@@ -277,6 +281,29 @@ test("probe: doctor JSON {result:{version:'1.6.0'}} → 'tools: agent-reach 1.6.
     expect(await createTools({ config: a.config, run: missing }).probe()).toBe("tools: agent-reach NOT found (spawn agent-reach ENOENT)");
     const garbage = fakeRunner(async () => ({ stdout: "hi", stderr: "", code: 0, timedOut: false }));
     expect(await createTools({ config: a.config, run: garbage }).probe()).toMatch(/^tools: agent-reach NOT found \(/);
+  } finally {
+    await a.close();
+  }
+});
+
+test("dispatch: with tools mounted, POST /tools/reach_read reaches the runner and POST /v1/messages still reaches the mock upstream; /_commons/ still answers the dashboard", async () => {
+  const line: FixtureLine = {
+    seq: 1, at: "2026-10-18T10:00:00Z", endpoint: "/v1/messages", client: { name: "claude_code" }, model: { requested: "sonnet", served: "claude-sonnet-4-5", provider: "anthropic" }, stream: false,
+    request: { toolCount: 0, messageCount: 1, new: { kind: "user_text", text: "hi" } },
+    response: { status: 200, stopReason: "end_turn", content: [{ type: "text", text: "hello" }], usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 }, firstByteMs: 1, durationMs: 2 },
+  };
+  const runner = fakeRunner();
+  const uiDir = mkdtempSync(join(tmpdir(), "commons-ui-"));
+  writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>commons</title>");
+  const a = await startCommons([line], { clients: CLIENTS, tools: { enabled: true }, runner, uiDir });
+  try {
+    expect((await post(a.base, "reach_read", { url: "https://github.com/x" })).status).toBe(200);
+    expect(runner.calls).toHaveLength(1);
+    const chat = await fetch(`${a.base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "sonnet", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }) });
+    expect(chat.status).toBe(200);
+    expect(a.mock.calls).toHaveLength(1);
+    expect((await fetch(`${a.base}/_commons/`, { redirect: "manual" })).status).toBe(200);
+    expect(runner.calls).toHaveLength(1);
   } finally {
     await a.close();
   }
