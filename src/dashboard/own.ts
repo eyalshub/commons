@@ -47,7 +47,7 @@ export function judgeOf(deps: DashboardDeps): Judge {
 
 /** The request path's context deps (limit, 300 ms budget, REQUEST_EMBED_MS) over the server's memory store, for preview and eval. */
 export function contextDeps(deps: DashboardDeps): ContextDeps {
-  return { db: deps.db, store: deps.memory, embedOf: embedder(deps, REQUEST_EMBED_MS), limit: deps.config.memory.inject_limit, timeoutMs: 300, today: todayOf(deps), log: logOf(deps) };
+  return { db: deps.db, store: deps.memory, embedOf: embedder(deps, REQUEST_EMBED_MS), limit: deps.config.memory.inject_limit, budgetBytes: deps.config.memory.inject_budget_bytes, timeoutMs: 300, today: todayOf(deps), log: logOf(deps) };
 }
 
 /**

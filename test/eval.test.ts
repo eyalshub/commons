@@ -50,7 +50,7 @@ async function setup(judge: Judge) {
   };
   const deps: EvalDeps = {
     db: c.db, runId: c.run.id, reflect,
-    context: { db: c.db, store: c.memories, embedOf: async () => VECTOR, limit: 5, timeoutMs: 300, today: () => TODAY, log: () => {} },
+    context: { db: c.db, store: c.memories, embedOf: async () => VECTOR, limit: 5, budgetBytes: 32768, timeoutMs: 300, today: () => TODAY, log: () => {} },
     compare: { catalog: new Catalog(c.config), store: c.store, log: () => {} },
   };
   const annotate = (id: string, target_kind: string, target_id: string, label: string, ref_id: string | null = null, note: string | null = null) =>
@@ -211,7 +211,7 @@ test("the §13 loop on a seeded case: flag missed_memory → export → eval fai
   c.db.prepare("insert into engine_runs(id, kind, command, started_at, version, git_sha, config_hash, price_json) values ('run_next', 'cli', 'eval', ?, '0.2.0-next', null, 'next', '{}')").run(new Date().toISOString());
   const deps: EvalDeps = {
     db: c.db, runId: "run_next", reflect, compare: { catalog: new Catalog(c.config), store: c.store, log: () => {} },
-    context: { db: c.db, store: c.memories, embedOf: null, limit: 5, timeoutMs: 300, today: () => TODAY, log: () => {} },
+    context: { db: c.db, store: c.memories, embedOf: null, limit: 5, budgetBytes: 32768, timeoutMs: 300, today: () => TODAY, log: () => {} },
   };
   const second = await runEval(deps, { annotationIds: [ann.body.id] }, "cli");
   expect(second).toMatchObject({ cases: 1, passed: 1 });

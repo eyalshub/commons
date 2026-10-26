@@ -112,7 +112,7 @@ const two = "providers: { anthropic: { kind: anthropic, key: $A }, oa: { kind: o
 
 test("memory defaults: enabled, quiet 15, judge and reflection model = first fast model, inject 5", () => {
   const c = loadConfig(write(two), { A: "k" });
-  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, withheld_tools: ["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"] });
+  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, inject_budget_bytes: 32768, withheld_tools: ["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"] });
   const given = loadConfig(write(two + "memory: { judge_model: big }\n"), { A: "k" });
   expect(given.memory.judge_model).toBe("big");
   expect(given.memory.reflection_model).toBe("small");
@@ -223,4 +223,11 @@ test("config: discover defaults false; discovery.refresh_hours defaults 6; 0, 'x
     expect(() => loadConfig(file, { A: "k" })).toThrow(/^discovery\.refresh_hours: /);
   }
   expect(() => loadConfig(write(base.replace("key: $A }", "key: $A, discover: yes-please }")), { A: "k" })).toThrow(/providers\.anthropic\.discover/);
+});
+
+test("config: inject_budget_bytes default 32768; 0 is a ConfigError", () => {
+  expect(loadConfig(write(two), { A: "k" }).memory.inject_budget_bytes).toBe(32768);
+  expect(loadConfig(write(two + "memory: { inject_budget_bytes: 1000 }\n"), { A: "k" }).memory.inject_budget_bytes).toBe(1000);
+  expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(/^memory\.inject_budget_bytes: /);
 });

@@ -141,7 +141,7 @@ function serve(): void {
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
   const embedding = config.memory.embedding;
   const context = {
-    db, store: new MemoryStore(db, (t: string) => store.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log,
+    db, store: new MemoryStore(db, (t: string) => store.mask(t), undefined, today(config)), limit: config.memory.inject_limit, budgetBytes: config.memory.inject_budget_bytes, timeoutMs: 300, log,
     embedOf: embedding ? requestEmbedOf(own, embedding) : null,
     today: today(config), timezone: config.timezone,
   };
@@ -462,7 +462,7 @@ async function evaluate(): Promise<void> {
     // the request path's context deps, as serve builds them; preview embeddings are recorded in cv_commons
     const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: sink.log };
     const context: ContextDeps = {
-      db, store: new MemoryStore(db, (t) => records.mask(t), undefined, today(config)), limit: config.memory.inject_limit, timeoutMs: 300, log: sink.log,
+      db, store: new MemoryStore(db, (t) => records.mask(t), undefined, today(config)), limit: config.memory.inject_limit, budgetBytes: config.memory.inject_budget_bytes, timeoutMs: 300, log: sink.log,
       embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config), timezone: config.timezone,
     };
     const reflect = workerDeps(config, records, sink, runId).reflect;

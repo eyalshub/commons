@@ -10,9 +10,9 @@ import { weekdayOf } from "./time.ts";
 import { personText, type Delta } from "./turns.ts";
 
 /** `timezone` (M7 §6): set from config.timezone by serve and the CLI; with it a chat turn's block opens with today's date. */
-export type ContextDeps = { db: DatabaseSync; store: MemoryStore; embedOf: EmbedOf; limit: number; timeoutMs: number; today: () => string; log: (e: TypedError) => void; timezone?: string };
+export type ContextDeps = { db: DatabaseSync; store: MemoryStore; embedOf: EmbedOf; limit: number; budgetBytes: number; timeoutMs: number; today: () => string; log: (e: TypedError) => void; timezone?: string };
 export type DateHeader = { today: string; weekday: string; timezone: string };
-export type ContextStatus = "ok" | "empty" | "cached" | "timeout" | "error" | "skipped";
+export type ContextStatus = "ok" | "empty" | "cached" | "timeout" | "error" | "skipped" | "budget";
 /** One row of context_items: a hit or below-floor row of a fresh retrieval, or (lost race) a winner's item with its rank only. */
 export type ContextCandidate = { memoryId: string; rank: number; score: number; cosine: number | null; keyword: number | null; injected: boolean };
 export type ContextResult = {
@@ -52,6 +52,11 @@ export function renderBlock(items: MemoryHit[], today: string, header?: DateHead
     return `- [${tags.join(", ")}] ${escapeXml(`${m.title}: ${m.content}`.slice(0, ITEM_CHARS))}${future ? ` (from ${m.valid_from})` : ""}`;
   });
   return [open, ...lines, "</commons_memory>"].join("\n");
+}
+
+/** The UTF-8 bytes of a block's item lines (M7 §7): the lines between the tags; the opening tag with its date header and the closing tag count 0. */
+export function itemBytes(block: string): number {
+  return block.split("\n").slice(1, -1).reduce((n, line) => n + Buffer.byteLength(line), 0);
 }
 
 /** A copy of the message with the block as its last text block (array content) or after a blank line (string content). */
@@ -132,7 +137,12 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
       db.prepare("select block, item_ids from context_blocks where conversation_id = ? and turn_key = ?").get(conversationId, key) as { block: string; item_ids: string } | undefined;
     // 1. history, always: the prefix the provider cached must come back byte for byte
     const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
-    body = withStoredBlocks(body, format, (key) => stored(key)?.block);
+    const present: { block: string; item_ids: string }[] = []; // the blocks this request carries, for the no-repeat and budget rules below
+    body = withStoredBlocks(body, format, (key) => {
+      const row = stored(key);
+      if (row) present.push(row);
+      return row?.block;
+    });
 
     // 2. retrieval only for a person's new text in a real (tool-carrying, non-counting) request; in chat mode "real" is "not a side call"
     const real = args.chat ? delta.kind !== "side_call" : Array.isArray(body.tools) && body.tools.length > 0;
@@ -150,26 +160,33 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
 
     const found = await search(deps, contextQuery(deps.store.mask, delta.text), args.project, conversationId);
     if (found === null) return result(body, "timeout");
-    const hits = found.filter((h) => !h.belowFloor);
+    // no repeats (M7 §7): a memory already carried by a block re-inserted into this request's body is not rendered again
+    const seen = new Set(present.flatMap((p) => JSON.parse(p.item_ids) as string[]));
+    const fresh = found.filter((h) => !h.belowFloor && !seen.has(h.id));
 
     const today = deps.today();
     // chat mode (M7 §6): the block opens with today's date even with no hits; the weekday follows deps.today(), so a fixed clock gives a fixed header
     const header = args.chat && deps.timezone ? { today, weekday: weekdayOf(today), timezone: deps.timezone } : undefined;
-    const block = hits.length || header ? renderBlock(hits, today, header) : "";
+    let block = fresh.length || header ? renderBlock(fresh, today, header) : "";
+    // the budget (M7 §7) counts item lines across the re-inserted blocks and this one; over it, this turn's items go, the earlier blocks never
+    const over = fresh.length > 0 && present.reduce((n, p) => n + itemBytes(p.block), 0) + itemBytes(block) > deps.budgetBytes;
+    if (over) block = header ? renderBlock([], today, header) : "";
+    const ids = over ? [] : fresh.map((h) => h.id);
     // a concurrent request of the same turn may have stored first; its block wins so every request carries the same bytes
     const won = db.prepare("insert into context_blocks(conversation_id, turn_key, block, item_ids, created_at) values (?, ?, ?, ?, ?) on conflict do nothing").run(
-      conversationId, key, block, JSON.stringify(hits.map((h) => h.id)), new Date().toISOString(),
+      conversationId, key, block, JSON.stringify(ids), new Date().toISOString(),
     ).changes === 1;
     const row = stored(key)!;
     const items: string[] = JSON.parse(row.item_ids);
     evidence.lostRace = !won;
     evidence.candidates = won
-      ? found.map((h, i) => ({ memoryId: h.id, rank: i + 1, score: h.score, cosine: h.cosine, keyword: h.keyword ?? null, injected: !h.belowFloor }))
+      ? found.map((h, i) => ({ memoryId: h.id, rank: i + 1, score: h.score, cosine: h.cosine, keyword: h.keyword ?? null, injected: ids.includes(h.id) }))
       : items.map((id, i) => ({ memoryId: id, rank: i + 1, score: 0, cosine: null, keyword: null, injected: true }));
-    if (!row.block) return result(body, "empty");
+    const none: ContextStatus = over ? "budget" : "empty";
+    if (!row.block) return result(body, none);
     const out = [...(body.messages as unknown[])];
     out[end - 1] = withBlock(out[end - 1], row.block, format);
-    return result({ ...body, messages: out }, items.length ? "ok" : "empty", items); // a date-only block is inserted with status empty
+    return result({ ...body, messages: out }, items.length ? "ok" : none, items); // a date-only block is inserted with status empty or budget
   } catch (e) {
     deps.log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
     return result(body, "error");

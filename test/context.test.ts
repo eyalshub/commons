@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { applyContext, contextQuery, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
+import { applyContext, contextQuery, itemBytes, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Catalog } from "../src/catalog.ts";
@@ -29,7 +29,7 @@ function setup(embedOf: EmbedOf = null, over: Partial<ContextDeps> = {}) {
   db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values (?, 'k', 'claude_code', 't', 't')").run(CONV);
   const store = new MemoryStore(db, (t) => t);
   const logs: TypedError[] = [];
-  const deps: ContextDeps = { db, store, embedOf, limit: 5, timeoutMs: 300, today: () => TODAY, log: (e) => logs.push(e), ...over };
+  const deps: ContextDeps = { db, store, embedOf, limit: 5, budgetBytes: 32768, timeoutMs: 300, today: () => TODAY, log: (e) => logs.push(e), ...over };
   return { db, store, logs, deps };
 }
 const mem = (title: string, content: string, project: string | null = "p1", extra: Partial<MemoryInput> = {}): MemoryInput => ({ kind: "fact", title, content, project, ...extra });
@@ -358,4 +358,113 @@ test("renderBlock with a header opens with today, weekday, timezone attributes a
   ]);
   // no items: the date-only block is the header line and the closing tag
   expect(renderBlock([], TODAY, HEADER)).toBe(`${dated.split("\n")[0]}\n</commons_memory>`);
+});
+
+// --- M7 Task 7: memory budget per conversation and no repeats ------------------------------------------
+
+const TZ = "Asia/Jerusalem";
+const DATE_ONLY = renderBlock([], TODAY, { today: TODAY, weekday: "Wednesday", timezone: TZ }); // 2026-10-21 is a Wednesday
+const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
+/** Two memories whose item lines are ~327 bytes each (the 300-character cut plus the tag prefix): one turn of hits is about 654 bytes. */
+const bigPair = (store: MemoryStore, word: string) => [store.insert(mem(`${word} one`, "x".repeat(290)), null).id, store.insert(mem(`${word} two`, "y".repeat(290)), null).id];
+
+test("no repeat: three turns with the same hit → injected on turn 1 only; turns 2 and 3 have the id in context_items with injected false and status empty (agent) / a date-only block (chat)", async () => {
+  for (const chat of [false, true]) {
+    const { deps, store, db } = setup(null, chat ? { timezone: TZ } : {});
+    const id = store.insert(mem("Deploy window", "deploy on monday"), null).id;
+    const over = chat ? { chat: true } : {};
+    const tools = chat ? {} : { tools: TOOLS };
+    const t1 = await call(deps, { ...tools, messages: [user("deploy?")] }, userText("deploy?"), over);
+    expect(t1).toMatchObject({ status: "ok", items: [id] });
+    const t2 = await call(deps, { ...tools, messages: [user("deploy?"), assistant("Monday."), user("deploy again?")] }, userText("deploy again?"), over);
+    expect(t2).toMatchObject({ status: "empty", items: [] });
+    expect(t2.candidates).toEqual([expect.objectContaining({ memoryId: id, injected: false })]);
+    expect(t2.body.messages[0]).toEqual(t1.body.messages[0]);
+    const t3 = await call(deps, { ...tools, messages: [user("deploy?"), assistant("Monday."), user("deploy again?"), assistant("Still Monday."), user("deploy once more?")] }, userText("deploy once more?"), over);
+    expect(t3).toMatchObject({ status: "empty", items: [] });
+    expect(t3.candidates).toEqual([expect.objectContaining({ memoryId: id, injected: false })]);
+    const rows = blocksOf(db).map((r) => [r.block, r.item_ids]);
+    if (chat) {
+      expect(rows.slice(1)).toEqual([[DATE_ONLY, "[]"], [DATE_ONLY, "[]"]]);
+      expect(t3.body.messages.at(-1).content.at(-1).text).toBe(DATE_ONLY);
+    } else {
+      expect(rows.slice(1)).toEqual([["", "[]"], ["", "[]"]]);
+      expect(t3.body.messages.at(-1)).toEqual(user("deploy once more?"));
+    }
+  }
+});
+
+test("no repeat looks at the request's body, not the conversation: a request whose history dropped turn 1's message gets the memory again", async () => {
+  const { deps, store } = setup();
+  const id = store.insert(mem("Deploy window", "deploy on monday"), null).id;
+  expect((await call(deps, { tools: TOOLS, messages: [user("deploy?")] }, userText("deploy?"))).items).toEqual([id]);
+  // a client-side compaction: turn 1's message is gone from the body, so its block is not re-inserted and the memory is new again
+  const t2 = await call(deps, { tools: TOOLS, messages: [assistant("Monday."), user("deploy again?")] }, userText("deploy again?"));
+  expect(t2).toMatchObject({ status: "ok", items: [id] });
+  expect(t2.body.messages[1].content.at(-1).text).toContain("deploy on monday");
+});
+
+test("budget 1000 with 600 bytes of items on turn 1: turn 2's 600-byte items are dropped, status budget, its context_blocks row holds the empty (agent) block; turn 1's block is still re-inserted byte for byte", async () => {
+  const { deps, store, db } = setup(null, { budgetBytes: 1000 });
+  const alpha = bigPair(store, "alpha");
+  const beta = bigPair(store, "beta");
+  const t1 = await call(deps, { tools: TOOLS, messages: [user("alpha?")] }, userText("alpha?"));
+  expect(t1.status).toBe("ok");
+  expect([...t1.items].sort()).toEqual([...alpha].sort()); // two equal-rank keyword hits: order is not fixed
+  expect(itemBytes(blocksOf(db)[0]!.block as string)).toBeGreaterThan(600);
+  const t2 = await call(deps, { tools: TOOLS, messages: [user("alpha?"), assistant("ok"), user("beta?")] }, userText("beta?"));
+  expect(t2).toMatchObject({ status: "budget", header: "memory=0; status=budget", items: [] });
+  expect(t2.candidates.map((c) => [c.memoryId, c.injected]).sort()).toEqual(beta.map((id) => [id, false]).sort());
+  expect(blocksOf(db).map((r) => [r.block, r.item_ids])[1]).toEqual(["", "[]"]);
+  expect(JSON.stringify(t2.body.messages[0])).toBe(JSON.stringify(t1.body.messages[0]));
+  expect(t2.body.messages[2]).toEqual(user("beta?"));
+  // the second request of the over-budget turn is cached, not searched again
+  expect((await call(deps, { tools: TOOLS, messages: [user("alpha?"), assistant("ok"), user("beta?")] }, userText("beta?"))).status).toBe("cached");
+  // all repeats on a conversation already over a (lowered) budget: nothing new was dropped, so the status is empty, not budget (context.md §3)
+  deps.budgetBytes = 100;
+  const t3 = await call(deps, { tools: TOOLS, messages: [user("alpha?"), assistant("ok"), user("beta?"), assistant("ok"), user("alpha again?")] }, userText("alpha again?"));
+  expect(t3).toMatchObject({ status: "empty", items: [] });
+  expect(t3.candidates.map((c) => c.injected)).toEqual([false, false]);
+  expect(JSON.stringify(t3.body.messages[0])).toBe(JSON.stringify(t1.body.messages[0]));
+});
+
+test("chat mode, turn N over budget: its block is the date-only block (today, weekday, timezone), stored and inserted; status budget", async () => {
+  const { deps, store, db } = setup(null, { budgetBytes: 1000, timezone: TZ });
+  bigPair(store, "alpha");
+  bigPair(store, "beta");
+  await call(deps, { messages: [user("alpha?")] }, userText("alpha?"), { chat: true });
+  const t2 = await call(deps, { messages: [user("alpha?"), assistant("ok"), user("beta?")] }, userText("beta?"), { chat: true });
+  expect(t2).toMatchObject({ status: "budget", items: [] });
+  expect(t2.body.messages[2].content.at(-1).text).toBe(DATE_ONLY);
+  expect(blocksOf(db)[1]).toMatchObject({ block: DATE_ONLY, item_ids: "[]" });
+});
+
+test("twenty date-only chat turns count 0 bytes: turn 21 with a hit is injected under a 1000-byte budget", async () => {
+  const { deps, store, db } = setup(null, { budgetBytes: 1000, timezone: TZ });
+  const id = store.insert(mem("Deploy window", "deploy on monday"), null).id;
+  const messages: Obj[] = [];
+  for (let i = 1; i <= 20; i++) {
+    messages.push(user(`nothing ${i}`));
+    const r = await call(deps, { messages: [...messages] }, userText(`nothing ${i}`), { chat: true });
+    expect(r.status).toBe("empty");
+    messages[messages.length - 1] = r.body.messages.at(-1);
+    messages.push(assistant(`reply ${i}`));
+  }
+  expect(blocksOf(db)).toHaveLength(20);
+  expect(blocksOf(db).reduce((n, r) => n + itemBytes(r.block as string), 0)).toBe(0);
+  const t21 = await call(deps, { messages: [...messages, user("deploy?")] }, userText("deploy?"), { chat: true });
+  expect(t21).toMatchObject({ status: "ok", items: [id] });
+  expect(t21.body.messages.at(-1).content.at(-1).text).toContain("deploy on monday");
+});
+
+test("itemBytes counts bytes, not characters: 400 Hebrew characters of items are ~800 bytes; the header and tags count 0", () => {
+  const items = [hit({ id: "m1", title: "א".repeat(50), content: "ב".repeat(150) }), hit({ id: "m2", title: "ג".repeat(50), content: "ד".repeat(150) })]; // 200 Hebrew characters each: 50 of title, 150 of content
+  const dated = renderBlock(items, TODAY, HEADER);
+  const lines = dated.split("\n").slice(1, -1);
+  expect(lines.join("").match(/[א-ת]/g)).toHaveLength(400);
+  expect(itemBytes(dated)).toBe(lines.reduce((n, l) => n + Buffer.byteLength(l), 0));
+  expect(itemBytes(dated)).toBeGreaterThanOrEqual(800 + 2 * "- [fact, since 2026-10-01] ".length);
+  expect(itemBytes(dated)).toBe(itemBytes(renderBlock(items, TODAY))); // the header counts 0
+  expect(itemBytes(renderBlock([], TODAY, HEADER))).toBe(0);
+  expect(itemBytes("")).toBe(0);
 });

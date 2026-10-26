@@ -16,6 +16,7 @@ export type MemoryConfig = {
   embedding?: { provider: string; model: string }; // optional; the provider must be kind openai
   max_memories_per_pass: number; // default 5 (M3)
   inject_limit: number; // default 5
+  inject_budget_bytes: number; // M7: bytes of memory items a conversation may carry; default 32768
   withheld_tools: string[]; // M7: tool names whose results reflection never sees; exact, case-sensitive; [] turns it off
 };
 export type Config = {
@@ -81,6 +82,7 @@ const schema = z
         embedding: z.object({ provider: z.string(), model: z.string() }).optional(),
         max_memories_per_pass: z.number().int().positive().default(5),
         inject_limit: z.number().int().positive().default(5),
+        inject_budget_bytes: z.number().int().positive().default(32768),
         withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"]),
       })
       .default({}),
@@ -227,6 +229,7 @@ memory:
   # embedding: { provider: openai, model: text-embedding-3-small }   # optional; without it, keyword search
   max_memories_per_pass: 5
   inject_limit: 5
+  inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
   withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]   # results reflection never reads; exact names; [] to turn off
 
 trajectory:

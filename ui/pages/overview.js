@@ -8,7 +8,7 @@ import { stackedBar } from "../lib/chart.js";
 
 /** D1: the two chat UIs and the agent are always side by side, in this order. */
 export const D1_COLUMNS = ["librechat", "openwebui", "agent"];
-const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped"];
+const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped", "budget"];
 const RANGES = [["1d", "Today"], ["7d", "7 days"], ["30d", "30 days"]];
 
 /** @typedef {{ requests: number, turns: number, cost: { agent: number, side: number, overhead: number, unknown_rows: number }, context: Record<string, number>, open_flags: number }} ProfileFigures */

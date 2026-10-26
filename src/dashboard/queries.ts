@@ -207,7 +207,7 @@ export function turnStarts(db: DatabaseSync, w: { fromIso: string; toIso: string
   return byHour(db, "turn_starts", REQUESTS_PER_HOUR, (a, b) => stmt.all(a, b) as Record<string, any>[], w);
 }
 
-const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped"] as const;
+const STATUSES = ["ok", "cached", "empty", "timeout", "error", "skipped", "budget"] as const;
 
 // ---- overview --------------------------------------------------------------------------------------------
 

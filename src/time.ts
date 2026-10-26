@@ -13,9 +13,3 @@ const WEEKDAY = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "lo
 export function weekdayOf(isoDate: string): string {
   return WEEKDAY.format(new Date(`${isoDate}T00:00:00Z`));
 }
-
-/** The chat-mode block's date header (M7 §6): today in the zone, its weekday, and the zone itself. A date, not a time: the block is stored once per turn. */
-export function dateHeader(timeZone: string, now: Date = new Date()): { today: string; weekday: string; timezone: string } {
-  const today = todayIn(timeZone, now);
-  return { today, weekday: weekdayOf(today), timezone: timeZone };
-}

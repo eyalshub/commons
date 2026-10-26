@@ -288,7 +288,7 @@ const DEFS: Record<string, Def> = {
     reduce: (rows) => {
       if (!rows.length) return na("no turn-starting request with a context status in range (memory off, or no turns)");
       const value = count(rows, (r) => r.status === "timeout" || r.status === "error") / rows.length;
-      return { value, groups: shares(rows, (r) => r.status, ["ok", "cached", "empty", "timeout", "error", "skipped"]), check: value };
+      return { value, groups: shares(rows, (r) => r.status, ["ok", "cached", "empty", "timeout", "error", "skipped", "budget"]), check: value };
     },
   },
   injected_per_turn: {

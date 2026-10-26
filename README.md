@@ -86,6 +86,8 @@ Commons keeps short memories (`fact`, `preference`, `procedure`, `contact`), eac
 
 When a request opens a turn, up to `memory.inject_limit` (default 5) memories matching the newest person text go into that user message as a data block, never into `system`. The block is stored and put back byte for byte on every later request of the conversation, so the provider's prompt cache still hits. The search is bounded at 300 ms and fails open; the `x-commons-context` response header says what happened (`memory=2; status=ok`). Set `memory.enabled: false` to turn it off; it is off by default when the catalog has no `fast`-tier model and no `memory.judge_model`.
 
+A memory already carried by an earlier turn of the same request is not injected again, and `memory.inject_budget_bytes` (default 32768) caps the bytes of memory items across the conversation's blocks: a turn over it gets no new memories (`status=budget`; in chat mode the block still carries the date), while the earlier blocks are re-inserted whole, so the cache prefix never changes.
+
 A memory is `active`, `scheduled` (a value dated in the future) or `superseded` (an old value, kept as its own row and restorable). A save never overwrites: a value that conflicts supersedes the old one, which stays readable. Whether two values are the same, a conflict or distinct is decided by the judge model (`memory.judge_model`); when it is unreachable the save still completes and never supersedes.
 
 ```bash

@@ -273,7 +273,7 @@ test("error_rate by owner counts refusal events in numerator and denominator", (
 test("turns, context items and flags", () => {
   const db = build();
   // turn starts with a status: a1 ok, a3 timeout, lc1 cached, ow1 empty → (timeout + error) / 4 = 0.25
-  expect(m(db, "context_status_split")).toEqual({ value: 0.25, groups: { ok: 0.25, cached: 0.25, empty: 0.25, timeout: 0.25, error: 0, skipped: 0 }, warn: true });
+  expect(m(db, "context_status_split")).toEqual({ value: 0.25, groups: { ok: 0.25, cached: 0.25, empty: 0.25, timeout: 0.25, error: 0, skipped: 0, budget: 0 }, warn: true });
   // fresh retrievals a1 (2 injected), ow1 (0) → 1
   expect(m(db, "injected_per_turn")).toEqual({ value: 1 });
   // a1's items: 1 of 3 below the floor
@@ -519,4 +519,8 @@ test("kept hours: the no-project set leaves out cv_side, cv_commons and cv_dashb
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("metrics: context_status_split groups include budget", () => {
+  expect(m(build(), "context_status_split").groups).toHaveProperty("budget", 0);
 });

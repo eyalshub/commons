@@ -268,7 +268,7 @@ test("conversation detail: turns → requests with route source, provider kind, 
   const withItems = rows.filter((r: Obj) => r.context_items.length);
   expect(withItems.length).toBeGreaterThan(0);
   for (const r of withItems) {
-    expect(r.context_status).toBe("ok");
+    expect(r.context_status).toBe(r.context_items.some((i: Obj) => i.injected) ? "ok" : "empty"); // M7 no-repeat: a repeated hit is an item with injected false on an empty turn
     for (const item of r.context_items) expect(item).toMatchObject({ memory_id: expect.stringMatching(/^mem_/), memory_title: expect.any(String), memory_deleted: false, rank: expect.any(Number), injected: expect.any(Boolean) });
   }
   expect(withItems.flatMap((r: Obj) => r.context_items.map((i: Obj) => i.memory_title))).toEqual(expect.arrayContaining(["Deploy target"]));
@@ -341,7 +341,7 @@ test("overview: every configured profile and agent side by side, empty ones too;
   const config = { ...c.config, clients: { librechat: {}, openwebui: {} } } as unknown as typeof c.config;
   const empty = q.overview(c.db, config, q.rangeWindow("7d", "UTC"));
   expect(Object.keys(empty.profiles).sort()).toEqual(["agent", "librechat", "openwebui"]);
-  expect(empty.profiles.openwebui).toEqual({ requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 });
+  expect(empty.profiles.openwebui).toEqual({ requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0, budget: 0 }, open_flags: 0 });
   // a librechat request recorded in cv_side (whose first writer was openwebui): the flag is librechat's
   const now = new Date().toISOString();
   c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_side', 'cv_side', 'other', ?, ?)").run(now, now);

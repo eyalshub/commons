@@ -1,7 +1,7 @@
 import { test, expect } from "vitest";
 import { openDb } from "../src/db.ts";
 import { MemoryStore } from "../src/memory/store.ts";
-import { dateHeader, todayIn } from "../src/time.ts";
+import { todayIn, weekdayOf } from "../src/time.ts";
 
 test("todayIn Asia/Jerusalem at 22:30 UTC is the next day; store insert defaults valid_from to that day", () => {
   const at = new Date("2026-10-21T22:30:00Z");
@@ -22,10 +22,12 @@ test("todayIn Asia/Jerusalem at 22:30 UTC is the next day; store insert defaults
 
 // --- M7 Task 6: the chat-mode date header ---------------------------------------------------------
 
-test("dateHeader: 2026-10-24T23:30:00Z in Asia/Jerusalem → { today '2026-10-25', weekday 'Sunday', timezone 'Asia/Jerusalem' }; in UTC → Saturday the 24th", () => {
+test("todayIn + weekdayOf: 2026-10-24T23:30:00Z in Asia/Jerusalem → today 2026-10-25, Sunday; in UTC → Saturday the 24th", () => {
   const at = new Date("2026-10-24T23:30:00Z");
-  expect(dateHeader("Asia/Jerusalem", at)).toEqual({ today: "2026-10-25", weekday: "Sunday", timezone: "Asia/Jerusalem" });
-  expect(dateHeader("UTC", at)).toEqual({ today: "2026-10-24", weekday: "Saturday", timezone: "UTC" });
-  expect(dateHeader("America/Los_Angeles", new Date("2026-10-26T03:00:00Z"))).toEqual({ today: "2026-10-25", weekday: "Sunday", timezone: "America/Los_Angeles" });
-  expect(dateHeader("UTC")).toMatchObject({ today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), weekday: expect.stringMatching(/day$/), timezone: "UTC" });
+  const il = todayIn("Asia/Jerusalem", at);
+  expect([il, weekdayOf(il)]).toEqual(["2026-10-25", "Sunday"]);
+  const utc = todayIn("UTC", at);
+  expect([utc, weekdayOf(utc)]).toEqual(["2026-10-24", "Saturday"]);
+  const la = todayIn("America/Los_Angeles", new Date("2026-10-26T03:00:00Z"));
+  expect([la, weekdayOf(la)]).toEqual(["2026-10-25", "Sunday"]);
 });

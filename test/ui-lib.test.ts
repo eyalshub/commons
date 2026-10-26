@@ -158,7 +158,7 @@ describe("page models", () => {
     expect(row("Context cached")).toEqual(["2 (100.0%)", "0", "0", "0"]);
     expect(row("Context timeout")).toEqual(["0", "0", "1 (25.0%)", "0"]);
     expect(row("Open flags")).toEqual(["0", "0", "2", "0"]);
-    expect(t.rows.map((r: any) => r.cells[0])).toEqual(["Requests", "Turns", "Cost", "Context ok", "Context cached", "Context empty", "Context timeout", "Context error", "Context skipped", "Open flags"]);
+    expect(t.rows.map((r: any) => r.cells[0])).toEqual(["Requests", "Turns", "Cost", "Context ok", "Context cached", "Context empty", "Context timeout", "Context error", "Context skipped", "Context budget", "Open flags"]);
   });
 
   test("metric tiles: value by unit, warning named in text, n/a with its reason", () => {

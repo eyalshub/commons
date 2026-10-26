@@ -97,7 +97,7 @@ test("simulateCache: warm prefix is read, new blocks are written, the last block
   expect(simulateCache(a, { ...b, model: "other" }).cache_read).toBe(warm.cache_read); // model is not a block; the mock keys prev by model
 });
 
-test("cache share with memory on equals memory off: seed 3 memories, replay the claude-code fixture twice; cache_read identical on every request except seq 2 and 7 (new person text); cache_read of seq 3 ≥ 0.9 × total input in both runs", async () => {
+test("cache share with memory on equals memory off: seed 3 memories, replay the claude-code fixture twice; cache_read identical on every request except seq 2 (seq 7 re-hits seq 2's memories: no-repeat, M7 Task 7); cache_read of seq 3 ≥ 0.9 × total input in both runs", async () => {
   const fixture = load("claude-code-loop.jsonl");
   const seed: MemoryInput[] = [
     { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
@@ -111,10 +111,10 @@ test("cache share with memory on equals memory off: seed 3 memories, replay the 
   const first = JSON.stringify(sonnet[0]!.body.messages[0]);
   expect(first).toContain("<commons_memory");
   for (const c of sonnet) expect(JSON.stringify(c.body.messages[0])).toBe(first);
-  expect(JSON.stringify(on.calls[6]!.body.messages.at(-1))).toContain("<commons_memory"); // turn B got its own block
+  expect(JSON.stringify(on.calls[6]!.body.messages.at(-1))).not.toContain("<commons_memory"); // turn B's hits are all in turn A's block, still in the body: no new block (no-repeat, M7 Task 7)
   for (const [i, line] of fixture.entries()) {
     const [a, b] = [off.rows[i]!, on.rows[i]!];
-    if (line.seq === 2 || line.seq === 7) {
+    if (line.seq === 2) {
       expect(b.usage_input).toBeGreaterThan(a.usage_input); // the new block rides in the newest message, uncached
       continue;
     }
@@ -126,7 +126,8 @@ test("cache share with memory on equals memory off: seed 3 memories, replay the 
     const seq3 = rows[2]!;
     expect(seq3.cache_read).toBeGreaterThanOrEqual(0.9 * (seq3.usage_input + seq3.cache_read + seq3.cache_write));
   }
-  expect(on.rows.filter((r) => JSON.parse(r.delta_json).context?.status === "ok").map((r) => r.seq)).toEqual([2, 7]);
+  expect(on.rows.filter((r) => JSON.parse(r.delta_json).context?.status === "ok").map((r) => r.seq)).toEqual([2]);
+  expect(on.rows.filter((r) => JSON.parse(r.delta_json).context?.status === "empty").map((r) => r.seq)).toContain(7); // seq 7: both hits already injected at seq 2
 });
 
 // --- translation (M5 Task 4): the claude-code fixture on openai-kind models -------------
@@ -157,7 +158,7 @@ test("claude-code fixture replayed on an openai-kind model: every call translate
   for (const t of toolCalls) expect(calls.some((c) => c.body.messages.some((m: Obj) => m.role === "tool" && m.tool_call_id === t.tool_use_id))).toBe(true);
 });
 
-test("translated replay: cache_read identical with memory on and off except at the two new person texts (Review Focus 1)", async () => {
+test("translated replay: cache_read identical with memory on and off except at seq 2 (seq 7 re-hits seq 2's memories: no-repeat, M7 Task 7; Review Focus 1)", async () => {
   const fixture = onOpenAI(load("claude-code-loop.jsonl"));
   const seed: MemoryInput[] = [
     { kind: "fact", title: "Deploy target", content: "rsync deploys ./build/ to deploy@host:/srv/site/", project: "sync-tools" },
@@ -174,7 +175,7 @@ test("translated replay: cache_read identical with memory on and off except at t
   for (const [i, line] of fixture.entries()) {
     const [a, b] = [off.rows[i]!, on.rows[i]!];
     if (a.error_json) continue;
-    if (line.seq === 2 || line.seq === 7) {
+    if (line.seq === 2) {
       expect(b.usage_input - b.cache_read).toBeGreaterThan(a.usage_input - a.cache_read); // the new block rides uncached
       continue;
     }
