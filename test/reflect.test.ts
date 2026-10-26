@@ -661,3 +661,30 @@ test("a parse failure on chunk 2 of 3 (after the nudge) loses that chunk's memor
   expect(r.conv()).toEqual({ reflected_through: 6, last_failure: "parse" });
   expect(titles(r)).toEqual(["Chunk 1", "Chunk 3"]);
 });
+
+test("review: a retryable save failure in chunk 1 then a parse failure in chunk 2 → failure save (not parse), watermark unchanged, not parked yet; the raw reply of chunk 2 still kept", async () => {
+  const s = setup();
+  for (let i = 1; i <= 4; i++) mediumTurn(s, i);
+  const r = reflector(s, [chunkReply(1), "no idea", "still no idea"]);
+  failInsert(r.memStore, "Chunk 1").error = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR" });
+  expect(await r.run()).toMatchObject({ from_turn: 1, to_turn: 4, turns: 4, attempts: 3, saved: 0, failed: 1, failure: "save", parse_ok: false });
+  expect(r.conv()).toEqual({ reflected_through: 0, last_failure: null }); // one save failure: the park streak is 1 of PARK_AFTER
+  expect(existsSync(join(r.failuresDir, `${CV}-1-c2.txt`))).toBe(true);
+  expect(titles(r)).toEqual([]);
+});
+
+test("review: a retryable save failure in chunk 2 then a call failure in chunk 3 → failure call, watermark at chunk 1's toTurn; the next pass re-asks chunk 2 and the lost memory is saved", async () => {
+  const s = setup();
+  for (let i = 1; i <= 6; i++) mediumTurn(s, i);
+  const r = reflector(s, [chunkReply(1), chunkReply(2), timeout()]);
+  const ctl = failInsert(r.memStore, "Chunk 2");
+  ctl.error = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR" });
+  expect(await r.run()).toMatchObject({ from_turn: 1, to_turn: 6, turns: 6, attempts: 3, saved: 1, failed: 1, failure: "call", parse_ok: true });
+  expect(r.conv()).toEqual({ reflected_through: 2, last_failure: null });
+  expect(r.codes("reflection.save_failed")).toHaveLength(1);
+  ctl.error = null;
+  r.next(chunkReply(2), chunkReply(3));
+  expect(await r.run()).toMatchObject({ from_turn: 3, to_turn: 6, saved: 2, failure: null });
+  expect(r.conv()).toEqual({ reflected_through: 6, last_failure: null });
+  expect(titles(r)).toEqual(["Chunk 1", "Chunk 2", "Chunk 3"]);
+});
