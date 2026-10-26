@@ -859,3 +859,21 @@ test("serve answers /health while the first discovery fetch hangs (a provider th
     hang.close();
   }
 });
+
+test("cli: eval-retrieval prints the summary and one line per missed case from a --set file with keyword search; exit 1 on a missing set file or no database, 2 on a stray argument", () => {
+  const dir = tmp();
+  memoryConfig(dir);
+  const a = idOf(add(dir, "--title", "deploy window", "--content", "deploys happen on Tuesdays", "--project", "shop").stdout);
+  const b = idOf(add(dir, "--title", "editor", "--content", "the team uses tabs", "--global").stdout);
+  const set = join(dir, "set.jsonl");
+  writeFileSync(set, [JSON.stringify({ query: "tuesdays", project: "shop", expect: [a], avoid: [b] }), JSON.stringify({ query: "tabs", project: null, expect: [a] })].join("\n"));
+  const r = run(dir, "eval-retrieval", "--set", set);
+  expect(r.status).toBe(0);
+  expect(r.stdout.trim().split("\n")).toEqual(["retrieval: 2 cases, recall 0.500, mrr 0.500, avoid 0.000, dup pairs 0", `${set}:2  missed ${a}`]);
+  expect(run(dir, "eval-retrieval").stdout).toBe("retrieval: 0 cases, recall 0.000, mrr 0.000, avoid 0.000, dup pairs 0\n"); // no flags, no set
+  expect(run(dir, "eval-retrieval", "--set", join(dir, "nope.jsonl")).status).toBe(1);
+  expect(run(dir, "eval-retrieval", "extra").status).toBe(2);
+  const empty = tmp();
+  memoryConfig(empty);
+  expect(run(empty, "eval-retrieval")).toMatchObject({ status: 1, stderr: expect.stringMatching(/^no recordings yet/) });
+});

@@ -14,7 +14,7 @@ import { requestEmbedOf, type ContextDeps } from "./context.ts";
 import { createDashboard } from "./dashboard/http.ts";
 import { startReader, warmUp } from "./dashboard/reader.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
-import { runEval } from "./eval.ts";
+import { retrievalEval, runEval } from "./eval.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
@@ -38,7 +38,8 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons memory delete <id> | restore <id> | move <id> (--project P | --global)
        commons reflect [--now <conversation>]
        commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
-       commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]`;
+       commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
+       commons eval-retrieval [--set path] [--config path]`;
 
 function parse() {
   try {
@@ -66,6 +67,7 @@ function parse() {
       "max-tokens": { type: "string" },
       status: { type: "string" },
       ids: { type: "string" },
+      set: { type: "string" },
     },
   });
   } catch {
@@ -479,5 +481,32 @@ async function evaluate(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate };
+/** `commons eval-retrieval`: recall, MRR, avoid rate and duplicate pairs of memory search over the retrieval flags and an optional JSON-lines set (M10 Stage 1); one line per missed or wrongly injected case. */
+async function evalRetrieval(): Promise<void> {
+  if (arg !== undefined) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true }); // the embedder is used only when its key is set, as the request path does
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
+  try {
+    const { db, store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const embedding = config.memory.embedding;
+    const own = { catalog: new Catalog(config), store: records, conversationId: COMMONS_CONVERSATION, log: sink.log };
+    const context: ContextDeps = {
+      db, store: new MemoryStore(db, (t) => records.mask(t), undefined, today(config)), limit: config.memory.inject_limit, budgetBytes: config.memory.inject_budget_bytes, timeoutMs: 300, log: sink.log,
+      embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config), timezone: config.timezone,
+    };
+    const r = await retrievalEval({ db, context }, { setPath: flags.set });
+    const f = (n: number) => n.toFixed(3);
+    console.log(`retrieval: ${r.cases} cases, recall ${f(r.recall)}, mrr ${f(r.mrr)}, avoid ${f(r.avoidRate)}, dup pairs ${r.dupPairs}`);
+    for (const c of r.perCase) {
+      const missed = c.expect.filter((id) => !c.got.includes(id));
+      const wrong = c.avoid.filter((id) => c.got.includes(id));
+      if (missed.length || wrong.length) console.log([c.source, missed.length ? `missed ${missed.join(",")}` : "", wrong.length ? `injected ${wrong.join(",")}` : ""].filter(Boolean).join("  "));
+    }
+  } catch (e) {
+    fail((e as Error).message); // an unreadable set file, a malformed line, a search timeout
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

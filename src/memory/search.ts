@@ -9,6 +9,8 @@ export type MemoryHit = MemoryRow & { score: number; cosine: number | null; keyw
 export const COSINE_FLOOR = 0.35;
 /** How many below-floor rows `withBelowFloor` returns after the hits (M6 D6). */
 export const BELOW_FLOOR_KEEP = 8;
+/** Two hits whose embeddings have at least this cosine are near-duplicates (M10 Stage 1: measured by eval-retrieval, dropped by search). */
+export const DUP_COSINE = 0.92;
 const VECTOR_WEIGHT = 0.7;
 const KEYWORD_WEIGHT = 0.3;
 

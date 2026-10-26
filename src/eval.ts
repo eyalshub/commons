@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { runCompare, type CompareDeps } from "./compare.ts";
 import { previewSearch, type ContextDeps } from "./context.ts";
@@ -7,6 +8,7 @@ import { rebuildClientBody } from "./dashboard/rebuild.ts";
 import { send } from "./llm.ts";
 import { JSON_ONLY_NUDGE, reflectionPrompt } from "./memory/prompts.ts";
 import { buildTranscript, parseReflection, type Parsed, type ReflectDeps } from "./memory/reflect.ts";
+import { cosine, DUP_COSINE, type MemoryHit } from "./memory/search.ts";
 import type { MemoryRow } from "./memory/store.ts";
 
 export type EvalDeps = { db: DatabaseSync; context: ContextDeps; reflect: ReflectDeps; compare: CompareDeps; runId: string };
@@ -49,22 +51,86 @@ export async function dryRun(deps: ReflectDeps, conversationId: string, range: {
   };
 }
 
+/** The query retrieval ran for a request: the turn's stored (already masked) text and the conversation's project; a reason when it opened no turn. */
+function turnQuery(db: DatabaseSync, requestId: string): { text: string; project: string | null } | { reason: string } {
+  const r = db.prepare("select r.delta_json, c.project from requests r join conversations c on c.id = r.conversation_id where r.id = ?").get(requestId) as { delta_json: string | null; project: string | null } | undefined;
+  if (!r) return { reason: `request ${requestId} not found` };
+  const delta = parseJson(r.delta_json) as { kind?: string; text?: string } | null;
+  if (delta?.kind !== "user_text" || typeof delta.text !== "string") return { reason: "the request does not open a turn: no retrieval ran for it" };
+  return { text: delta.text, project: r.project };
+}
+
+/** The hits the request path would inject for a query: previewSearch without its below-floor rows. */
+const injectedHits = async (context: ContextDeps, q: { text: string; project: string | null; alreadyMasked: boolean }): Promise<MemoryHit[]> => (await previewSearch(context, q)).filter((h) => !h.belowFloor);
+
 /** missed_memory: the ref is injected now; wrong_memory_injected: it is not. Preview search on the stored, already masked turn text. */
 async function retrieval(deps: EvalDeps, a: Annotation, requestId: string, base: Detail): Promise<Outcome> {
   if (!a.ref_id) return na(a.label, `${a.label} names its memory in ref_id; this flag has none`);
-  const r = deps.db.prepare("select r.delta_json, c.project from requests r join conversations c on c.id = r.conversation_id where r.id = ?").get(requestId) as { delta_json: string | null; project: string | null } | undefined;
-  if (!r) return na(a.label, `request ${requestId} not found`);
-  const delta = parseJson(r.delta_json) as { kind?: string; text?: string } | null;
-  if (delta?.kind !== "user_text" || typeof delta.text !== "string") return na(a.label, "the request does not open a turn: no retrieval ran for it");
+  const q = turnQuery(deps.db, requestId);
+  if ("reason" in q) return na(a.label, q.reason);
   const detail = { ...base, ref_id: a.ref_id, embedder: deps.context.embedOf !== null };
   let injected: string[];
   try {
-    injected = (await previewSearch(deps.context, { text: delta.text, project: r.project, alreadyMasked: true })).filter((h) => !h.belowFloor).map((h) => h.id);
+    injected = (await injectedHits(deps.context, { ...q, alreadyMasked: true })).map((h) => h.id);
   } catch (e) {
     return { passed: null, detail: { ...detail, reason: messageOf(e) } }; // a timeout is inconclusive, never a pass
   }
   const isIn = injected.includes(a.ref_id);
   return { passed: (a.label === "missed_memory" ? isIn : !isIn) ? 1 : 0, detail: { ...detail, injected } };
+}
+
+export type RetrievalReport = { cases: number; recall: number; mrr: number; avoidRate: number; dupPairs: number; perCase: { source: string; expect: string[]; avoid: string[]; got: string[] }[] };
+type RetrievalCase = { source: string; text: string; project: string | null; alreadyMasked: boolean; expect: string[]; avoid: string[] };
+
+/**
+ * M10 Stage 1: recall (share of expected ids injected), MRR (1 / position of the first expected id, 0 when absent), avoid rate (share of
+ * avoid ids injected) and near-duplicate pairs (injected hits of one case with cosine ≥ DUP_COSINE) of memory search. Cases: every
+ * missed_memory (→ expect) and wrong_memory_injected (→ avoid) annotation with a ref_id and a turn text, queried as `retrieval` does, plus
+ * the JSON-lines set at `setPath` ({ query, project, expect?, avoid? }), embedded like a request. Writes nothing but previewSearch's own-call rows.
+ */
+export async function retrievalEval(deps: { db: DatabaseSync; context: ContextDeps }, opts: { setPath?: string }): Promise<RetrievalReport> {
+  const cases: RetrievalCase[] = [];
+  const flagged = deps.db.prepare("select * from annotations where label in ('missed_memory', 'wrong_memory_injected') and ref_id is not null order by created_at, id").all() as Annotation[];
+  for (const a of flagged) {
+    const requestId = requestOf(deps.db, a);
+    const q = requestId ? turnQuery(deps.db, requestId) : null;
+    if (!q || "reason" in q) continue; // no turn text: `commons eval` reports it n/a; there is no retrieval to measure
+    cases.push({ source: a.id, ...q, alreadyMasked: true, expect: a.label === "missed_memory" ? [a.ref_id!] : [], avoid: a.label === "wrong_memory_injected" ? [a.ref_id!] : [] });
+  }
+  if (opts.setPath) {
+    const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+    readFileSync(opts.setPath, "utf8").split("\n").forEach((line, i) => {
+      if (!line.trim()) return;
+      const c = JSON.parse(line) as { query?: unknown; project?: unknown; expect?: unknown; avoid?: unknown };
+      if (typeof c.query !== "string" || (c.project !== null && typeof c.project !== "string")) throw new Error(`${opts.setPath}:${i + 1}: a set line is {"query": string, "project": string | null, "expect"?: string[], "avoid"?: string[]}`);
+      cases.push({ source: `${opts.setPath}:${i + 1}`, text: c.query, project: c.project, alreadyMasked: false, expect: ids(c.expect), avoid: ids(c.avoid) });
+    });
+  }
+  let expectIds = 0, expectHit = 0, mrrSum = 0, mrrCases = 0, avoidIds = 0, avoidHit = 0, dupPairs = 0;
+  const perCase: RetrievalReport["perCase"] = [];
+  for (const c of cases) {
+    const hits = await injectedHits(deps.context, c);
+    const got = hits.map((h) => h.id);
+    if (c.expect.length) {
+      expectIds += c.expect.length;
+      expectHit += c.expect.filter((id) => got.includes(id)).length;
+      const first = got.findIndex((id) => c.expect.includes(id));
+      mrrSum += first < 0 ? 0 : 1 / (first + 1);
+      mrrCases++;
+    }
+    if (c.avoid.length) {
+      avoidIds += c.avoid.length;
+      avoidHit += c.avoid.filter((id) => got.includes(id)).length;
+    }
+    for (let i = 0; i < hits.length; i++)
+      for (let j = i + 1; j < hits.length; j++) {
+        const a = hits[i]!.embedding, b = hits[j]!.embedding;
+        if (a && b && a.length === b.length && cosine(a, b) >= DUP_COSINE) dupPairs++;
+      }
+    perCase.push({ source: c.source, expect: c.expect, avoid: c.avoid, got });
+  }
+  const share = (n: number, d: number) => (d ? n / d : 0);
+  return { cases: cases.length, recall: share(expectHit, expectIds), mrr: share(mrrSum, mrrCases), avoidRate: share(avoidHit, avoidIds), dupPairs, perCase };
 }
 
 /** The flagged memory: the live row, else the row its last delete removed. */

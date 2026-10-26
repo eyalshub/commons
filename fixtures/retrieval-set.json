@@ -1,0 +1,37 @@
+{
+  "memories": [
+    { "kind": "fact", "title": "Build server", "content": "builds run on host alpha", "project": "p-basic", "vector": [1, 0, 0, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Coffee machine", "content": "espresso beans live in drawer two", "project": "p-basic", "vector": [0, 1, 0, 0, 0, 0, 0, 0] },
+    { "kind": "procedure", "title": "On-call rota", "content": "pager rotates every monday", "project": "p-basic", "vector": [0, 0, 1, 0, 0, 0, 0, 0] },
+    { "kind": "preference", "title": "Editor tabs", "content": "indent with tabs", "project": null, "vector": [0, 0, 0, 0, 0, 0, 0, 1] },
+
+    { "kind": "fact", "title": "Deploy window", "content": "deploys ship at noon", "project": "p-dup", "vector": [1, 0.1, 0, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Deploy window", "content": "deploys ship at twelve", "project": "p-dup", "vector": [1, 0, 0.1, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Deploy hour", "content": "shipping happens at noon", "project": "p-dup", "vector": [1, 0.1, 0.1, 0, 0, 0, 0, 0] },
+    { "kind": "procedure", "title": "Rollback steps", "content": "revert via the previous tag", "project": "p-dup", "vector": [0.8, 0, 0, 0.6, 0, 0, 0, 0] },
+
+    { "kind": "fact", "title": "Alpha cluster", "content": "the cluster alpha serves staging", "project": "p-rare", "vector": [0.85, 0.527, 0, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Beta cluster", "content": "the cluster beta serves canary", "project": "p-rare", "vector": [0.7, 0, 0.714, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Gamma cluster", "content": "the cluster gamma serves archives", "project": "p-rare", "vector": [0.41, 0, 0, 0.912, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "Quorvex host", "content": "quorvex hosts metrics", "project": "p-rare", "vector": [0.4, 0, 0, 0, 0.917, 0, 0, 0] },
+
+    { "kind": "procedure", "title": "Go-live checklist", "content": "verify dns, smoke test, announce", "project": "p-common", "vector": [0.9, 0.436, 0, 0, 0, 0, 0, 0] },
+    { "kind": "contact", "title": "Go-live owner", "content": "release manager signs off the go-live day", "project": "p-common", "vector": [0.5, 0, 0.866, 0, 0, 0, 0, 0] },
+    { "kind": "fact", "title": "The gate", "content": "the gate the key", "project": "p-common", "vector": [0.1, 0, 0, 0, 0, 0.995, 0, 0] },
+    { "kind": "fact", "title": "The lock", "content": "the lock the chain", "project": "p-common", "vector": [0, 0, 0, 0, 0, 0, 1, 0] }
+  ],
+  "cases": [
+    { "query": "which box compiles releases", "vector": [1, 0, 0, 0, 0, 0, 0, 0], "project": "p-basic", "expect": ["Build server"] },
+    { "query": "where is caffeine kept", "vector": [0, 1, 0, 0, 0, 0, 0, 0], "project": "p-basic", "expect": ["Coffee machine"] },
+    { "query": "who carries beeper tonight", "vector": [0, 0, 1, 0, 0, 0, 0, 0], "project": "p-basic", "expect": ["On-call rota"], "avoid": ["Coffee machine"] },
+    { "query": "spaces or tabulators", "vector": [0, 0, 0, 0, 0, 0, 0, 1], "project": "p-basic", "expect": ["Editor tabs"] },
+    { "query": "indentation style", "vector": [0, 0, 0, 0, 0, 0, 0, 1], "project": null, "expect": ["Editor tabs"], "avoid": ["Build server"] },
+    { "query": "compiler and caffeine", "vector": [1, 1, 0, 0, 0, 0, 0, 0], "project": "p-basic", "expect": ["Build server", "Coffee machine"] },
+    { "query": "weekend beeper duty", "vector": [0, 0, 0, 0, 1, 0, 0, 0], "project": "p-basic", "avoid": ["On-call rota"] },
+    { "query": "release box", "vector": [1, 0, 0, 0, 0, 0, 0, 0], "project": "p-basic" },
+    { "query": "pager schedule", "vector": [0, 0, 0, 0, 0, 1, 0, 0], "project": "p-basic", "expect": ["On-call rota"] },
+    { "query": "when do releases go out", "vector": [1, 0, 0, 0, 0, 0, 0, 0], "project": "p-dup", "expect": ["Rollback steps"] },
+    { "query": "where does the quorvex run", "vector": [1, 0, 0, 0, 0, 0, 0, 0], "project": "p-rare", "expect": ["Quorvex host"] },
+    { "query": "who approves the launch", "vector": [1, 0, 0, 0, 0, 0, 0, 0], "project": "p-common", "expect": ["Go-live checklist"] }
+  ]
+}
