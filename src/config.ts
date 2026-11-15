@@ -38,9 +38,12 @@ export type Config = {
   discovery: { refresh_hours: number }; // default 6 (M6.5)
   routing: { fallback: boolean }; // default true (M7 D2): one fallback on the tier of an alias with `pick`
   tools: ToolsConfig; // default enabled false (M7.5 D2)
+  backup?: BackupConfig; // M10.5: always set by loadConfig; absent means off
   spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
 };
 /** M10.5 §2.2: USD per local day over every request except dashboard actions; `false` in YAML (null here) turns a level off. */
+/** M10.5 §4.2: serve writes one copy of commons.db a day into `dir` and keeps the newest `keep`; off when dir is null. */
+export type BackupConfig = { dir: string | null; keep: number };
 export type SpendConfig = { warn_usd: number | null; hard_usd: number | null };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
 export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
@@ -125,6 +128,7 @@ const schema = z
       .object({ warn_usd: usdOrOff.default(1), hard_usd: usdOrOff.default(3) })
       .refine((s) => s.hard_usd === null || s.warn_usd === null || s.hard_usd >= s.warn_usd, { message: "must be at least spend.warn_usd", path: ["hard_usd"] })
       .default({}),
+    backup: z.object({ dir: z.string().min(1).optional().transform((d) => d ?? null), keep: z.number().int().min(1).default(7) }).default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
     routing: z.object({ fallback: z.boolean().default(true) }).default({}),
     tools: z
@@ -195,6 +199,9 @@ function expand(v: unknown, env: NodeJS.ProcessEnv, path: string, allowMissing: 
   return v;
 }
 
+/** `~` or `~/…` is the home folder (data_dir, backup.dir). */
+const home = (p: string) => (p === "~" || /^~[\\/]/.test(p) ? join(homedir(), p.slice(2)) : p);
+
 /** `allowMissingKeys` leaves an unset `$NAME` as "" (read-only commands that never call a provider). */
 export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, opts: { allowMissingKeys?: boolean } = {}): Config {
   let text: string;
@@ -216,8 +223,8 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
   const config = result.data as Config; // superRefine filled memory.judge_model and reflection_model
   for (const kind of KINDS)
     config.defaults[kind] ??= Object.keys(config.providers).find((n) => config.providers[n].kind === kind);
-  if (config.data_dir === "~" || /^~[\\/]/.test(config.data_dir))
-    config.data_dir = join(homedir(), config.data_dir.slice(2));
+  config.data_dir = home(config.data_dir);
+  if (config.backup?.dir) config.backup.dir = home(config.backup.dir);
   // the masker replaces every literal occurrence of a token, so a short one ("chat") would mask ordinary words; "" only from an unset $NAME in a read-only command
   for (const [name, p] of Object.entries(config.clients))
     if (p.token.length < 16 && !(opts.allowMissingKeys && p.token === "")) throw new ConfigError(`clients.${name}.token: must be at least 16 characters`);
@@ -262,6 +269,15 @@ memory:
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
   withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]   # results reflection never reads; exact names; [] to turn off
+  skip_projects: []            # projects never reflected (smokes, tests), e.g. [model-trial]
+
+spend:                    # USD per local day over every request except dashboard actions
+  warn_usd: 1             # one spend.warn event a day and a red Overview line; false = off
+  hard_usd: 3             # new requests refused (403 spend_cap) until "Allow more today" or tomorrow; false = no limit
+
+backup:
+  # dir: ~/commons-backups/db   # serve writes commons-<day>.db here daily; off while unset
+  keep: 7
 
 trajectory:
   store_bodies: full      # full | delta | none

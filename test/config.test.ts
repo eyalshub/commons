@@ -249,3 +249,9 @@ test("config: tools defaults; memory.withheld_tools default includes reach_read,
     expect(() => loadConfig(file, { A: "k" })).toThrow(new RegExp(`^tools\.reach\.${bad.split(":")[0]}: `));
   }
 });
+
+test("config backup: off by default, keep 7; ~ in dir is the home folder (M10.5 §4.2)", () => {
+  expect(loadConfig(write(base), { A: "k" }).backup).toEqual({ dir: null, keep: 7 });
+  expect(loadConfig(write(base + "backup: { dir: ~/commons-backups/db, keep: 3 }\n"), { A: "k" }).backup).toEqual({ dir: join(homedir(), "commons-backups/db"), keep: 3 });
+  expect(() => loadConfig(write(base + "backup: { keep: 0 }\n"), { A: "k" })).toThrow(/backup\.keep/);
+});

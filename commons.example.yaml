@@ -31,6 +31,15 @@ memory:
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
   withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]   # results reflection never reads; exact names; [] to turn off
+  skip_projects: []            # projects never reflected (smokes, tests), e.g. [model-trial]
+
+spend:                    # USD per local day over every request except dashboard actions
+  warn_usd: 1             # one spend.warn event a day and a red Overview line; false = off
+  hard_usd: 3             # new requests refused (403 spend_cap) until "Allow more today" or tomorrow; false = no limit
+
+backup:
+  # dir: ~/commons-backups/db   # serve writes commons-<day>.db here daily; off while unset
+  keep: 7
 
 trajectory:
   store_bodies: full      # full | delta | none

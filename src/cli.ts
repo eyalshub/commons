@@ -28,6 +28,7 @@ import { ownSecrets } from "./profiles.ts";
 import { RecordStore, type TypedError } from "./record.ts";
 import { startRun } from "./runs.ts";
 import { Cooldowns } from "./fallback.ts";
+import { backupDb } from "./backup.ts";
 import { createServer, type ServerDeps } from "./server.ts";
 import { createTools, execFileRunner } from "./tools.ts";
 import { todayIn } from "./time.ts";
@@ -170,6 +171,17 @@ function serve(): void {
   server.listen(config.port, "127.0.0.1", () => { // loopback only: the provider keys sit behind this port
     if (worker) handle = startWorker(worker);
     discovery.start();
+    // M10.5 §4.2: today's backup at start, then an hourly check (a no-op once today's copy exists); a failure never stops serve
+    const { dir: backupDir, keep } = config.backup ?? { dir: null, keep: 7 };
+    if (backupDir) {
+      const backupOnce = () =>
+        backupDb(db, backupDir, keep, todayIn(config.timezone)).then(
+          (path) => path && console.log(`backup ${path}`),
+          (e: unknown) => log({ code: "backup.failed", owner: "commons", retry: "unknown", message: e instanceof Error ? e.message : String(e) }),
+        );
+      void backupOnce();
+      setInterval(backupOnce, 3_600_000).unref();
+    }
     const port = (server.address() as AddressInfo).port;
     // the dashboard lives on this listener only (§10.1); its Host check needs the bound port
     deps.dashboard = createDashboard({
