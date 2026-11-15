@@ -29,6 +29,7 @@ import { RecordStore, type TypedError } from "./record.ts";
 import { startRun } from "./runs.ts";
 import { Cooldowns } from "./fallback.ts";
 import { createServer, type ServerDeps } from "./server.ts";
+import { createTools, execFileRunner } from "./tools.ts";
 import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
 
@@ -155,6 +156,8 @@ function serve(): void {
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   };
+  // /tools (M7.5 §6): only when opted in, so an install that never asked runs no program on a request
+  if (config.tools.reach.enabled) deps.tools = createTools({ config, event: sink.event, run: execFileRunner(config.tools.reach.command) });
   const server = createServer(deps);
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (§4)
@@ -179,6 +182,7 @@ function serve(): void {
         `name the project once per repository, in .claude/settings.json:\n  { "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }\n` +
         `dashboard (a one-time link; commons dashboard prints a fresh one):\n  ${dashboardUrl(port, deps.dashboard.oneTimeToken())}`,
     );
+    void deps.tools?.probe().then(console.log); // one offline `agent-reach doctor`: the version, or NOT found
   });
 }
 

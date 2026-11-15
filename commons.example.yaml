@@ -30,7 +30,7 @@ memory:
   max_memories_per_pass: 5
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
-  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]   # results reflection never reads; exact names; [] to turn off
+  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]   # results reflection never reads; exact names; [] to turn off
 
 trajectory:
   store_bodies: full      # full | delta | none
@@ -38,3 +38,11 @@ trajectory:
 
 routing:
   fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
+
+tools:
+  reach:
+    enabled: false          # true mounts /tools; needs agent-reach on PATH (uv tool install …; agent-reach setup)
+    command: agent-reach    # or a full path
+    timeout_s: 60
+    max_chars: 20000        # per item text in a response
+    concurrency: 4

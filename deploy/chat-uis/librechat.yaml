@@ -1,5 +1,8 @@
 version: 1.2.1
 cache: true
+actions:
+  allowedDomains:
+    - "host.docker.internal"   # M7.5: agent Actions may call the Commons tool server
 endpoints:
   custom:
     - name: "Commons"

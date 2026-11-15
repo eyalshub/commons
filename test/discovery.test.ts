@@ -41,6 +41,7 @@ const config = (dir: string, over: Partial<Config> = {}): Config => ({
   clients: {}, require_token: false, timezone: "UTC", listen_extra: [], dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
   discovery: { refresh_hours: 6 },
   routing: { fallback: true },
+  tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 } },
   ...over,
 });
 

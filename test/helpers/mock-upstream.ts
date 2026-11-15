@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Catalog, type DiscoveredSource } from "../../src/catalog.ts";
-import type { Config, ModelEntry } from "../../src/config.ts";
+import type { Config, ModelEntry, ToolsConfig } from "../../src/config.ts";
 import { openDb } from "../../src/db.ts";
 import { createDashboard, type Dashboard } from "../../src/dashboard/http.ts";
 import { startReader, warmUp, type Reader } from "../../src/dashboard/reader.ts";
@@ -19,6 +19,7 @@ import { ownSecrets } from "../../src/profiles.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
 import { startRun } from "../../src/runs.ts";
 import { createServer, type ServerDeps } from "../../src/server.ts";
+import { createTools, type Runner } from "../../src/tools.ts";
 import { TurnTracker } from "../../src/turns.ts";
 import { simulateCache, type FixtureLine } from "./replay.ts";
 
@@ -167,6 +168,8 @@ export async function startCommons(
     routing?: Config["routing"]; // M7: default { fallback: true }
     cooldowns?: Cooldowns; // M7: the test's own, pre-cooled
     hookWorker?: ServerDeps["worker"]; // M7 Task 8: the SessionEnd hook's worker handle (a fake in tests)
+    tools?: Partial<ToolsConfig["reach"]>; // M7.5: merged over the defaults; enabled true mounts /tools as serve does
+    runner?: Runner; // M7.5: the fake subprocess runner
   } = {},
 ) {
   const mock = await startMockUpstream(fixture, opts);
@@ -192,6 +195,7 @@ export async function startCommons(
     dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
     discovery: { refresh_hours: 6 },
     routing: opts.routing ?? { fallback: true },
+    tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4, ...opts.tools } },
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");
@@ -205,6 +209,7 @@ export async function startCommons(
 ${m.content}`) : null);
   const context = { db, store: memories, embedOf, limit: config.memory.inject_limit, budgetBytes: config.memory.inject_budget_bytes, timeoutMs: 300, today: () => "2026-10-21", timezone: config.timezone, log: (e: TypedError) => logs.push(e) };
   const deps: ServerDeps = { config, catalog: new Catalog(config, opts.discovered), runId: run.id, store, turns: new TurnTracker(store), context, log: (e, ids) => { logs.push(e); sink.log(e, ids); }, event: sink.event, onRequest: opts.onRequest, ...(opts.cooldowns ? { cooldowns: opts.cooldowns } : {}), ...(opts.hookWorker ? { worker: opts.hookWorker } : {}) };
+  if (config.tools.reach.enabled) deps.tools = createTools({ config, event: sink.event, ...(opts.runner ? { run: opts.runner } : {}) });
   const server = createServer(deps);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

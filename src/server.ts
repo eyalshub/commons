@@ -12,6 +12,7 @@ import { forward } from "./forward.ts";
 import { conversationIdOf, firstPersonText, identify, type Identity } from "./identity.ts";
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
+import { TOOLS_PREFIX, type Tools } from "./tools.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { addRunPrice } from "./runs.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
@@ -22,6 +23,7 @@ export type ServerDeps = {
   event?: (e: EventInput) => void; // refusals before any row (M6 Task 2)
   onRequest?: (status: number, rec: RequestRecord) => void;
   dashboard?: Dashboard; // /_commons/, mounted only by serve on its 127.0.0.1 listener (M6 §10.1)
+  tools?: Tools; // /tools, mounted by serve when tools.reach.enabled (M7.5 §6)
   runId?: string; // the engine run whose price snapshot gains each used discovered price (M6.5 C3)
   cooldowns?: Cooldowns; // M7: the per-model cooldown; serve builds one, tests pass their own
   worker?: { request(conversationId: string): boolean }; // M7 §10: the reflection worker's handle for the SessionEnd hook
@@ -330,13 +332,14 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   if (captured.parseFault) log(captured.parseFault, ids);
 }
 
-/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; each /v1 route also under /p/<provider>; /_commons/ when deps.dashboard is set. Not listening yet. */
+/** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; each /v1 route also under /p/<provider>; /_commons/ when deps.dashboard is set; /tools when deps.tools is set. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
   const log = deps.log ?? defaultLog;
   return createHttpServer((req, res) => {
     // read per request, so serve can attach the dashboard once it knows its port; every other path is the gateway, unchanged
-    const dashboard = deps.dashboard && (req.url ?? "").startsWith("/_commons") ? deps.dashboard : undefined;
-    (dashboard ? dashboard.handle(req, res).then((done) => (done ? undefined : handle(deps, log, req, res))) : handle(deps, log, req, res)).catch((e) => {
+    const url = req.url ?? "";
+    const sub = deps.tools && url.startsWith(TOOLS_PREFIX) ? deps.tools : deps.dashboard && url.startsWith("/_commons") ? deps.dashboard : undefined;
+    (sub ? sub.handle(req, res).then((done) => (done ? undefined : handle(deps, log, req, res))) : handle(deps, log, req, res)).catch((e) => {
       const err = typed(e, "server.internal");
       log(err);
       if (err.code === "client.aborted") return; // nobody is listening

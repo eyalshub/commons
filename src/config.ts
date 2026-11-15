@@ -19,6 +19,7 @@ export type MemoryConfig = {
   inject_budget_bytes: number; // M7: bytes of memory items a conversation may carry; default 32768
   withheld_tools: string[]; // M7: tool names whose results reflection never sees; exact, case-sensitive; [] turns it off
 };
+export type ToolsConfig = { reach: { enabled: boolean; command: string; timeout_s: number; max_chars: number; concurrency: number } }; // M7.5: /tools, agent-reach subprocesses
 export type Config = {
   port: number;
   data_dir: string;
@@ -35,6 +36,7 @@ export type Config = {
   dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
   discovery: { refresh_hours: number }; // default 6 (M6.5)
   routing: { fallback: boolean }; // default true (M7 D2): one fallback on the tier of an alias with `pick`
+  tools: ToolsConfig; // default enabled false (M7.5 D2)
 };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
 export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
@@ -83,7 +85,7 @@ const schema = z
         max_memories_per_pass: z.number().int().positive().default(5),
         inject_limit: z.number().int().positive().default(5),
         inject_budget_bytes: z.number().int().positive().default(32768),
-        withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch"]),
+        withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]),
       })
       .default({}),
     trajectory: z
@@ -113,6 +115,19 @@ const schema = z
       .default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
     routing: z.object({ fallback: z.boolean().default(true) }).default({}),
+    tools: z
+      .object({
+        reach: z
+          .object({
+            enabled: z.boolean().default(false),
+            command: z.string().min(1).default("agent-reach"),
+            timeout_s: z.number().int().min(1).default(60),
+            max_chars: z.number().int().min(100).default(20000),
+            concurrency: z.number().int().min(1).max(32).default(4),
+          })
+          .default({}),
+      })
+      .default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>
@@ -234,7 +249,7 @@ memory:
   max_memories_per_pass: 5
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
-  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch]   # results reflection never reads; exact names; [] to turn off
+  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]   # results reflection never reads; exact names; [] to turn off
 
 trajectory:
   store_bodies: full      # full | delta | none
@@ -242,5 +257,13 @@ trajectory:
 
 routing:
   fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
+
+tools:
+  reach:
+    enabled: false          # true mounts /tools; needs agent-reach on PATH (uv tool install …; agent-reach setup)
+    command: agent-reach    # or a full path
+    timeout_s: 60
+    max_chars: 20000        # per item text in a response
+    concurrency: 4
 `;
 }

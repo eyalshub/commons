@@ -52,3 +52,12 @@ The compose file also runs SearXNG, a local metasearch engine with no API key (`
 - **Open WebUI** is set in the UI: Admin Settings → Web Search → on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`. The globe button under the chat input turns search on for a chat.
 
 Check it answers: `curl "http://127.0.0.1:8888/search?q=test&format=json"` returns JSON (a 403 means `formats` lacks `json`). Google may rate-limit the container after many queries; the other engines keep answering. The main README's web-search sections say how the results are recorded and kept out of reflection.
+
+## Tools from Commons
+
+With `tools.reach.enabled: true` in `commons.yaml` (main README, "Tools: agent-reach through Commons"), Commons serves `reach_read`, `reach_search` and `reach_subtitle` at `http://host.docker.internal:4000/tools/openapi.json`. Register that URL once per UI; every model in that UI then has the tools.
+
+- **Open WebUI**: לוח ניהול → הגדרות → אינטגרציות → שרתי כלים חיצוניים (Admin Panel → Settings → Integrations → External Tool Servers) → add: URL `http://host.docker.internal:4000/tools/openapi.json` (the spec URL, exactly: its loader fetches the URL given), auth **Bearer**, key = the value of `COMMONS_OPENWEBUI_TOKEN`. Save; the three tools appear in every chat's tool list (the wrench under the input), no model setting involved. Nothing in the `docker run` line changes.
+- **LibreChat**: `librechat.yaml` has `actions.allowedDomains: [host.docker.internal]`. On an agent of the Commons endpoint: Actions → create → import the same URL (or paste the document), authentication **API Key**, key = the value of `COMMONS_LIBRECHAT_TOKEN`, sent as `Authorization: Bearer <key>`. LibreChat reads the document's `servers[0].url`, which Commons builds from the request's Host header, so the Action calls back the address it fetched from. The recorded tool name is still to be captured from a `tool_calls` row after LibreChat's move onto this compose file; until then it is not in `memory.withheld_tools`.
+
+A call without a profile token is a 401 whatever `require_token` says.

@@ -52,16 +52,17 @@ export function compile(routes: Route[]) {
     .sort((a, b) => a.names.length - b.names.length);
 }
 
-function readJson(req: IncomingMessage): Promise<unknown> {
+/** The JSON body, at most `limit` bytes; 413 over it, 400 when it does not parse; undefined for an empty body. */
+export function readJson(req: IncomingMessage, limit = BODY_LIMIT): Promise<unknown> {
   return new Promise((ok, fail) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (c: Buffer) => {
       size += c.length;
-      if (size <= BODY_LIMIT) chunks.push(c);
+      if (size <= limit) chunks.push(c);
     });
     req.on("end", () => {
-      if (size > BODY_LIMIT) return fail(new ApiError(413, `body is over ${BODY_LIMIT} bytes`));
+      if (size > limit) return fail(new ApiError(413, `body is over ${limit} bytes`));
       const text = Buffer.concat(chunks).toString();
       try {
         ok(text ? JSON.parse(text) : undefined);
