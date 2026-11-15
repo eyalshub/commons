@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Catalog, type Format } from "../catalog.ts";
 import type { Config } from "../config.ts";
+import type { EventInput } from "../events.ts";
 import { priceRequests, type PricedRow } from "../cost.ts";
 import { todayIn } from "../time.ts";
 
@@ -82,4 +83,38 @@ export function checkSpend(db: DatabaseSync, config: Config, estimateUsd: number
   const spent = spentToday(db, config.timezone, now);
   const cap = config.dashboard.daily_spend_cap_usd;
   return spent + estimateUsd > cap ? { ok: false, spent, cap } : { ok: true };
+}
+
+/** Today's priced cost in `timeZone` of every row except dashboard own calls (M11 §6.4 / M10.5 §2.1); a row with an unknown price counts 0. */
+export function spentTodayAll(db: DatabaseSync, timeZone: string, now: Date = new Date()): number {
+  const today = todayIn(timeZone, now);
+  const rows = db
+    .prepare(
+      `select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS}
+       where r.at >= ? and r.at < ? and coalesce(r.purpose, '') not like '${DASHBOARD_PURPOSE}%' and r.conversation_id != ?`,
+    )
+    .all(dayStart(today, timeZone), dayStart(addDays(today, 1), timeZone), DASHBOARD_CONVERSATION) as PricedRow[];
+  const priced = priceRequests(rows, SNAPSHOT_ONLY);
+  return priced.agent + priced.side + priced.overhead;
+}
+
+/** The event a user's "allow more today" writes (M10.5 §2.3): each one raises that local day's limit by its `usd`. */
+export const SPEND_ALLOWED = "spend.allowed";
+
+export type SpendLimit = { day: string; spent: number; warn_usd: number | null; hard_usd: number | null; allowed_usd: number; limit_usd: number | null };
+
+/** Today's spend against `spend.warn_usd` and the day's limit: `hard_usd` plus today's allowances (null = no limit). */
+export function spendLimit(db: DatabaseSync, config: Config, now: Date = new Date()): SpendLimit {
+  const tz = config.timezone;
+  const day = todayIn(tz, now);
+  const { warn_usd, hard_usd } = config.spend ?? { warn_usd: null, hard_usd: null };
+  const { allowed } = db
+    .prepare("select coalesce(sum(json_extract(json, '$.usd')), 0) as allowed from events where code = ? and json_extract(json, '$.day') = ?")
+    .get(SPEND_ALLOWED, day) as { allowed: number }; // by the day the user allowed it for, not by the row's time
+  return { day, spent: spentTodayAll(db, tz, now), warn_usd, hard_usd, allowed_usd: allowed, limit_usd: hard_usd === null ? null : hard_usd + allowed };
+}
+
+/** The user's approval to spend `usd` more today. */
+export function allowSpend(config: Config, usd: number, event: (e: EventInput) => void, now: Date = new Date()): void {
+  event({ kind: "maintenance", code: SPEND_ALLOWED, owner: "user", json: { usd, day: todayIn(config.timezone, now) } });
 }

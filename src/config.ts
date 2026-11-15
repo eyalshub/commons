@@ -37,7 +37,10 @@ export type Config = {
   discovery: { refresh_hours: number }; // default 6 (M6.5)
   routing: { fallback: boolean }; // default true (M7 D2): one fallback on the tier of an alias with `pick`
   tools: ToolsConfig; // default enabled false (M7.5 D2)
+  spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
 };
+/** M10.5 §2.2: USD per local day over every request except dashboard actions; `false` in YAML (null here) turns a level off. */
+export type SpendConfig = { warn_usd: number | null; hard_usd: number | null };
 /** A client known by its token (M6 §6.1); project defaults to "personal" in chat mode (D3). */
 export type ClientProfile = { token: string; mode: "chat" | "agent"; project?: string; side_models: string[]; session_header?: string };
 
@@ -47,6 +50,9 @@ export class ConfigError extends Error {
 
 const TIERS = ["fast", "balanced", "code", "deep", "long_context"] as const;
 const KINDS = ["anthropic", "openai"] as const;
+
+/** A spend level in USD, or `false` to turn it off (YAML null means "the default" here, as everywhere in this file). */
+const usdOrOff = z.union([z.number().nonnegative(), z.literal(false)]).transform((v) => (v === false ? null : v));
 
 const schema = z
   .object({
@@ -112,6 +118,10 @@ const schema = z
       .default([]),
     dashboard: z
       .object({ thresholds: z.record(z.number()).default({}), daily_spend_cap_usd: z.number().nonnegative().default(1), storage_warn_gb: z.number().positive().default(10) })
+      .default({}),
+    spend: z
+      .object({ warn_usd: usdOrOff.default(1), hard_usd: usdOrOff.default(3) })
+      .refine((s) => s.hard_usd === null || s.warn_usd === null || s.hard_usd >= s.warn_usd, { message: "must be at least spend.warn_usd", path: ["hard_usd"] })
       .default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
     routing: z.object({ fallback: z.boolean().default(true) }).default({}),
