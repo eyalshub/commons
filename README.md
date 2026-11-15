@@ -1,6 +1,20 @@
 # Commons
 
-Commons is a local gateway between a coding agent (Claude Code, or any client that speaks the OpenAI chat format) and the model providers, using your own API keys. It forwards every request unchanged and records each call as a trajectory in SQLite and JSONL: turns, tool calls joined to their results, token usage and cost. On top of these records it keeps memories across conversations: ones you add with `commons memory`, and ones a reflection worker draws from quiet conversations. Routing comes in a later milestone (M4).
+**A personal AI gateway on your own keys.** Commons runs on your machine between your AI clients (Claude Code, Open WebUI, anything that speaks the Anthropic or OpenAI API) and the model providers. Every call is recorded as a trajectory you own; on top of those records Commons remembers across conversations, routes between models, and shows what it all costs. Keys and data never leave the machine. (This repository is Foundry; the gateway inside it is Commons.)
+
+| | What it does |
+|---|---|
+| **Record** | Every request and response in SQLite + JSONL: turns, tool calls joined to their results, tokens, cost, secrets masked |
+| **Memory** | Project-scoped memories, added by hand or drawn by a reflection worker from finished conversations, injected without breaking the prompt cache |
+| **Routing** | `commons-auto` binds a conversation to a model by tier; fallback on 429 / 5xx / unreachable before the first byte; `compare` runs one prompt on several models |
+| **Any model** | Claude Code served by any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic↔OpenAI translation; OpenRouter's whole model list discovered |
+| **Dashboard** | `/_commons/`: cost, conversations, memory, reflection, models, errors, annotations and eval |
+| **Chat UI** | Open WebUI on top of Commons, with per-chat identity, memory and web search through a local SearXNG |
+| **Tools** | `/tools`: web read, search and subtitles for any client, served by agent-reach |
+
+**Status:** milestones M1–M7.5 are built and covered by 730 tests (`npm test`). Next on the roadmap: cost-aware routing with a savings metric and spend caps, then evals over live traffic (loop detection, a sampled judge). Design docs live in `docs/` (spec, plans per milestone, one document per module in `docs/modules/`).
+
+Node ≥ 22.18, TypeScript run directly (no build), two dependencies (`zod`, `yaml`). MIT.
 
 ## Install
 
@@ -215,6 +229,8 @@ docker run -d --name open-webui --restart unless-stopped -p 127.0.0.1:3000:8080 
 5. On first start it downloads a ~90 MB embedding model from HuggingFace; `RAG_EMBEDDING_MODEL_AUTO_UPDATE=False` stops later checks. `-e WEBUI_AUTH=False` runs it single-user without an account.
 
 ### LibreChat
+
+Parked since 2026-11-15: Open WebUI is the daily UI. The setup below still works; what we learned is in `docs/research/librechat/`.
 
 LibreChat runs with its own MongoDB and Meilisearch from its `docker-compose.yml`; add `extra_hosts: ["host.docker.internal:host-gateway"]` to the `api` service. In `.env`:
 
