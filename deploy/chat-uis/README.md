@@ -51,6 +51,8 @@ The compose file also runs SearXNG, a local metasearch engine with no API key (`
 - **LibreChat** is configured in `librechat.yaml` (`webSearch`): SearXNG finds, Keenable fetches the pages (an outside service with no key: it sees the URLs it fetches), no reranker. In LibreChat create an agent on the Commons endpoint and turn on its Web Search capability. If LibreChat rejects `searxng:8080` as a private address, put the container's IP (`docker inspect lcspike-searxng-1`) in `allowedAddresses` instead.
 - **Open WebUI** is set in the UI: Admin Settings → Web Search → on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`. The globe button under the chat input turns search on for a chat.
 
+Page extraction for Open WebUI's `fetch_url`: service `extract` (trafilatura, `127.0.0.1:8889`), started with `docker compose up -d --build --no-deps extract`. Admin Settings → Web Search → Web Loader Engine `external`, URL `http://host.docker.internal:8889`, API key any non-empty text (the field is required; the service ignores it), URL fetch content limit `30000`. Without it Open WebUI sends the whole page text (one news page was 176k characters). Why and the numbers: `docs/notes/chat-clients.md` § Web search cost.
+
 Check it answers: `curl "http://127.0.0.1:8888/search?q=test&format=json"` returns JSON (a 403 means `formats` lacks `json`). Google may rate-limit the container after many queries; the other engines keep answering. The main README's web-search sections say how the results are recorded and kept out of reflection.
 
 ## Tools from Commons
