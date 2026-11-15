@@ -48,6 +48,31 @@ commons listening on http://localhost:4000
 
 Recordings go to `data_dir` (default `~/.commons`): `commons.db` and one `trajectories/<conversation>.jsonl` per conversation. The port listens on loopback only, and a port already in use exits with `port <n> is in use`. Each completed request prints one line, `<status> <model> <input|cache_read|output> tokens <ms> ms`, so you can watch traffic without running `cost`; bodies and headers are never printed.
 
+## Running every day
+
+**Spend limit.** Every request counts against a daily budget in USD, per local day in `timezone`: client calls of every model, side calls and Commons's own calls (reflection, search embeddings); dashboard actions have their own cap (`dashboard.daily_spend_cap_usd`). A row with an unknown price counts $0.
+
+```yaml
+spend:
+  warn_usd: 1     # over it: one spend.warn event a day and a red line on the Overview
+  hard_usd: 3     # over it: new requests are refused (403 spend_cap); false = no limit
+```
+
+Over the limit a request gets HTTP 403 with code `spend_cap` and a message naming what was spent and the limit, so the chat UI or Claude Code shows it; no request row is written. To go on that day, open the dashboard Overview, enter an amount and press **Allow more today**: it raises that day's limit by the amount (a `spend.allowed` event), and the next day starts from `hard_usd` again. Token counts are never refused. 403, not 429, so clients do not retry by themselves.
+
+**Test projects out of memory.** `memory.skip_projects: [model-trial]` keeps every conversation of those projects out of reflection (the worker, `reflect`, `reflect --now` and the SessionEnd hook). A smoke or spike pointed at this database uses its own project name and adds it here; better, it uses its own `data_dir`. Memories already saved are reviewed with `commons memory list --project <p>`, `memory show <id>` (it names the source conversation) and removed with `memory delete <id>` (`memory restore <id>` undoes it).
+
+**Start at logon (Windows).** `scripts/serve.ps1` runs `node --env-file=.env src/cli.ts serve` from the repository, appends its output to `.commons/serve.log`, and restarts it a minute after a crash, up to 5 times. Register it once as a Task Scheduler task for your user:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-serve.ps1
+Start-ScheduledTask -TaskName "Commons serve"
+```
+
+The task starts hidden at every logon, has no time limit and never runs twice. Close any `serve` you started in a terminal first, or the task's copy exits with `port 4000 is in use`. Stop it with `Stop-ScheduledTask -TaskName "Commons serve"`; remove it with `register-serve.ps1 -Unregister`. The dashboard link: `npx commons dashboard`. Keys stay in `.env` and are never printed; the log holds the request lines and the one-time dashboard link, as the terminal did.
+
+**Daily backup.** With `backup: { dir: ~/commons-backups/db }` (and optionally `keep: 7`), `serve` writes `commons-<YYYY-MM-DD>.db` there at start and checks every hour, using SQLite's online backup (safe while it writes), and keeps the newest `keep` daily files; other files in the folder are left alone. Off when `dir` is not set. To restore: stop the task, copy a backup over `.commons/commons.db`, delete `commons.db-wal` and `commons.db-shm` next to it, start the task.
+
 ## Point Claude Code at it
 
 Claude Code must authenticate with an API key, not a claude.ai subscription login (see "Not supported yet"). Then, in the shell that starts it:
