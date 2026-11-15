@@ -28,4 +28,9 @@ services:
     build: ./extract
     restart: unless-stopped
     ports: ["127.0.0.1:8889:8080"]
+  # Agent Reach as an Open WebUI tool server (read_platform: YouTube, GitHub, V2EX; no logins). Tool server URL http://host.docker.internal:8890.
+  reach:
+    build: ./reach
+    restart: unless-stopped
+    ports: ["127.0.0.1:8890:8080"]
 volumes: { lc-mongo: {}, lc-meili: {} }

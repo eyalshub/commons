@@ -53,6 +53,8 @@ The compose file also runs SearXNG, a local metasearch engine with no API key (`
 
 Page extraction for Open WebUI's `fetch_url`: service `extract` (trafilatura, `127.0.0.1:8889`), started with `docker compose up -d --build --no-deps extract`. Admin Settings → Web Search → Web Loader Engine `external`, URL `http://host.docker.internal:8889`, API key any non-empty text (the field is required; the service ignores it), URL fetch content limit `30000`. Without it Open WebUI sends the whole page text (one news page was 176k characters). Why and the numbers: `docs/notes/chat-clients.md` § Web search cost.
 
+YouTube / GitHub / V2EX reading: service `reach` (Agent Reach CLI behind an OpenAPI wrapper, `127.0.0.1:8890`), started with `docker compose up -d --build --no-deps reach`. Admin Settings → Integrations → External Tool Servers → add: type OpenAPI, URL `http://host.docker.internal:8890`, auth none. Turn it on per chat under Integrations. Other links get "use fetch_url"; logins are not set up in the container on purpose.
+
 Check it answers: `curl "http://127.0.0.1:8888/search?q=test&format=json"` returns JSON (a 403 means `formats` lacks `json`). Google may rate-limit the container after many queries; the other engines keep answering. The main README's web-search sections say how the results are recorded and kept out of reflection.
 
 ## Tools from Commons
