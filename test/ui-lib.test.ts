@@ -126,7 +126,7 @@ describe("ui files", () => {
 
 // ---- Task 18: page models ----------------------------------------------------------------------------------
 
-import { metricTiles, profileTable } from "../ui/pages/overview.js";
+import { metricTiles, profileTable, spendToday } from "../ui/pages/overview.js";
 import { inboxSections } from "../ui/pages/inbox.js";
 import { conversationTable, toQuery } from "../ui/pages/conversations.js";
 import { mergePages } from "../ui/pages/conversation.js";
@@ -135,6 +135,17 @@ import { spendText } from "../ui/lib/format.js";
 const zero = { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 };
 
 describe("page models", () => {
+  test("Overview spend today: muted under warn, bad over it, and over the limit the allow-more form (M10.5 §2.4)", () => {
+    const t = { day: "2026-11-15", spent: 0.5, warn_usd: 1, hard_usd: 3, allowed_usd: 0, limit_usd: 3 };
+    expect(textOf(spendToday(t))).toBe("Spent today (2026-11-15, every request): $0.50 · warn $1.00 · limit $3.00");
+    expect(walk(spendToday(t)).some((n) => n.type === "form")).toBe(false);
+    expect(textOf(spendToday({ ...t, spent: 1.5 }))).toContain("over the warning level");
+    const over = spendToday({ ...t, spent: 5.5, allowed_usd: 2, limit_usd: 5 });
+    expect(textOf(over)).toContain("limit $5.00 ($2.00 allowed today) · new requests are refused");
+    expect(walk(over).some((n) => n.type === "form")).toBe(true);
+    expect(textOf(spendToday({ ...t, warn_usd: null, hard_usd: null, limit_usd: null }))).toBe("Spent today (2026-11-15, every request): $0.50 · no limit");
+  });
+
   test("spend: known cost with unknown rows beside it, never an unknown shown as $0", () => {
     expect(spendText(1.5, 0)).toBe("$1.50");
     expect(spendText(1.5, 2)).toBe("$1.50 + 2 unknown");

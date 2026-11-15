@@ -107,6 +107,7 @@ describe("XSS (Review Focus 4)", () => {
           range: { from: "2026-10-19", to: "2026-10-25", tz: "UTC" }, spend: { agent: 0, side: 0, overhead: 0, unknown_rows: 1 },
           profiles: { [PAYLOADS[0]!]: zero, [PAYLOADS[1]!]: zero, [all]: zero }, top_conversations: [{ id: all, cost: 0, unknown_rows: 1 }], inbox_count: 0,
           storage: { db_bytes: 1, trajectories_bytes: 0, requests_per_day_30d: 1, bytes_per_day: 1, projected_bytes_30d: 1, warn: false },
+          spend_today: { day: all, spent: 5, warn_usd: 1, hard_usd: 3, allowed_usd: 0, limit_usd: 3 },
         },
         metrics: { metrics: { cache_breaks: { value: null, reason: all, warn: true } } },
         cost: { groups: [{ key: PAYLOADS[3], agent: 1, side: 0, overhead: 0 }] },

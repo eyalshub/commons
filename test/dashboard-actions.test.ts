@@ -442,3 +442,15 @@ test("GET estimate: a body param over 4,096 characters is a JSON 400 naming the 
   const r = await c.get(`/estimate?action=preview&body=${encodeURIComponent(JSON.stringify({ q: "x".repeat(5000) }))}`);
   expect(r).toEqual({ status: 400, body: { error: "body: at most 4096 characters (keep the form small)" } });
 });
+
+test("POST spend/allow raises today's limit on the overview; a bad amount → 400 (M10.5 §2.3-2.4)", async () => {
+  const c = await start();
+  c.config.spend = { warn_usd: 1, hard_usd: 3 };
+  expect((await c.get("/overview?range=1d")).body.spend_today).toMatchObject({ spent: 0, warn_usd: 1, hard_usd: 3, allowed_usd: 0, limit_usd: 3 });
+  const allowed = await c.post("/spend/allow", { usd: 2 });
+  expect(allowed.status).toBe(200);
+  expect(allowed.body).toMatchObject({ allowed_usd: 2, limit_usd: 5 });
+  expect((await c.get("/overview?range=1d")).body.spend_today).toMatchObject({ allowed_usd: 2, limit_usd: 5 });
+  for (const usd of [0, -1, 101, "2"]) expect((await c.post("/spend/allow", { usd })).status).toBe(400);
+  expect(c.events().filter((e) => e.code === "spend.allowed")).toHaveLength(1);
+});

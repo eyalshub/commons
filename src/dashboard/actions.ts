@@ -10,7 +10,7 @@ import { ApiError, parse, PREVIEW, previewParts, type Route } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
 import { contextDeps, embedder, embedParts, judgeOf, logOf, ownCalls, spendRefusal, todayOf, tokens, type Part } from "./own.ts";
 import { rebuildClientBody } from "./rebuild.ts";
-import { DASHBOARD_PURPOSE, estimateUsd, spentToday } from "./spend.ts";
+import { allowSpend, DASHBOARD_PURPOSE, estimateUsd, spendLimit, spentToday } from "./spend.ts";
 
 type Obj = Record<string, any>;
 
@@ -236,6 +236,13 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
     // as the CLI dispatches: a row still here is a superseded value to swap back; a missing one is a delete to undo
     post("/memories/:id/restore", ({ id: memoryId }) =>
       refused(() => (deps.memory.get(memoryId!) ? { restored: memoryOut(deps.memory.restore(memoryId!, "dashboard")) } : { undeleted: deps.memory.undelete(memoryId!, "dashboard").map(memoryOut) }))),
+
+    // M10.5 §2.3: the user's approval to spend more today, past spend.hard_usd; at most $100 per click
+    post("/spend/allow", (_, __, body) => {
+      const p = parse(z.object({ usd: z.number().positive().max(100) }), body);
+      allowSpend(config, p.usd, deps.event);
+      return spendLimit(db, config);
+    }),
 
     post("/annotations", (_, __, body) => {
       const p = parse(

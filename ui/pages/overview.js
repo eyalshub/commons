@@ -1,7 +1,7 @@
 // @ts-check
 // Overview (§7.1): healthy? what did it cost? §8 tiles with warnings, spend by day, the D1 client comparison, top conversations, Inbox count, storage.
 import { html, Load, table, facts, figure } from "../lib/view.js";
-import { get } from "../lib/api.js";
+import { get, post } from "../lib/api.js";
 import { link } from "../lib/url.js";
 import { bytes, dayRange, metricText, money, num, pct, spendText } from "../lib/format.js";
 import { stackedBar } from "../lib/chart.js";
@@ -70,6 +70,29 @@ function spendChart(cost, range) {
   return html`<ul class="legend">${series.map((s, i) => html`<li><span class=${`key s${i}`}></span>${s.name}</li>`)}</ul>${figure(stackedBar({ title: "Spend per day (known cost)", labels, series, format: money }))}`;
 }
 
+/**
+ * M10.5 §2.4: today's spend of every request against spend.warn_usd and the day's limit; over the limit, a form to allow more today.
+ * @param {{ day: string, spent: number, warn_usd: number | null, hard_usd: number | null, allowed_usd: number, limit_usd: number | null }} t
+ */
+export function spendToday(t) {
+  const over = t.limit_usd !== null && t.spent >= t.limit_usd;
+  const warn = t.warn_usd !== null && t.spent >= t.warn_usd;
+  const levels = [t.warn_usd !== null ? `warn ${money(t.warn_usd)}` : null, t.limit_usd !== null ? `limit ${money(t.limit_usd)}${t.allowed_usd ? ` (${money(t.allowed_usd)} allowed today)` : ""}` : "no limit"];
+  /** @param {SubmitEvent} e */
+  const allow = async (e) => {
+    e.preventDefault();
+    const usd = Number(new FormData(/** @type {HTMLFormElement} */ (e.currentTarget)).get("usd"));
+    if (!(usd > 0) || !confirm(`Allow ${money(usd)} more spend today (${t.day})? Requests stop again once it is spent.`)) return;
+    try {
+      await post("spend/allow", { usd });
+    } catch (err) {
+      alert(/** @type {Error} */ (err).message);
+    }
+  };
+  return html`<p class=${over || warn ? "bad" : "muted"}>Spent today (${t.day}, every request): ${money(t.spent)} · ${levels.filter(Boolean).join(" · ")}${over ? " · new requests are refused" : warn ? " · over the warning level" : ""}</p>
+    ${over ? html`<form class="row" onSubmit=${allow}><label>Allow more today (USD) <input name="usd" type="number" min="0.01" max="100" step="0.01" value=${t.hard_usd ?? 1} /></label> <button type="submit">Allow more today</button></form>` : null}`;
+}
+
 /** The page body for one answer of each read (exported for the XSS test). @param {{ overview: any, metrics: any, cost: any }} d */
 export function view({ overview: o, metrics, cost }) {
   const tiles = metricTiles(metrics.metrics);
@@ -82,6 +105,7 @@ export function view({ overview: o, metrics, cost }) {
       ["Total", spendText(Math.round((o.spend.agent + o.spend.side + o.spend.overhead) * 1e6) / 1e6, o.spend.unknown_rows)],
       ["Agent (known)", money(o.spend.agent)], ["Side models (known)", money(o.spend.side)], ["Commons overhead (known)", money(o.spend.overhead)],
     ])}
+    ${spendToday(o.spend_today)}
     ${spendChart(cost, o.range)}
     <h2>Clients side by side</h2>
     <p class="muted">LibreChat and Open WebUI (chat profiles) and the agent (requests with no profile), ${o.range.from} to ${o.range.to}. Turns and context status count turn-starting requests; cost is known cost, unknown rows beside it.</p>

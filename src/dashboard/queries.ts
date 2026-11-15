@@ -8,7 +8,7 @@ import { parseJson } from "../eval.ts";
 import { UNASSIGNED } from "../memory/store.ts";
 import { BINDING_TTL_MS } from "../router.ts";
 import { todayIn } from "../time.ts";
-import { addDays, dayStart, PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY } from "./spend.ts";
+import { addDays, dayStart, PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY, spendLimit } from "./spend.ts";
 
 // Every list and metric query names its columns: the covering index requests_metrics and the meta tables, never request_json/response_json
 // (§11.2). Only requestDetail (requests/:id) and exportAnnotations (eval.ts) read bodies, and export reads only the masked delta.
@@ -239,7 +239,7 @@ export function overview(db: DatabaseSync, config: Config, w: Window) {
       left join request_meta m on a.target_kind = 'request' and m.request_id = a.target_id left join conversation_meta cm on cm.conversation_id = x.cid
       where a.status = 'open' and x.cid is not null group by 1`).all() as { profile: string; n: number }[]) of(f.profile).open_flags += f.n;
   const top = [...byConversation].map(([id, s]) => ({ id, cost: total(s), unknown_rows: s.unknown_rows })).sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)).slice(0, 10);
-  return { range: { from: w.from, to: w.to, tz: w.tz }, spend, profiles, top_conversations: top, inbox_count: inboxCount(db), storage: storage(db, config) };
+  return { range: { from: w.from, to: w.to, tz: w.tz }, spend, profiles, top_conversations: top, inbox_count: inboxCount(db), storage: storage(db, config), spend_today: spendLimit(db, config) };
 }
 const total = (s: Spend) => round(s.agent + s.side + s.overhead);
 function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
