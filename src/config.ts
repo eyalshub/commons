@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
-export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean }; // discover: fetch its model list (M6.5); default false
+export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[] }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider
 export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price };
 export type MemoryConfig = {
   enabled: boolean; // default true
@@ -50,7 +50,7 @@ const schema = z
   .object({
     port: z.number().int().default(4000),
     data_dir: z.string().default("~/.commons"),
-    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false) })),
+    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false), block: z.array(z.string().min(1)).optional() })),
     models: z
       .array(
         z.object({
@@ -118,6 +118,10 @@ const schema = z
     const bad = (path: (string | number)[], name: string) =>
       ctx.addIssue({ code: "custom", path, message: `${name} is not a provider` });
     c.models.forEach((m, i) => m.provider in c.providers || bad(["models", i, "provider"], m.provider));
+    c.models.forEach((m, i) => {
+      const prefix = c.providers[m.provider]?.block?.find((b) => m.name.startsWith(b));
+      if (prefix) ctx.addIssue({ code: "custom", path: ["models", i, "name"], message: `${m.name} is blocked on ${m.provider} (block: ${prefix})` });
+    });
     for (const [kind, name] of Object.entries(c.defaults)) if (name && !(name in c.providers)) bad(["defaults", kind], name);
     for (const [name, a] of Object.entries(c.aliases))
       if (a.model && !c.models.some((m) => m.name === a.model))

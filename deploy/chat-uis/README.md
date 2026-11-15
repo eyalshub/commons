@@ -2,10 +2,11 @@
 
 The daily LibreChat and Open WebUI setup. Commons runs on the host on port 4000 (`commons serve`, with `clients.librechat` and `clients.openwebui` in `commons.yaml`, see the main README); both UIs reach it as `host.docker.internal`.
 
-Each UI shows two groups of models:
+Each UI shows three groups of models, one per key:
 
 - **Commons** (`/v1`): `commons-auto`, the aliases and the catalog models.
 - **OpenRouter** (`/p/openrouter/v1`): OpenRouter's whole list, the featured catalog models first. Needs `discover: true` on the `openrouter` provider.
+- **OpenAI** (`/p/openai/v1`): the catalog models whose provider is `openai` (your own OpenAI key). Anthropic on its own key is the same recipe once `ANTHROPIC_API_KEY` exists: an `anthropic` provider, `claude-*` catalog entries with prices, and `ANTHROPIC_REVERSE_PROXY` pointed at `/p/anthropic`; until then the Anthropic endpoint is served by OpenRouter.
 
 A smoke or spike never edits this folder or the running `lcspike`/`owui` containers (`docs/process.md`).
 
@@ -19,7 +20,7 @@ docker compose -f deploy/chat-uis/docker-compose.yml up -d
 - `.env` is gitignored and holds the secrets; `.env.example` lists every variable.
 - The compose project is named `lcspike`, so the existing volumes `lcspike_lc-mongo` (the account and its chats) and `lcspike_lc-meili` are reused. Never run `down -v`: it deletes them.
 - Moving from another compose file onto this one: `docker compose -p lcspike -f <old file> down` (no `-v`), then `up -d` here. Copy `CREDS_KEY`, `CREDS_IV`, `JWT_SECRET`, `JWT_REFRESH_SECRET` and `MEILI_MASTER_KEY` from the old `.env`: new values log everyone out and make stored credentials unreadable.
-- `librechat.yaml` has the endpoints `Commons` and `OpenRouter`, both with the token `COMMONS_LIBRECHAT_TOKEN`; the Anthropic endpoint goes to Commons through `ANTHROPIC_REVERSE_PROXY`.
+- `librechat.yaml` has the endpoints `Commons`, `OpenRouter` and `OpenAI`, all with the token `COMMONS_LIBRECHAT_TOKEN`; the Anthropic endpoint goes to Commons through `ANTHROPIC_REVERSE_PROXY`.
 
 ## Open WebUI (`127.0.0.1:3000`, container `owui`)
 
@@ -39,5 +40,15 @@ Connections are set in the UI, not by env: the `OPENAI_API_*` variables only see
 
 1. `http://host.docker.internal:4000/v1`, key: the value of `COMMONS_OPENWEBUI_TOKEN`, no prefix. The Commons models.
 2. Add a connection: `http://host.docker.internal:4000/p/openrouter/v1`, the same key, **Prefix ID** `openrouter`. Its models show as `openrouter.<id>` (for example `openrouter.z-ai/glm-5.3`); Open WebUI strips the prefix before it sends the request, so Commons sees the plain OpenRouter id.
+3. Add a connection: `http://host.docker.internal:4000/p/openai/v1`, the same key, **Prefix ID** `openai`. Its models show as `openai.gpt-6-luna`.
 
-Without the prefix both connections list some of the same ids (the catalog's OpenRouter models) and the menu cannot tell them apart. Task Model, memory and the per-chat header: see the main README.
+Without the prefix the connections list some of the same ids (the catalog's OpenRouter models) and the menu cannot tell them apart. Task Model, memory and the per-chat header: see the main README.
+
+## Web search (SearXNG, `127.0.0.1:8888`)
+
+The compose file also runs SearXNG, a local metasearch engine with no API key (`searxng/settings.yml`; the secret is `SEARXNG_SECRET` in `.env`). Both UIs use it:
+
+- **LibreChat** is configured in `librechat.yaml` (`webSearch`): SearXNG finds, Keenable fetches the pages (an outside service with no key: it sees the URLs it fetches), no reranker. In LibreChat create an agent on the Commons endpoint and turn on its Web Search capability. If LibreChat rejects `searxng:8080` as a private address, put the container's IP (`docker inspect lcspike-searxng-1`) in `allowedAddresses` instead.
+- **Open WebUI** is set in the UI: Admin Settings → Web Search → on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`. The globe button under the chat input turns search on for a chat.
+
+Check it answers: `curl "http://127.0.0.1:8888/search?q=test&format=json"` returns JSON (a 403 means `formats` lacks `json`). Google may rate-limit the container after many queries; the other engines keep answering. The main README's web-search sections say how the results are recorded and kept out of reflection.

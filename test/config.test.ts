@@ -231,3 +231,9 @@ test("config: inject_budget_bytes default 32768; 0 is a ConfigError", () => {
   expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(write(base + "memory: { inject_budget_bytes: 0 }\n"), { A: "k" })).toThrow(/^memory\.inject_budget_bytes: /);
 });
+
+test("block: a catalog entry under a blocked prefix of its provider is a config error", () => {
+  const text = "providers: { or: { kind: openai, url: http://x, block: [anthropic/] } }\nmodels: [{ name: anthropic/claude-haiku-5.5, provider: or, tier: fast }]\n";
+  expect(() => loadConfig(write(text), {})).toThrow("models[0].name: anthropic/claude-haiku-5.5 is blocked on or (block: anthropic/)");
+  expect(loadConfig(write(text.replace("anthropic/claude", "deepseek/x")), {}).providers.or.block).toEqual(["anthropic/"]);
+});

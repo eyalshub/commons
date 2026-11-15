@@ -190,3 +190,15 @@ test("price: a discovered entry with no price field at all is undefined, not {} 
   expect(c.price("x/unpriced")).toBeUndefined();
   expect(c.price("x/unpriced", "openrouter")).toBeUndefined();
 });
+
+test("block: a blocked prefix is refused on that provider (passthrough and /p/<provider>), hidden from its list, allowed elsewhere", () => {
+  const blocked = new Catalog({ ...discConfig, providers: { ...discConfig.providers, openrouter: { ...discConfig.providers.openrouter!, block: ["claude-", "z-ai/"] } } }, source);
+  expect(() => blocked.resolve("z-ai/glm-5.3", "openai")).toThrow("z-ai/glm-5.3 is blocked on openrouter (block: z-ai/)");
+  expect(() => blocked.resolveIn("openrouter", "claude-sonnet-5", "openai")).toThrow(CatalogError);
+  expect(blocked.resolve("claude-sonnet-5", "anthropic").providerName).toBe("anthropic"); // the same name on its own provider
+  expect(blocked.resolveIn("openrouter", "deepseek/deepseek-v4-flash", "openai").source).toBe("catalog");
+  const list = blocked.providerModels("openrouter");
+  expect(list).not.toContain("z-ai/glm-5.3");
+  expect(list).not.toContain("claude-sonnet-5");
+  expect(list).toContain("deepseek/deepseek-v4-flash");
+});

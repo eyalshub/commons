@@ -270,20 +270,7 @@ An agent profile changes nothing about how Claude Code's requests are identified
 
 ## Web search in Open WebUI
 
-A model behind Commons reaches the web only through tools its client runs; Commons forwards the tool calls and records them, and never searches itself. Open WebUI has the tools built in and needs a search engine. SearXNG runs locally with no API key. Its `settings.yml` must allow JSON answers:
-
-```yaml
-use_default_settings: true
-server:
-  secret_key: "<openssl rand -hex 32>"
-  limiter: false
-search:
-  formats: [html, json]
-```
-
-```bash
-docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v <folder with settings.yml>:/etc/searxng searxng/searxng
-```
+A model behind Commons reaches the web only through tools its client runs; Commons forwards the tool calls and records them, and never searches itself. Open WebUI has the tools built in and needs a search engine. SearXNG runs locally with no API key as the `searxng` service of `deploy/chat-uis/docker-compose.yml` on `127.0.0.1:8888` (its `settings.yml` allows JSON answers; setup in [deploy/chat-uis/README.md](deploy/chat-uis/README.md)).
 
 In Open WebUI, Admin Settings → Web Search: turn web search on, engine `searxng`, query URL `http://host.docker.internal:8888/search?q=<query>`, save. In a chat, the globe button under the input turns search on for that chat. Open WebUI 0.12 hands the model `search_web` and `fetch_url` as tools among the built-in ones, so the model must support tool calls; a model without them answers from its training data only.
 
@@ -291,19 +278,7 @@ What the record shows (checked 2026-10-22, Open WebUI 0.12.3, `deepseek/deepseek
 
 ## Web search in LibreChat
 
-Written from LibreChat's documentation; not run through Commons yet (the Stage 0 capture had no web search). LibreChat searches through its Agents endpoint: the agent's model gets a web-search tool, so the model must support tool calls, and the requests reach Commons as an ordinary tool loop of the chat. It reads the same SearXNG as above, but also needs a page scraper and a reranker, both outside services with their own keys; they see your queries and the pages. In `librechat.yaml` (check LibreChat's docs for the current key names):
-
-```yaml
-webSearch:
-  searchProvider: searxng
-  searxngInstanceUrl: http://host.docker.internal:8888
-  scraperProvider: firecrawl
-  firecrawlApiKey: "${FIRECRAWL_API_KEY}"
-  rerankerType: jina
-  jinaApiKey: "${JINA_API_KEY}"
-```
-
-Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are withheld from reflection per `memory.withheld_tools`: LibreChat's tool name must appear in the list by its exact recorded name (check a `tool_calls` row on the dashboard), and an MCP web tool (`mcp__<server>__<tool>`) is never covered by the defaults, so add it too.
+Written from LibreChat's documentation; not run through Commons yet (the Stage 0 capture had no web search). LibreChat searches through its Agents endpoint: the agent's model gets a web-search tool, so the model must support tool calls, and the requests reach Commons as an ordinary tool loop of the chat. It reads the same SearXNG as above, but also needs a page scraper (and optionally a reranker). `deploy/chat-uis/librechat.yaml` uses the key-free choice: Keenable as the scraper (an outside service that sees the URLs it fetches) and no reranker; Firecrawl, Tavily or Serper as scraper and Jina or Cohere as reranker need keys. Then create an agent on the Commons endpoint with the Web Search capability. As with Open WebUI, the results are withheld from reflection per `memory.withheld_tools`: LibreChat's tool name must appear in the list by its exact recorded name (check a `tool_calls` row on the dashboard), and an MCP web tool (`mcp__<server>__<tool>`) is never covered by the defaults, so add it too.
 
 ## What is recorded, and what is masked
 

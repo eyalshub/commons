@@ -20,3 +20,19 @@ endpoints:
       titleConvo: true
       titleModel: "commons-task"
       modelDisplayLabel: "OpenRouter"
+    - name: "OpenAI"
+      apiKey: "${COMMONS_LIBRECHAT_TOKEN}"
+      baseURL: "http://host.docker.internal:4000/p/openai/v1"
+      models:
+        default: ["gpt-6-luna"]
+        fetch: true
+      titleConvo: true
+      titleModel: "commons-task"
+      modelDisplayLabel: "OpenAI"
+# Web search without keys: SearXNG (this compose) finds; no scraper and no reranker (this LibreChat accepts only firecrawl, serper or tavily as scrapers).
+# LibreChat blocks private addresses unless listed in allowedAddresses.
+webSearch:
+  searchProvider: searxng
+  searxngInstanceUrl: http://searxng:8080
+  allowedAddresses: ["searxng:8080"]
+  rerankerType: none

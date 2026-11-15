@@ -52,6 +52,7 @@ export class Catalog {
 
     const providerName = defaults[format];
     if (!providerName) throw new CatalogError(`model ${name} is not in the catalog and defaults.${format} is not set`);
+    this.refuseBlocked(providerName, name);
     return { requested: name, model: name, providerName, provider: providers[providerName], entry: undefined, source: "passthrough" };
   }
 
@@ -63,8 +64,15 @@ export class Catalog {
     const { models, aliases, providers } = this.config;
     if (!Object.hasOwn(providers, providerName)) throw new CatalogError(`no provider named ${providerName}`);
     if (Object.hasOwn(aliases, name)) return this.resolve(name, format);
+    this.refuseBlocked(providerName, name);
     const entry = models.find((m) => m.name === name && m.provider === providerName);
     return { requested: name, model: name, providerName, provider: providers[providerName]!, entry, source: entry ? "catalog" : "passthrough" };
+  }
+
+  /** A provider's `block:` prefixes (catalog entries are checked at config load; this covers passthrough names). */
+  private refuseBlocked(providerName: string, name: string): void {
+    const prefix = this.config.providers[providerName]?.block?.find((b) => name.startsWith(b));
+    if (prefix) throw new CatalogError(`${name} is blocked on ${providerName} (block: ${prefix})`);
   }
 
   /** The tier when `name` is an alias with `pick` (M7 fallback: a tier alias may be swapped); undefined for a catalog name, a passthrough, or an alias with `model:`. */
@@ -89,7 +97,8 @@ export class Catalog {
   providerModels(provider: string): string[] {
     const listed = this.config.models.filter((m) => m.provider === provider).map((m) => m.name);
     const seen = new Set(listed);
-    const rest = new Set((this.discovered?.models(provider) ?? []).map((m) => m.id).filter((id) => !seen.has(id)));
+    const block = this.config.providers[provider]?.block ?? [];
+    const rest = new Set((this.discovered?.models(provider) ?? []).map((m) => m.id).filter((id) => !seen.has(id) && !block.some((b) => id.startsWith(b))));
     return [...listed, ...[...rest].sort()];
   }
 

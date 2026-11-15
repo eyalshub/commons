@@ -1,0 +1,6 @@
+# SearXNG for the chat UIs. The secret comes from SEARXNG_SECRET in .env. JSON answers are what the UIs read; the limiter is off because only the two UIs call it.
+use_default_settings: true
+server:
+  limiter: false
+search:
+  formats: [html, json]

@@ -6,7 +6,7 @@ services:
     ports: ["127.0.0.1:3080:3080"]
     env_file: .env
     extra_hosts: ["host.docker.internal:host-gateway"]
-    depends_on: [mongodb, meilisearch]
+    depends_on: [mongodb, meilisearch, searxng]
     volumes: ["./librechat.yaml:/app/librechat.yaml:ro"]
   mongodb:
     image: mongo:8.0
@@ -17,4 +17,10 @@ services:
     env_file: .env
     environment: ["MEILI_NO_ANALYTICS=true"]
     volumes: ["lc-meili:/meili_data"]
+  # Local metasearch for both UIs, no API key. LibreChat reaches it as searxng:8080; Open WebUI (own container) as host.docker.internal:8888.
+  searxng:
+    image: searxng/searxng
+    ports: ["127.0.0.1:8888:8080"]
+    environment: ["SEARXNG_SECRET=${SEARXNG_SECRET}", "SEARXNG_BASE_URL=http://127.0.0.1:8888/"]
+    volumes: ["./searxng:/etc/searxng"]
 volumes: { lc-mongo: {}, lc-meili: {} }
