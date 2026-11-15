@@ -101,3 +101,5 @@ The server tests take about 1.5 s (the cooldown test waits 2.1 s): the disconnec
 - The default `log` writes JSON to stderr; `serve` can pass its own to add a timestamp or a level. Typed errors never contain headers or bodies.
 - `createServer` does not bind the port; print the listening line after `listen` succeeds, and handle `EADDRINUSE` there.
 - The live smoke (above) decides the README's session-signal note; until then, treat `metadata.user_id` as the signal Claude Code sends.
+
+**M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).

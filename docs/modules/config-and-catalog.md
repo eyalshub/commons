@@ -70,3 +70,5 @@ Passing output ends with `Test Files  14 passed (14)` and `Tests  173 passed (17
 - M6 stage 2: a hand-built `Config` literal needs the five new fields (`clients: {}, require_token: false, timezone: "UTC", listen_extra: [], dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 }`).
 - M6.5: a hand-built `Config` literal also needs `discovery: { refresh_hours: 6 }`; M7: and `routing: { fallback: true }`; M7.5: and `tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 } }`. `price()` is defined for a discovered name, so "unknown" now means neither yaml nor any list has it; a `:free` model is `{ in: 0, out: 0 }`; a discovered entry with an empty price (`{}`) is undefined, as unknown.
 - Node runs `.ts` with type stripping only: no parameter properties, enums or namespaces anywhere in `src/`.
+
+**M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).

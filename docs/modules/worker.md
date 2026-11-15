@@ -75,3 +75,5 @@ Passes with `Tests  20 passed (20)` in `test/worker.test.ts` after M10 Stage 1b 
 - The request-path query embedding is recorded in the conversation it served since M6 (`context.md` §5); maintenance's own calls stay under `cv_commons`.
 - `reflection_runs` is append-only and never pruned; the park check reads every run of the current `from_turn`.
 - M7 Stage 5: `serve` keeps the `startWorker` handle in a `let` and gives the server `worker: { request: (id) => handle?.request(id) ?? false }`; with memory off there is no handle and the hook route answers 204 before asking. The route is in `server.md` §2; the events in `evidence.md`.
+
+**M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).

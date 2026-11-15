@@ -108,3 +108,5 @@ Browser pass, stage 6: a scratch config (one `anthropic`-kind provider at `http:
 - Memory links (`#/memories/<id>`, Inbox, context candidates) open the stage 5 detail.
 - Stage 6: `Act` (`ui/pages/memory.js`) is the pattern for an action (button → form → `confirmText` → `post` → the answer, a refusal verbatim); `confirmText` has no case for compare, run now, dry run or eval yet; their estimates come from `GET estimate?action=compare|run|dry_run|eval` and render with `estimateText` / `estimateView` (add the action to `SPENDING`). A flag from other details can reuse `Act` once `actionRequest` takes a `target_kind`.
 - Stage 6 closes the page list. For the milestone smoke: the §13 loop runs from the pages as flag (any detail) → Export JSONL (Annotations) → Run eval (Annotations or a flag's page) → verdicts on the run's page → Resolve on the flag's page; `test/eval.test.ts` drives the same requests (`actionRequest`) through the API.
+
+**M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).
