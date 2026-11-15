@@ -47,7 +47,7 @@ test("over the limit: 403 spend_cap in both formats with the limit named, no row
   expect(a.status).toBe(403);
   const ab = (await a.json()) as { error: { type: string; message: string } };
   expect(ab.error.type).toBe("spend_cap");
-  expect(ab.error.message).toMatch(/\$3\.2500 spent today \(UTC\) of the \$3 limit.*allow more on the dashboard Overview/);
+  expect(ab.error.message).toMatch(/\$3\.2500 spent today \(UTC\) of the \$3\.00 limit.*allow more on the dashboard Overview/);
   const o = await post("/v1/chat/completions", openai);
   expect(o.status).toBe(403);
   expect(((await o.json()) as { error: { code: string } }).error.code).toBe("spend_cap");

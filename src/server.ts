@@ -251,10 +251,10 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       log({ code: "spend.check_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
     }
     if (s?.limit_usd != null && s.spent >= s.limit_usd)
-      return refuse(format, 403, "spend_cap", `spend.hard_usd: $${s.spent.toFixed(4)} spent today (${deps.config.timezone}) of the $${s.limit_usd} limit. To continue today, allow more on the dashboard Overview (or raise spend.hard_usd in commons.yaml).`, identity.conversationId);
+      return refuse(format, 403, "spend_cap", `spend.hard_usd: $${s.spent.toFixed(4)} spent today (${deps.config.timezone}) of the $${s.limit_usd.toFixed(2)} limit. To continue today, allow more on the dashboard Overview (or raise spend.hard_usd in commons.yaml).`, identity.conversationId);
     if (s?.warn_usd != null && s.spent >= s.warn_usd && deps.spendWarned !== s.day) {
       deps.spendWarned = s.day;
-      deps.event?.({ kind: "refusal", code: "spend.warn", owner: "commons", message: `$${s.spent.toFixed(4)} spent today, over spend.warn_usd $${s.warn_usd}`, conversationId: identity.conversationId, json: { spent: s.spent, warn_usd: s.warn_usd, hard_usd: s.hard_usd } });
+      deps.event?.({ kind: "refusal", code: "spend.warn", owner: "commons", message: `$${s.spent.toFixed(4)} spent today, over spend.warn_usd $${s.warn_usd.toFixed(2)}`, conversationId: identity.conversationId, json: { spent: s.spent, warn_usd: s.warn_usd, hard_usd: s.hard_usd } });
     }
   }
 
