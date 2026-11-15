@@ -18,6 +18,7 @@ export type MemoryConfig = {
   inject_limit: number; // default 5
   inject_budget_bytes: number; // M7: bytes of memory items a conversation may carry; default 32768
   withheld_tools: string[]; // M7: tool names whose results reflection never sees; exact, case-sensitive; [] turns it off
+  skip_projects?: string[]; // M10.5: projects whose conversations are never reflected (smokes, tests); always set by loadConfig
 };
 export type ToolsConfig = { reach: { enabled: boolean; command: string; timeout_s: number; max_chars: number; concurrency: number } }; // M7.5: /tools, agent-reach subprocesses
 export type Config = {
@@ -91,6 +92,7 @@ const schema = z
         max_memories_per_pass: z.number().int().positive().default(5),
         inject_limit: z.number().int().positive().default(5),
         inject_budget_bytes: z.number().int().positive().default(32768),
+        skip_projects: z.array(z.string()).default([]),
         withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]),
       })
       .default({}),

@@ -13,20 +13,26 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The conversation to reflect next (spec §10.5 step 1): new turns, quiet since its last client request, not parked, not claimed, not in `skip`; oldest quiet first.
  * A conversation whose latest run failed with `call` waits one quiet period from that run, so an outage costs one call per conversation per period. */
-export function pickConversation(db: DatabaseSync, now: string, quietMinutes: number, skip: string[] = []): string | null {
+export function pickConversation(db: DatabaseSync, now: string, quietMinutes: number, skip: string[] = [], skipProjects: string[] = []): string | null {
   const quiet = before(now, quietMinutes * 60_000);
   const row = db
     .prepare(
       `select c.id from conversations c
        join (select conversation_id, max(at) as quiet from requests where origin = 'client' group by conversation_id) q on q.conversation_id = c.id
-       where c.id != ? and coalesce(c.last_failure, '') != 'save' and c.id not in (select value from json_each(?))
+       where c.id != ? and coalesce(c.last_failure, '') != 'save' and c.id not in (select value from json_each(?)) and coalesce(c.project, '') not in (select value from json_each(?))
          and exists (select 1 from turns t where t.conversation_id = c.id and t.idx > c.reflected_through)
          and q.quiet < ? and (c.reflecting_since is null or c.reflecting_since < ?)
          and coalesce((select r.failure = 'call' and r.at >= ? from reflection_runs r where r.conversation_id = c.id order by r.rowid desc limit 1), 0) = 0
        order by q.quiet, c.id limit 1`,
     )
-    .get(COMMONS_CONVERSATION, JSON.stringify(skip), quiet, before(now, STALE_CLAIM_MS), quiet) as { id: string } | undefined;
+    .get(COMMONS_CONVERSATION, JSON.stringify(skip), JSON.stringify(skipProjects), quiet, before(now, STALE_CLAIM_MS), quiet) as { id: string } | undefined;
   return row?.id ?? null;
+}
+
+/** M10.5 §3.2: the project of a conversation in `memory.skip_projects` (test and smoke projects), else null; such a conversation is never reflected. */
+export function skippedProject(db: DatabaseSync, conversationId: string, skipProjects: string[] = []): string | null {
+  const row = db.prepare("select project from conversations where id = ?").get(conversationId) as { project: string | null } | undefined;
+  return row?.project != null && skipProjects.includes(row.project) ? row.project : null;
 }
 
 /** One conditional update, so of two claimers (also in two processes) exactly one wins; a claim older than 10 minutes is retaken. */
@@ -69,6 +75,7 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
 
 export type WorkerDeps = {
   reflect: ReflectDeps; save: Omit<SaveDeps, "store">; quietMinutes: number; log: (e: TypedError | ReflectionRun | Maintenance) => void;
+  skipProjects?: string[]; // M10.5: memory.skip_projects
   event?: (e: EventInput) => void; // maintenance results and failures (M6 Task 2)
 };
 
@@ -94,7 +101,7 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
     deps.event?.({ kind: "maintenance", code: "maintenance.done", json: m });
   };
   const reflectClaimed = async (id: string) => {
-    if (!claim(db, id, deps.reflect.now())) return;
+    if (skippedProject(db, id, deps.skipProjects) || !claim(db, id, deps.reflect.now())) return; // the hook's request names any conversation
     try {
       await reflectConversation(deps.reflect, id);
     } finally {
@@ -102,7 +109,7 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
     }
   };
   const reflectOnce = async () => {
-    const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes);
+    const id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, [], deps.skipProjects);
     if (id) await reflectClaimed(id);
   };
   const pending = new Set<string>();
@@ -141,7 +148,7 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
 export async function* reflectQuiet(deps: WorkerDeps): AsyncGenerator<ReflectionRun> {
   const { db } = deps.reflect;
   const seen: string[] = [];
-  for (let id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen); id; id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen)) {
+  for (let id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen, deps.skipProjects); id; id = pickConversation(db, deps.reflect.now(), deps.quietMinutes, seen, deps.skipProjects)) {
     seen.push(id);
     if (!claim(db, id, deps.reflect.now())) continue;
     let run: ReflectionRun | null;
@@ -158,6 +165,8 @@ export async function* reflectQuiet(deps: WorkerDeps): AsyncGenerator<Reflection
 export async function reflectNow(deps: WorkerDeps, conversationId: string): Promise<ReflectionRun | null> {
   const { db } = deps.reflect;
   if (!db.prepare("select 1 from conversations where id = ?").get(conversationId)) throw new Error(`conversation ${conversationId} not found`);
+  const skipped = skippedProject(db, conversationId, deps.skipProjects);
+  if (skipped) throw new Error(`conversation ${conversationId} is in project ${skipped}, listed in memory.skip_projects: never reflected`);
   if (!claim(db, conversationId, deps.reflect.now())) throw new Error(`conversation ${conversationId} is being reflected`);
   try {
     db.prepare("update conversations set last_failure = null where id = ? and last_failure = 'save'").run(conversationId);

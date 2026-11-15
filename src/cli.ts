@@ -287,6 +287,7 @@ function workerDeps(config: Config, records: RecordStore, sink: EventSink, runId
     },
     save: save(COMMONS_CONVERSATION),
     quietMinutes: config.memory.quiet_minutes,
+    skipProjects: config.memory.skip_projects,
     log,
     event: sink.event,
   };

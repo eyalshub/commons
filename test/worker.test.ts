@@ -366,3 +366,28 @@ test("M10 Stage 1b: the hook's request() reflects the first four chunks of a lon
   expect(w.logs.filter((l) => "from_turn" in l).map((l) => [l.from_turn, l.to_turn, l.turns, l.attempts])).toEqual([[1, 24, 24, 4], [25, 30, 6, 1]]);
   await loop.stop();
 });
+
+test("memory.skip_projects: a test project's conversation is never picked, reflected now, or reflected on a hook request; its memories path stays list/show/delete (M10.5 §3.2)", async () => {
+  const db = openDb(":memory:");
+  seed(db, "cv_smoke", { lastClient: minutesAgo(40) });
+  seed(db, "cv_real");
+  db.prepare("update conversations set project = 'model-trial' where id = 'cv_smoke'").run();
+  expect(pickConversation(db, NOW, 15)).toBe("cv_smoke");
+  expect(pickConversation(db, NOW, 15, [], ["model-trial"])).toBe("cv_real");
+  const w = worker(db);
+  w.deps.skipProjects = ["model-trial"];
+  const runs = [];
+  for await (const r of reflectQuiet(w.deps)) runs.push(r.conversation_id);
+  expect(runs).toEqual(["cv_real"]);
+  await expect(reflectNow(w.deps, "cv_smoke")).rejects.toThrow("conversation cv_smoke is in project model-trial, listed in memory.skip_projects: never reflected");
+  const handle = startWorker(w.deps, { pollMs: 3_600_000, maintainMs: 3_600_000 });
+  expect(handle.request("cv_smoke")).toBe(true);
+  await handle.tick();
+  await handle.stop();
+  expect(db.prepare("select conversation_id from reflection_runs").all()).toEqual([{ conversation_id: "cv_real" }]);
+  // what reflection saved is listed by project, names its source, and is deleted like any memory
+  const [saved] = w.store.list({ project: "shop" });
+  expect(saved).toMatchObject({ title: "About cv_real", source_conversation_id: "cv_real" });
+  w.store.remove(saved!.id, "cli", "cli");
+  expect(w.store.list({ project: "shop" })).toEqual([]);
+});
