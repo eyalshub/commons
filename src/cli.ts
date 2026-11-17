@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { buildBaseline, writeBaseline } from "./baseline.ts";
+import { type Baseline, buildBaseline, diffBaselines, renderDiff, writeBaseline } from "./baseline.ts";
 import { Catalog, type Format } from "./catalog.ts";
 import { Discovery } from "./discovery.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
@@ -45,7 +45,7 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
        commons eval-retrieval [--set path] [--config path]
-       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path]`;
+       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>`;
 
 function parse() {
   try {
@@ -547,6 +547,7 @@ function rangeOf(text: string, tz: string): Range {
 
 /** `commons baseline`: every BASELINE_METRICS value over the range, written to measure.baselines_dir; prints the file's path (M10.6 §5). */
 function baseline(): void {
+  if (arg === "diff") return baselineDiff();
   if (arg !== undefined || !flags.range || !flags.label) return fail(USAGE, 2);
   const config = load({ allowMissingKeys: true }); // a report: no provider is called
   const tz = flags.tz ?? config.timezone;
@@ -565,6 +566,22 @@ function baseline(): void {
   } catch (e) {
     fail((e as Error).message); // a bad label, an existing file
   }
+}
+
+/** `commons baseline diff <a> <b>`: a path, or a file name in measure.baselines_dir; one row per metric, better / worse / same; exit 0 (a report). */
+function baselineDiff(): void {
+  const [, , a, b, extra] = positionals;
+  if (!a || !b || extra !== undefined) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true });
+  const read = (name: string): Baseline => {
+    const path = existsSync(name) ? name : join(resolve(config.measure.baselines_dir), name);
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as Baseline;
+    } catch (e) {
+      return fail(`${name}: ${(e as Error).message}`);
+    }
+  };
+  process.stdout.write(renderDiff(diffBaselines(read(a), read(b))));
 }
 
 const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline };

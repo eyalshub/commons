@@ -2,7 +2,7 @@ import { test, expect } from "vitest";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BASELINE_METRICS, buildBaseline, writeBaseline } from "../src/baseline.ts";
+import { type Baseline, BASELINE_METRICS, buildBaseline, DIRECTION, diffBaselines, writeBaseline } from "../src/baseline.ts";
 import { openDb } from "../src/db.ts";
 import type { Range } from "../src/dashboard/metrics.ts";
 import { todayIn } from "../src/time.ts";
@@ -54,4 +54,32 @@ test("an existing file is not overwritten", () => {
   expect(() => writeBaseline(dir, { ...b, counts: { ...b.counts, requests: 99 } })).toThrow(/exists/);
   expect(readFileSync(path, "utf8")).toBe(first);
   expect(existsSync(path)).toBe(true);
+});
+
+const withValues = (values: Record<string, number | null>): Baseline => ({
+  label: "x", created_at: "2026-11-17T00:00:00Z", range: { from: "2026-11-10", to: "2026-11-16" }, tz: "UTC", engine: [], counts: { requests: 0, conversations: 0, turns: 0 },
+  metrics: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v === null ? { value: null, reason: "none" } : { value: v }])),
+});
+const row = (a: Record<string, number | null>, b: Record<string, number | null>, name: string) => diffBaselines(withValues(a), withValues(b)).find((r) => r.metric === name)!;
+
+test("diff: lower is better for cost, higher for cache_read_share", () => {
+  expect(row({ cost_per_turn_usd_p50: 0.02 }, { cost_per_turn_usd_p50: 0.01 }, "cost_per_turn_usd_p50")).toEqual({ metric: "cost_per_turn_usd_p50", a: 0.02, b: 0.01, change: -0.01, verdict: "better" });
+  expect(row({ cost_per_turn_usd_p50: 0.01 }, { cost_per_turn_usd_p50: 0.02 }, "cost_per_turn_usd_p50").verdict).toBe("worse");
+  expect(row({ cache_read_share: 0.5 }, { cache_read_share: 0.7 }, "cache_read_share").verdict).toBe("better");
+  expect(row({ cache_read_share: 0.7 }, { cache_read_share: 0.5 }, "cache_read_share").verdict).toBe("worse");
+  // same: both 0, or a change under 1% of a
+  expect(row({ oversized_tool_results: 0 }, { oversized_tool_results: 0 }, "oversized_tool_results").verdict).toBe("same");
+  expect(row({ agent_input_tokens_p50: 5000 }, { agent_input_tokens_p50: 5040 }, "agent_input_tokens_p50").verdict).toBe("same");
+  expect(row({ agent_input_tokens_p50: 5000 }, { agent_input_tokens_p50: 5060 }, "agent_input_tokens_p50").verdict).toBe("worse");
+});
+
+test("diff: n/a on either side is n/a", () => {
+  expect(row({ tool_def_share: null }, { tool_def_share: 0.4 }, "tool_def_share")).toEqual({ metric: "tool_def_share", a: null, b: 0.4, change: null, verdict: "n/a" });
+  expect(row({ tool_def_share: 0.4 }, { tool_def_share: null }, "tool_def_share").verdict).toBe("n/a");
+  expect(row({ tool_def_share: 0.4 }, {}, "tool_def_share").verdict).toBe("n/a"); // missing from one file
+});
+
+test("every BASELINE_METRICS name has a direction", () => {
+  for (const n of BASELINE_METRICS) expect(DIRECTION[n], n).toMatch(/^(lower|higher)$/);
+  expect(Object.keys(DIRECTION).sort()).toEqual([...BASELINE_METRICS].sort());
 });

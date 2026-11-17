@@ -892,3 +892,19 @@ test("cli: baseline writes the snapshot file under measure.baselines_dir and pri
   expect(run(dir, "baseline", "--range", "2026-10-19..2026-10-20", "--label", "before", "--tz", "UTC")).toMatchObject({ status: 1, stderr: expect.stringContaining("exists") });
   expect(run(dir, "baseline", "--range", "last-week", "--label", "x").status).toBe(2);
 });
+
+test("cli: baseline diff prints one row per metric and exits 0", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const a = run(dir, "baseline", "--range", "2026-10-19..2026-10-19", "--label", "a", "--tz", "UTC").stdout.trim();
+  const b = run(dir, "baseline", "--range", "2026-10-20..2026-10-20", "--label", "b", "--tz", "UTC").stdout.trim();
+  const r = run(dir, "baseline", "diff", a, b.split(/[\\/]/).pop()!); // a path, and a bare name found in baselines_dir
+  expect(r.stderr).toBe("");
+  expect(r.status).toBe(0);
+  const lines = r.stdout.trim().split("\n");
+  expect(lines[0]).toMatch(/^metric\s+a\s+b\s+change\s+verdict$/);
+  expect(lines).toHaveLength(1 + 26);
+  expect(lines.find((l) => l.startsWith("agent_spend_usd "))).toMatch(/(better|worse|same|n\/a)$/);
+  expect(run(dir, "baseline", "diff", a).status).toBe(2);
+});
