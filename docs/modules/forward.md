@@ -1,6 +1,6 @@
 # Module notes: forwarding
 
-Files: `src/forward.ts`, `src/sse.ts`. Tests: `test/forward.test.ts`. Plan: Task 8 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`, Tasks 4–5 of `docs/superpowers/plans/2026-10-21-m5-translation.md`; spec §9 steps 5–6, §8 "Credentials".
+Files: `src/forward.ts`, `src/sse.ts`. Tests: `test/forward.test.ts`. Plan: Task 8 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`, Tasks 4–5 of `docs/archive/plans/2026-10-21-m5-translation.md`; spec §9 steps 5–6, §8 "Credentials".
 
 ## 1. What it does
 

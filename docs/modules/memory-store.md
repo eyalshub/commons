@@ -1,6 +1,6 @@
 # Module notes: memory store and search
 
-Files: `src/memory/store.ts`, `src/memory/search.ts`. Tests: `test/memory-store.test.ts`, `test/memory-search.test.ts`, `test/retrieval-eval.test.ts` (the synthetic retrieval set, `eval.md`). Plan: Tasks 3–4 of `docs/superpowers/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`, Stage 1 Task 2 of `docs/superpowers/plans/2026-10-26-m10-memory-v2.md`; spec §10.1, §10.2, §10.4, §10.6.
+Files: `src/memory/store.ts`, `src/memory/search.ts`. Tests: `test/memory-store.test.ts`, `test/memory-search.test.ts`, `test/retrieval-eval.test.ts` (the synthetic retrieval set, `eval.md`). Plan: Tasks 3–4 of `docs/archive/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/archive/plans/2026-10-21-m3-reflection.md`, Stage 1 Task 2 of `docs/archive/plans/2026-10-26-m10-memory-v2.md`; spec §10.1, §10.2, §10.4, §10.6.
 
 ## 1. What it does
 

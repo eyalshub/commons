@@ -1,6 +1,6 @@
 # Module notes: worker
 
-Files: `src/memory/worker.ts`, `src/cli.ts` (`workerDeps`, `commons reflect`, the `serve` wiring), one change in `src/memory/reflect.ts` (the park count). Tests: `test/worker.test.ts`, `test/cli.test.ts` (7 appended). Plan: Tasks 4 and 5 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.2, §10.5 step 1, §10.6, §14, §9 step 8.
+Files: `src/memory/worker.ts`, `src/cli.ts` (`workerDeps`, `commons reflect`, the `serve` wiring), one change in `src/memory/reflect.ts` (the park count). Tests: `test/worker.test.ts`, `test/cli.test.ts` (7 appended). Plan: Tasks 4 and 5 of `docs/archive/plans/2026-10-21-m3-reflection.md`; spec §10.2, §10.5 step 1, §10.6, §14, §9 step 8.
 
 ## 1. What it does
 

@@ -1,6 +1,6 @@
 # Module notes: cost and cli
 
-Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`, Task 4 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §14, §9 step 8, §8 (prices), §18.
+Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`, Task 4 of `docs/archive/plans/2026-10-21-m4-routing-and-compare.md`; spec §14, §9 step 8, §8 (prices), §18.
 
 ## 1. What it does
 

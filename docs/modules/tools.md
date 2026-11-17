@@ -1,6 +1,6 @@
 # Module: tools (M7.5, the tool server)
 
-Spec: `docs/superpowers/specs/2026-10-26-tool-server-design.md` (D1–D4 as proposed). Plan: `docs/superpowers/plans/2026-10-26-m7.5-tool-server.md`, Tasks 1–3, one stage.
+Spec: `docs/archive/specs/2026-10-26-tool-server-design.md` (D1–D4 as proposed). Plan: `docs/archive/plans/2026-10-26-m7.5-tool-server.md`, Tasks 1–3, one stage.
 
 ## 1. What it does
 

@@ -1,6 +1,6 @@
 # Module notes: dashboard metrics (M6 stages 3a and 3c)
 
-Files: `src/dashboard/metrics.ts` (row SQL shared with `src/dashboard/queries.ts`). Tests: `test/metrics.test.ts` (17), plus the `metrics` route and the query counter in `test/dashboard-api.test.ts`; the golden values `test/fixtures/metrics-stage3a.json`. Plan: Task 13 and stage 3c (Tasks 16b, 16c) of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §8, §6.2, §13, the `memory_baseline` spec-change table; module docs `evidence.md` §5–6, `profiles.md` §5–6, `dashboard-api.md`.
+Files: `src/dashboard/metrics.ts` (row SQL shared with `src/dashboard/queries.ts`). Tests: `test/metrics.test.ts` (17), plus the `metrics` route and the query counter in `test/dashboard-api.test.ts`; the golden values `test/fixtures/metrics-stage3a.json`. Plan: Task 13 and stage 3c (Tasks 16b, 16c) of `docs/archive/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §8, §6.2, §13, the `memory_baseline` spec-change table; module docs `evidence.md` §5–6, `profiles.md` §5–6, `dashboard-api.md`.
 
 ## 1. What it does
 

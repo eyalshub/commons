@@ -1,6 +1,6 @@
 # Module notes: reflect
 
-Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Tasks 2 and 3 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.5 (all), §10.3, §4, §16. M10 Stage 1b (chunked reflection): `docs/superpowers/plans/2026-10-26-m10-memory-v2.md`, Stage 1b.
+Files: `src/memory/reflect.ts`, `src/memory/prompts.ts` (reflection prompt). Tests: `test/reflect.test.ts`. Plan: Tasks 2 and 3 of `docs/archive/plans/2026-10-21-m3-reflection.md`; spec §10.5 (all), §10.3, §4, §16. M10 Stage 1b (chunked reflection): `docs/archive/plans/2026-10-26-m10-memory-v2.md`, Stage 1b.
 
 ## 1. What it does
 

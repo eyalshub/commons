@@ -1,6 +1,6 @@
 # Module notes: context injection
 
-Files: `src/context.ts`; wiring in `src/server.ts`, `src/cli.ts`, `src/record.ts` (`ensureConversation`), `test/helpers/mock-upstream.ts`. Tests: `test/context.test.ts`, the last two tests of `test/server.test.ts`, the last test of `test/replay.test.ts`. Plan: Task 6 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §9 step 4 and §10.4. M7 Stage 4 (Tasks 6–7, date header and memory budget): `src/time.ts` (`weekdayOf`), plan `docs/superpowers/plans/2026-10-25-m7-reliability-and-memory-safety.md`, spec §6–§7.
+Files: `src/context.ts`; wiring in `src/server.ts`, `src/cli.ts`, `src/record.ts` (`ensureConversation`), `test/helpers/mock-upstream.ts`. Tests: `test/context.test.ts`, the last two tests of `test/server.test.ts`, the last test of `test/replay.test.ts`. Plan: Task 6 of `docs/archive/plans/2026-10-20-m2-memory.md`; spec §9 step 4 and §10.4. M7 Stage 4 (Tasks 6–7, date header and memory budget): `src/time.ts` (`weekdayOf`), plan `docs/archive/plans/2026-10-25-m7-reliability-and-memory-safety.md`, spec §6–§7.
 
 ## 1. What it does
 

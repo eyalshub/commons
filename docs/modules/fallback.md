@@ -1,6 +1,6 @@
 # Module notes: fallback
 
-Files: `src/fallback.ts`; changes in `src/forward.ts` (the second attempt), `src/server.ts` (step 3b, the events), `src/catalog.ts` (`aliasPick`, `ofTier`), `src/config.ts` (`routing.fallback`), `src/events.ts` (`"fallback"`), `src/cli.ts` (one `Cooldowns` per `serve`), `src/dashboard/queries.ts` (`models().fallbacks`), `ui/pages/models.js` (`fallbackTable`), `test/helpers/mock-upstream.ts` (`statusByModel`, `routing`, `cooldowns`). Tests: `test/fallback.test.ts` (6), `test/forward.test.ts` (6 appended), `test/server.test.ts` (10 appended), `test/dashboard-api.test.ts` (1), `test/ui-lib.test.ts` (1), `test/xss.test.ts` (the models view). Plan: Tasks 4–5 of `docs/superpowers/plans/2026-10-25-m7-reliability-and-memory-safety.md`; spec §8, §11, §13 D2.
+Files: `src/fallback.ts`; changes in `src/forward.ts` (the second attempt), `src/server.ts` (step 3b, the events), `src/catalog.ts` (`aliasPick`, `ofTier`), `src/config.ts` (`routing.fallback`), `src/events.ts` (`"fallback"`), `src/cli.ts` (one `Cooldowns` per `serve`), `src/dashboard/queries.ts` (`models().fallbacks`), `ui/pages/models.js` (`fallbackTable`), `test/helpers/mock-upstream.ts` (`statusByModel`, `routing`, `cooldowns`). Tests: `test/fallback.test.ts` (6), `test/forward.test.ts` (6 appended), `test/server.test.ts` (10 appended), `test/dashboard-api.test.ts` (1), `test/ui-lib.test.ts` (1), `test/xss.test.ts` (the models view). Plan: Tasks 4–5 of `docs/archive/plans/2026-10-25-m7-reliability-and-memory-safety.md`; spec §8, §11, §13 D2.
 
 ## 1. What it does
 

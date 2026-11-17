@@ -1,6 +1,6 @@
 # Module notes: router
 
-Files: `src/router.ts`; changes in `src/server.ts` (step 3), `src/catalog.ts` (`has`, the kind filter), `src/record.ts` (two columns), `test/helpers/mock-upstream.ts` (`startCommons` options). Tests: `test/router.test.ts`, `test/server.test.ts` (6 appended), `test/catalog.test.ts` (3), `test/record.test.ts` (1). Plan: Tasks 1–2 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §9 step 3, §11, §4.
+Files: `src/router.ts`; changes in `src/server.ts` (step 3), `src/catalog.ts` (`has`, the kind filter), `src/record.ts` (two columns), `test/helpers/mock-upstream.ts` (`startCommons` options). Tests: `test/router.test.ts`, `test/server.test.ts` (6 appended), `test/catalog.test.ts` (3), `test/record.test.ts` (1). Plan: Tasks 1–2 of `docs/archive/plans/2026-10-21-m4-routing-and-compare.md`; spec §9 step 3, §11, §4.
 
 ## 1. What it does
 

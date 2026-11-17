@@ -1,6 +1,6 @@
 # Module notes: server
 
-Files: `src/server.ts`, `src/errors.ts`, `test/helpers/mock-upstream.ts`, `test/helpers/replay.ts`, `fixtures/*`. Tests: `test/server.test.ts`, `test/replay.test.ts`, `test/sse.test.ts` (the stage-5 nit). Plan: Task 9 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §9 (steps 1–3, 5–7), §12, §16.
+Files: `src/server.ts`, `src/errors.ts`, `test/helpers/mock-upstream.ts`, `test/helpers/replay.ts`, `fixtures/*`. Tests: `test/server.test.ts`, `test/replay.test.ts`, `test/sse.test.ts` (the stage-5 nit). Plan: Task 9 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`; spec §9 (steps 1–3, 5–7), §12, §16.
 
 ## 1. What it does
 

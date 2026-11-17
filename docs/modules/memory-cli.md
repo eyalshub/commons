@@ -1,6 +1,6 @@
 # Module notes: memory cli
 
-Files: `src/cli.ts` (the `memory` command), `src/server.ts` (the context-failure record fix). Tests: `test/cli.test.ts` (7 appended), `test/server.test.ts` (one assertion added to the existing database-throw test). Plan: Task 7 of `docs/superpowers/plans/2026-10-20-m2-memory.md`; spec §14, §10.1.
+Files: `src/cli.ts` (the `memory` command), `src/server.ts` (the context-failure record fix). Tests: `test/cli.test.ts` (7 appended), `test/server.test.ts` (one assertion added to the existing database-throw test). Plan: Task 7 of `docs/archive/plans/2026-10-20-m2-memory.md`; spec §14, §10.1.
 
 ## 1. What it does
 

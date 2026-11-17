@@ -1,6 +1,6 @@
 # Module notes: record and turns
 
-Files: `src/db.ts`, `src/record.ts`, `src/turns.ts`. Tests: `test/record.test.ts`, `test/turns.test.ts`. Plan: Tasks 6–7 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §9 steps 6–8 and §12.
+Files: `src/db.ts`, `src/record.ts`, `src/turns.ts`. Tests: `test/record.test.ts`, `test/turns.test.ts`. Plan: Tasks 6–7 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`; spec §9 steps 6–8 and §12.
 
 ## 1. What it does
 

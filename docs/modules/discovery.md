@@ -1,6 +1,6 @@
 # Module notes: discovery
 
-Files: `src/discovery.ts`; touches `src/config.ts` (`Provider.discover`, `Config.discovery`), `src/events.ts` (`EventKind` `"discovery"`), `src/catalog.ts` (`DiscoveredSource`), `src/runs.ts` (`addRunPrice`). Tests: `test/discovery.test.ts`, fixture `test/fixtures/openrouter-models.json`; config, catalog and runs tests appended. Plan: Tasks 1–2 of `docs/superpowers/plans/2026-10-25-m6.5-model-discovery.md`; spec §3, §4, §7, C2–C3.
+Files: `src/discovery.ts`; touches `src/config.ts` (`Provider.discover`, `Config.discovery`), `src/events.ts` (`EventKind` `"discovery"`), `src/catalog.ts` (`DiscoveredSource`), `src/runs.ts` (`addRunPrice`). Tests: `test/discovery.test.ts`, fixture `test/fixtures/openrouter-models.json`; config, catalog and runs tests appended. Plan: Tasks 1–2 of `docs/archive/plans/2026-10-25-m6.5-model-discovery.md`; spec §3, §4, §7, C2–C3.
 
 ## 1. What it does
 

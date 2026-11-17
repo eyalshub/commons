@@ -1,6 +1,6 @@
 # Module notes: compare
 
-Files: `src/compare.ts`, the `compare` command in `src/cli.ts`. Tests: `test/compare.test.ts`, the `compare` tests in `test/cli.test.ts`. Plan: Tasks 5–6 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §11, §14, §9 step 8.
+Files: `src/compare.ts`, the `compare` command in `src/cli.ts`. Tests: `test/compare.test.ts`, the `compare` tests in `test/cli.test.ts`. Plan: Tasks 5–6 of `docs/archive/plans/2026-10-21-m4-routing-and-compare.md`; spec §11, §14, §9 step 8.
 
 ## 1. What it does
 

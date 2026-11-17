@@ -1,6 +1,6 @@
 # Module notes: evidence (stages 1a, 1b)
 
-Files: `src/db.ts` (migration 1), `src/runs.ts`, `src/events.ts`; changes in `src/record.ts`, `src/server.ts`, `src/cli.ts`, `src/llm.ts`, `src/identity.ts`, `src/context.ts`, `src/forward.ts`, `src/redact.ts`, `src/translate/*.ts`, `src/memory/worker.ts`, `test/helpers/mock-upstream.ts`. Tests: `test/runs.test.ts` (6), `test/events.test.ts` (3), appended to `server.test.ts` (6), `record.test.ts` (2), `llm.test.ts`, `redact.test.ts`, `worker.test.ts` (1 each), `translate.test.ts` (2). Fixture: `test/fixtures/m5-db.sql`. Plan: Tasks 1–3 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §4, §5, §9.1, §11.2, §12.
+Files: `src/db.ts` (migration 1), `src/runs.ts`, `src/events.ts`; changes in `src/record.ts`, `src/server.ts`, `src/cli.ts`, `src/llm.ts`, `src/identity.ts`, `src/context.ts`, `src/forward.ts`, `src/redact.ts`, `src/translate/*.ts`, `src/memory/worker.ts`, `test/helpers/mock-upstream.ts`. Tests: `test/runs.test.ts` (6), `test/events.test.ts` (3), appended to `server.test.ts` (6), `record.test.ts` (2), `llm.test.ts`, `redact.test.ts`, `worker.test.ts` (1 each), `translate.test.ts` (2). Fixture: `test/fixtures/m5-db.sql`. Plan: Tasks 1–3 of `docs/archive/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §4, §5, §9.1, §11.2, §12.
 
 ## 1. What it does
 

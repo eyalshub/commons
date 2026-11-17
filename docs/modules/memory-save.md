@@ -1,6 +1,6 @@
 # Module notes: memory save
 
-Files: `src/memory/save.ts`, `src/memory/prompts.ts`, `fixtures/memory-probes.json`. Tests: `test/memory-save.test.ts`. Plan: Task 5 of `docs/superpowers/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/superpowers/plans/2026-10-21-m3-reflection.md`; spec §10.3 (and §10.1 for the row).
+Files: `src/memory/save.ts`, `src/memory/prompts.ts`, `fixtures/memory-probes.json`. Tests: `test/memory-save.test.ts`. Plan: Task 5 of `docs/archive/plans/2026-10-20-m2-memory.md`, Task 1 of `docs/archive/plans/2026-10-21-m3-reflection.md`; spec §10.3 (and §10.1 for the row).
 
 ## 1. What it does
 

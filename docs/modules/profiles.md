@@ -1,6 +1,6 @@
 # Module notes: client profiles and chat mode (M6 stage 2)
 
-Files: `src/profiles.ts`, `src/time.ts`, and the chat-mode branches in `src/identity.ts`, `src/turns.ts`, `src/context.ts`, `src/server.ts`, `src/record.ts`; config keys in `src/config.ts`. Tests: `test/profiles.test.ts`, `test/time.test.ts`, appended tests in `test/config.test.ts`, `identity.test.ts`, `turns.test.ts`, `context.test.ts`, `server.test.ts`, `replay.test.ts`. Plan: Tasks 8–10 of `docs/superpowers/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §6, §7.2, §9.1 (time zone), §12; Stage 0 notes `docs/notes/chat-clients.md`.
+Files: `src/profiles.ts`, `src/time.ts`, and the chat-mode branches in `src/identity.ts`, `src/turns.ts`, `src/context.ts`, `src/server.ts`, `src/record.ts`; config keys in `src/config.ts`. Tests: `test/profiles.test.ts`, `test/time.test.ts`, appended tests in `test/config.test.ts`, `identity.test.ts`, `turns.test.ts`, `context.test.ts`, `server.test.ts`, `replay.test.ts`. Plan: Tasks 8–10 of `docs/archive/plans/2026-10-22-m6-evidence-chat-dashboard.md`; M6 spec §6, §7.2, §9.1 (time zone), §12; Stage 0 notes `docs/notes/chat-clients.md`.
 
 ## 1. What it does
 

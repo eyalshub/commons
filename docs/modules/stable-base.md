@@ -1,6 +1,6 @@
 # Module notes: stable base (M10.5)
 
-Files: `src/dashboard/spend.ts` (new helpers), `src/server.ts` (step 3a), `src/dashboard/queries.ts` + `actions.ts` (overview field, `POST /spend/allow`), `ui/pages/overview.js` (`spendToday`), `src/memory/worker.ts` (`skippedProject`), `src/backup.ts` (new), `src/config.ts` (`spend`, `backup`, `memory.skip_projects`), `src/cli.ts` (serve's backup timer, worker deps), `scripts/serve.ps1`, `scripts/register-serve.ps1`. Tests: `test/spend.test.ts`, `test/spend-guard.test.ts`, `test/backup.test.ts`, one case each in `dashboard-actions`, `ui-lib`, `worker`, `config`, plus the XSS fixture. Spec: `docs/superpowers/specs/2026-11-15-m10.5-stable-base-design.md`; plan: `docs/superpowers/plans/2026-11-15-m10.5-stable-base.md`.
+Files: `src/dashboard/spend.ts` (new helpers), `src/server.ts` (step 3a), `src/dashboard/queries.ts` + `actions.ts` (overview field, `POST /spend/allow`), `ui/pages/overview.js` (`spendToday`), `src/memory/worker.ts` (`skippedProject`), `src/backup.ts` (new), `src/config.ts` (`spend`, `backup`, `memory.skip_projects`), `src/cli.ts` (serve's backup timer, worker deps), `scripts/serve.ps1`, `scripts/register-serve.ps1`. Tests: `test/spend.test.ts`, `test/spend-guard.test.ts`, `test/backup.test.ts`, one case each in `dashboard-actions`, `ui-lib`, `worker`, `config`, plus the XSS fixture. Spec: `docs/archive/specs/2026-11-15-m10.5-stable-base-design.md`; plan: `docs/archive/plans/2026-11-15-m10.5-stable-base.md`.
 
 ## 1. What it does
 

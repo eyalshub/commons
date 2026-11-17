@@ -1,6 +1,6 @@
 # Module notes: redact and identity
 
-Files: `src/redact.ts`, `src/identity.ts`. Tests: `test/redact.test.ts`, `test/identity.test.ts`. Plan: Tasks 4–5 of `docs/superpowers/plans/2026-10-20-m1-passthrough-and-record.md`; spec §13 and §9 step 2.
+Files: `src/redact.ts`, `src/identity.ts`. Tests: `test/redact.test.ts`, `test/identity.test.ts`. Plan: Tasks 4–5 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`; spec §13 and §9 step 2.
 
 ## 1. What it does
 

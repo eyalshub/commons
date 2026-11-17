@@ -1,6 +1,6 @@
 # Module notes: own calls (llm)
 
-Files: `src/llm.ts`. Tests: `test/llm.test.ts`. Plan: Task 2 of `docs/superpowers/plans/2026-10-20-m2-memory.md`, Task 3 of `docs/superpowers/plans/2026-10-21-m4-routing-and-compare.md`; spec §9 steps 5 and 8.
+Files: `src/llm.ts`. Tests: `test/llm.test.ts`. Plan: Task 2 of `docs/archive/plans/2026-10-20-m2-memory.md`, Task 3 of `docs/archive/plans/2026-10-21-m4-routing-and-compare.md`; spec §9 steps 5 and 8.
 
 ## 1. What it does
 
