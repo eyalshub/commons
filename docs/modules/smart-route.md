@@ -64,3 +64,5 @@ Stage 3 reads `route_decisions` (first decision per conversation = start of coun
 - Tests: two in `test/smart-route.test.ts` (explore 1 skips a model over the 5x ratio; explore 0 keeps the first), `by_model` and `models` in `test/route-savings.test.ts`.
 
 - **Classifier timeout 6000 ms (2026-11-17, live):** the first live chat after the restart timed out at the planned 2000 ms (deepseek-v4-flash via OpenRouter took 22 s); history of short calls on that model: p50 2.3 s, p90 4.9 s. Default raised to 6000; only a chat's first message waits.
+
+- **Client retries are not regenerates (2026-11-17, live):** a promptfoo retry after its own timeout resent the same text while the first answer was still running and was read as a regenerate. `answered()` now requires the conversation's latest client row to have finished without error before the new request; and `commit` re-reads the binding under the write lock, so two parallel first requests that pick the same model leave one decision row (the second used to record a duplicate).

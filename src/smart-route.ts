@@ -70,7 +70,7 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
     const kept = route(db, catalog, { name: AUTO_ALIAS, format, conversationId, now }); // slides the binding
     if (!last || last.model !== row.bound_model) return kept; // bound before M11 or by the alias pick: left as it is
     if (text === undefined) return { ...kept, tier: last.tier }; // a tool loop or continuation: not a new person turn
-    const signal = routing.signals !== false ? (prevHash === hash ? "regenerate" : (correctionOf(text) && `correction: ${correctionOf(text)}`)) : undefined;
+    const signal = routing.signals !== false ? (prevHash === hash && answered(db, conversationId, now) ? "regenerate" : (correctionOf(text) && `correction: ${correctionOf(text)}`)) : undefined;
     const upgraded = last.decidedBy === "upgrade" || last.decidedBy === "signal";
     // BOUND → UPGRADED: a dissatisfaction signal first (Amendment A §10.2), else the rules (§5.3); UPGRADED never moves again
     let to: { tier: RouteTier; by: "signal" | "upgrade"; reason: string } | undefined;
@@ -139,10 +139,23 @@ function explore(deps: SmartDeps, tier: RouteTier, format: Format, first: Resolv
   return pool.length ? pool[Math.floor(draw() * pool.length)] : undefined;
 }
 
+/** The conversation's latest client request finished without error before `now`: a resend while it is still running (a client retry) is not a regenerate. */
+function answered(db: DatabaseSync, conversationId: string, now: string): boolean {
+  const r = db.prepare("select at, duration_ms, error_json from requests where conversation_id = ? and origin = 'client' order by seq desc limit 1").get(conversationId) as
+    | { at: string; duration_ms: number; error_json: string | null }
+    | undefined;
+  return !!r && r.error_json === null && Date.parse(r.at) + r.duration_ms <= Date.parse(now);
+}
+
 /** Bind (compare-and-set from `old`) and record the decision in one transaction, so no binding is left without its decision. Returns the bound model. */
 function commit(db: DatabaseSync, old: string | null, d: RouteDecision): string {
   db.exec("begin immediate");
   try {
+    const cur = (db.prepare("select bound_model from conversations where id = ?").get(d.conversationId) as { bound_model: string | null } | undefined)?.bound_model ?? null;
+    if (cur !== old) {
+      db.exec("commit");
+      return cur ?? d.model; // a parallel request bound first (even to the same model): its decision stands, no second row
+    }
     const won = bind(db, d.conversationId, old, d.model, d.at);
     if (won === d.model) recordDecision(db, d);
     db.exec("commit");

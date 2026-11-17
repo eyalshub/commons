@@ -21,7 +21,7 @@ const ANSWER: FixtureLine = {
 const isClassifier = (b: Obj) => b.messages?.[0]?.content === CLASSIFIER_SYSTEM;
 /** The classifier answers by the user text: "DEEP …" → deep, "CODE …" → code, "SLOW …" → past the timeout, "SHY …" → fast at 0.4, else fast 0.9. */
 const reply = (b: Obj) => {
-  if (!isClassifier(b)) return undefined;
+  if (!isClassifier(b)) return String(b.messages?.at(-1)?.content ?? "").startsWith("LAGANS") ? { delayMs: 600 } : undefined;
   const t: string = b.messages[1].content;
   const json = (tier: string, confidence: number) => [{ role: "assistant", content: `{"tier":"${tier}","confidence":${confidence},"reason":"test"}` }];
   if (t.startsWith("SLOW")) return { content: json("deep", 1), delayMs: 800 };
@@ -219,6 +219,19 @@ test("explore 0 (or unset): always the tier's first model", async () => {
   try {
     await chat([u("SHY one")]);
     expect(served()).toEqual(["m-bal"]);
+  } finally {
+    await c.close();
+  }
+});
+
+test("a resend while the first answer is still running (a client retry) is not a regenerate", async () => {
+  const { c, chat, decisions } = await setup();
+  try {
+    const first = chat([u("LAGANS hello")]);
+    await new Promise((r) => setTimeout(r, 200));
+    await Promise.all([first, chat([u("LAGANS hello")])]);
+    expect(decisions().map((d) => d.decided_by)).toEqual(["model"]);
+    expect(c.events().filter((e) => e.code === "route.signal")).toEqual([]);
   } finally {
     await c.close();
   }
