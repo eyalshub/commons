@@ -200,8 +200,8 @@ test("smart routing throws (route_decisions dropped) → route.smart_failed and 
   }
 });
 
-test("explore 1: a new chat binds another model of the tier no pricier than its first (the pricier one never), reason starts explore;", async () => {
-  const models: ModelEntry[] = [...MODELS, { name: "m-bal-pricey", provider: "openai", tier: "balanced", price: { in: 5, out: 20 } }, { name: "m-bal-cheap", provider: "openai", tier: "balanced", price: { in: 0.5, out: 2 } }];
+test("explore 1: a new chat binds another model of the tier within explore_max_ratio (5x) of its first, never one over it; reason starts explore;", async () => {
+  const models: ModelEntry[] = [...MODELS, { name: "m-bal-pricey", provider: "openai", tier: "balanced", price: { in: 10, out: 40 } }, { name: "m-bal-cheap", provider: "openai", tier: "balanced", price: { in: 0.5, out: 2 } }];
   const { c, chat, served, decisions } = await setup({ ...SMART, explore: 1 }, models);
   try {
     await chat([u("SHY one")]);

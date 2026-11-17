@@ -16,7 +16,7 @@ import type { Delta } from "./turns.ts";
  * M11: smart routing of `commons-auto` chats. One state machine per conversation, kept in `conversations.bound_model` and `route_decisions`:
  *
  *   UNBOUND ──first message──▶ BOUND(tier)            tier = cap ? fast : classifier (low-confidence fast → balanced) ?? rules;
- *                                                      model = the tier's first, or (explore share) another no pricier
+ *                                                      model = the tier's first, or (explore share) a peer up to explore_max_ratio x its price
  *   BOUND(tier) ──new person turn──▶ UPGRADED(tier')   once, only upward: a signal (regenerate / correction) → next tier,
  *                                                      else the rules on the new text when they say stronger
  *   UPGRADED ──────────────────────▶ UPGRADED          the router never moves it again
@@ -125,7 +125,7 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
 }
 
 /**
- * With probability `routing.explore`, another model of the tier for this format, priced and no pricier (in + out) than the tier's first;
+ * With probability `routing.explore`, another model of the tier for this format, priced, at most `explore_max_ratio` times the tier's first (in + out);
  * undefined otherwise. Spreads new chats over the tier so regret and cost can be compared per model.
  */
 function explore(deps: SmartDeps, tier: RouteTier, format: Format, first: Resolved): Resolved | undefined {
@@ -133,7 +133,8 @@ function explore(deps: SmartDeps, tier: RouteTier, format: Format, first: Resolv
   const draw = deps.random ?? Math.random;
   if (rate <= 0 || draw() >= rate) return undefined;
   const cost = (m: string) => { const p = deps.catalog.price(m); return p?.in === undefined || p.out === undefined ? undefined : p.in + p.out; };
-  const cap = cost(first.model);
+  const base = cost(first.model);
+  const cap = base === undefined ? undefined : Math.max(base, 0.01) * (deps.config.routing.explore_max_ratio ?? 5); // a free first model still allows cheap peers
   const pool = deps.catalog.ofTier(tier, format).filter((r) => r.model !== first.model && cap !== undefined && (cost(r.model) ?? Infinity) <= cap);
   return pool.length ? pool[Math.floor(draw() * pool.length)] : undefined;
 }

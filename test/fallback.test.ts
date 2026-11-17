@@ -100,7 +100,7 @@ test("config: routing.fallback defaults to true; false accepted; a string is a C
     return file;
   };
   const base = "providers: { anthropic: { kind: anthropic, key: $A } }\nmodels: [{ name: m, provider: anthropic, tier: fast }]\n";
-  expect(loadConfig(write(base), { A: "k" }).routing).toMatchObject({ fallback: true, smart: true, classifier: "deepseek/deepseek-v4-flash", classifier_timeout_ms: 2000, classifier_max_chars: 4000, daily_cap_usd: null, min_confidence: 0.7, signals: true, explore: 0.2 });
+  expect(loadConfig(write(base), { A: "k" }).routing).toMatchObject({ fallback: true, smart: true, classifier: "deepseek/deepseek-v4-flash", classifier_timeout_ms: 2000, classifier_max_chars: 4000, daily_cap_usd: null, min_confidence: 0.7, signals: true, explore: 0.2, explore_max_ratio: 5 });
   expect(loadConfig(write(`${base}routing: { fallback: false }\n`), { A: "k" }).routing).toMatchObject({ fallback: false });
   expect(() => loadConfig(write(`${base}routing: { fallback: "yes" }\n`), { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(write(`${base}routing: { fallback: "yes" }\n`), { A: "k" })).toThrow(/^routing\.fallback: /);
