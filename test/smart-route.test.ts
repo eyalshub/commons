@@ -31,8 +31,8 @@ const reply = (b: Obj) => {
   return { content: json("fast", 0.9) };
 };
 
-async function setup(routing: Config["routing"] = SMART) {
-  const c = await startCommons([ANSWER], { clients: CLIENTS, models: MODELS, aliases: { "commons-auto": { pick: "balanced" } }, routing, reply });
+async function setup(routing: Config["routing"] = SMART, models: ModelEntry[] = MODELS) {
+  const c = await startCommons([ANSWER], { clients: CLIENTS, models, aliases: { "commons-auto": { pick: "balanced" } }, routing, reply });
   const chat = async (messages: Obj[], model = "commons-auto") => {
     const r = await fetch(`${c.base}/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ model, messages, stream: false }) });
     await r.text();
@@ -195,6 +195,30 @@ test("smart routing throws (route_decisions dropped) → route.smart_failed and 
     expect(await chat([u("DEEP plan")])).toBe(200);
     expect(served()).toEqual(["m-bal"]);
     expect(c.logs.map((l) => l.code)).toContain("route.smart_failed");
+  } finally {
+    await c.close();
+  }
+});
+
+test("explore 1: a new chat binds another model of the tier no pricier than its first (the pricier one never), reason starts explore;", async () => {
+  const models: ModelEntry[] = [...MODELS, { name: "m-bal-pricey", provider: "openai", tier: "balanced", price: { in: 5, out: 20 } }, { name: "m-bal-cheap", provider: "openai", tier: "balanced", price: { in: 0.5, out: 2 } }];
+  const { c, chat, served, decisions } = await setup({ ...SMART, explore: 1 }, models);
+  try {
+    await chat([u("SHY one")]);
+    await chat([u("SHY two")]);
+    expect(served()).toEqual(["m-bal-cheap", "m-bal-cheap"]);
+    expect(decisions().map((d) => [d.tier, d.model, d.reason.startsWith("explore; low confidence")])).toEqual([["balanced", "m-bal-cheap", true], ["balanced", "m-bal-cheap", true]]);
+  } finally {
+    await c.close();
+  }
+});
+
+test("explore 0 (or unset): always the tier's first model", async () => {
+  const models: ModelEntry[] = [...MODELS, { name: "m-bal-cheap", provider: "openai", tier: "balanced", price: { in: 0.5, out: 2 } }];
+  const { c, chat, served } = await setup({ ...SMART, explore: 0 }, models);
+  try {
+    await chat([u("SHY one")]);
+    expect(served()).toEqual(["m-bal"]);
   } finally {
     await c.close();
   }

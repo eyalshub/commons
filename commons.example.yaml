@@ -62,6 +62,7 @@ routing:
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
   min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
+  explore: 0.2            # share of new chats sent to another model of the tier (no pricier than its first), to compare models; 0 = off
 
 tools:
   reach:

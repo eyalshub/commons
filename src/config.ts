@@ -56,6 +56,7 @@ export type RoutingConfig = {
   daily_cap_usd?: number | null; // over it, new routed chats bind fast
   min_confidence?: number; // M11 Amendment A §10.1: a `fast` answer below it binds balanced
   signals?: boolean; // M11 Amendment A §10.2: regenerate / correction turns trigger the one upgrade
+  explore?: number; // share of new chats bound to another model of the tier, no pricier than its first, to gather per-model data
 };
 /** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
 export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
@@ -168,6 +169,7 @@ const schema = z
         daily_cap_usd: z.number().nonnegative().nullable().default(null),
         min_confidence: z.number().min(0).max(1).default(0.7),
         signals: z.boolean().default(true),
+        explore: z.number().min(0).max(1).default(0.2),
       })
       .default({}),
     tools: z
@@ -341,6 +343,7 @@ routing:
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
   min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
+  explore: 0.2            # share of new chats sent to another model of the tier (no pricier than its first), to compare models; 0 = off
 
 tools:
   reach:

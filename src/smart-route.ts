@@ -15,7 +15,8 @@ import type { Delta } from "./turns.ts";
 /**
  * M11: smart routing of `commons-auto` chats. One state machine per conversation, kept in `conversations.bound_model` and `route_decisions`:
  *
- *   UNBOUND ──first message──▶ BOUND(tier)            tier = cap ? fast : classifier (low-confidence fast → balanced) ?? rules
+ *   UNBOUND ──first message──▶ BOUND(tier)            tier = cap ? fast : classifier (low-confidence fast → balanced) ?? rules;
+ *                                                      model = the tier's first, or (explore share) another no pricier
  *   BOUND(tier) ──new person turn──▶ UPGRADED(tier')   once, only upward: a signal (regenerate / correction) → next tier,
  *                                                      else the rules on the new text when they say stronger
  *   UPGRADED ──────────────────────▶ UPGRADED          the router never moves it again
@@ -28,7 +29,7 @@ export type SmartRouted = Routed & { tier?: RouteTier };
 export type SmartState = { lastText: Map<string, string>; capDay?: string }; // shortcut: regenerate detection is per process; a restart misses one signal
 export type SmartDeps = {
   db: DatabaseSync; catalog: Catalog; config: Config; own: OwnCallDeps; state: SmartState;
-  log: (e: TypedError) => void; event?: (e: EventInput) => void;
+  log: (e: TypedError) => void; event?: (e: EventInput) => void; random?: () => number; // tests pin the explore draw
 };
 export type SmartReq = { body: Record<string, unknown>; format: Format; conversationId: string; now: string; side: boolean; delta: Delta };
 
@@ -109,8 +110,10 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
     else d = { tier: rules.tier, decidedBy: "rules", reason: rules.reason, classifierRequestId: c?.requestId };
   }
   if (!first(d.tier) && d.decidedBy !== "rules" && first(rules.tier)) d = { tier: rules.tier, decidedBy: "rules", reason: rules.reason };
-  const target: Resolved | undefined = first(d.tier);
+  let target: Resolved | undefined = first(d.tier);
   if (!target) return today(deps, req); // no model for that tier and format: today's pick, no decision row (Review Focus 3)
+  const alt = explore(deps, d.tier, format, target);
+  if (alt) [target, d] = [alt, { ...d, reason: `explore; ${d.reason}` }];
 
   const won = commit(db, row.bound_model, { conversationId, at: now, model: target.model, ...d });
   if (won !== target.model) {
@@ -119,6 +122,20 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
     return { resolved: { ...catalog.resolve(won, format), requested: AUTO_ALIAS, source: "alias" }, switchedFrom: null, ...(winner ? { tier: winner.tier } : {}) };
   }
   return { resolved: target, switchedFrom: row.bound_model && row.bound_model !== target.model ? row.bound_model : null, tier: d.tier };
+}
+
+/**
+ * With probability `routing.explore`, another model of the tier for this format, priced and no pricier (in + out) than the tier's first;
+ * undefined otherwise. Spreads new chats over the tier so regret and cost can be compared per model.
+ */
+function explore(deps: SmartDeps, tier: RouteTier, format: Format, first: Resolved): Resolved | undefined {
+  const rate = deps.config.routing.explore ?? 0;
+  const draw = deps.random ?? Math.random;
+  if (rate <= 0 || draw() >= rate) return undefined;
+  const cost = (m: string) => { const p = deps.catalog.price(m); return p?.in === undefined || p.out === undefined ? undefined : p.in + p.out; };
+  const cap = cost(first.model);
+  const pool = deps.catalog.ofTier(tier, format).filter((r) => r.model !== first.model && cap !== undefined && (cost(r.model) ?? Infinity) <= cap);
+  return pool.length ? pool[Math.floor(draw() * pool.length)] : undefined;
 }
 
 /** Bind (compare-and-set from `old`) and record the decision in one transaction, so no binding is left without its decision. Returns the bound model. */
