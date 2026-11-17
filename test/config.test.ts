@@ -255,3 +255,22 @@ test("config backup: off by default, keep 7; ~ in dir is the home folder (M10.5 
   expect(loadConfig(write(base + "backup: { dir: ~/commons-backups/db, keep: 3 }\n"), { A: "k" }).backup).toEqual({ dir: join(homedir(), "commons-backups/db"), keep: 3 });
   expect(() => loadConfig(write(base + "backup: { keep: 0 }\n"), { A: "k" })).toThrow(/backup\.keep/);
 });
+
+test("measure: defaults", () => {
+  expect(loadConfig(write(base), { A: "k" }).measure).toEqual({
+    tool_result_warn_chars: 30000, search_tools: ["search_web"], baselines_dir: "docs/notes/baselines", review_model: null, review_max_chars: 12000,
+  });
+});
+
+test("measure: tool_result_warn_chars 0 and review_max_chars 100 are ConfigErrors", () => {
+  for (const bad of ["tool_result_warn_chars: 0", "review_max_chars: 100"]) {
+    const file = write(`${base}measure: { ${bad} }\n`);
+    expect(() => loadConfig(file, { A: "k" })).toThrow(ConfigError);
+    expect(() => loadConfig(file, { A: "k" })).toThrow(new RegExp(`^measure\.${bad.split(":")[0]}: `));
+  }
+});
+
+test("measure.review_model must be a catalog model", () => {
+  expect(loadConfig(write(base + "measure: { review_model: m }\n"), { A: "k" }).measure.review_model).toBe("m");
+  expect(() => loadConfig(write(base + "measure: { review_model: nope }\n"), { A: "k" })).toThrow(/^measure\.review_model: no catalog model named nope/);
+});

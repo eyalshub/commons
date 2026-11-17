@@ -195,7 +195,7 @@ export async function startCommons(
     dashboard: { thresholds: {}, daily_spend_cap_usd: 1, storage_warn_gb: 10 },
     discovery: { refresh_hours: 6 },
     routing: opts.routing ?? { fallback: true },
-    tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4, ...opts.tools } },
+    tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4, ...opts.tools } }, measure: { tool_result_warn_chars: 30000, search_tools: ["search_web"], baselines_dir: "docs/notes/baselines", review_model: null, review_max_chars: 12000 },
   };
   const db = opts.db ?? openDb(":memory:");
   const trajectoriesDir = join(dir, "trajectories");

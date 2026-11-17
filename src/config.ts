@@ -40,7 +40,10 @@ export type Config = {
   tools: ToolsConfig; // default enabled false (M7.5 D2)
   backup?: BackupConfig; // M10.5: always set by loadConfig; absent means off
   spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
+  measure: MeasureConfig; // M10.6 §3.3
 };
+/** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
+export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
 /** M10.5 §2.2: USD per local day over every request except dashboard actions; `false` in YAML (null here) turns a level off. */
 /** M10.5 §4.2: serve writes one copy of commons.db a day into `dir` and keeps the newest `keep`; off when dir is null. */
 export type BackupConfig = { dir: string | null; keep: number };
@@ -129,6 +132,15 @@ const schema = z
       .refine((s) => s.hard_usd === null || s.warn_usd === null || s.hard_usd >= s.warn_usd, { message: "must be at least spend.warn_usd", path: ["hard_usd"] })
       .default({}),
     backup: z.object({ dir: z.string().min(1).optional().transform((d) => d ?? null), keep: z.number().int().min(1).default(7) }).default({}),
+    measure: z
+      .object({
+        tool_result_warn_chars: z.number().int().min(1000).default(30000),
+        search_tools: z.array(z.string().min(1)).default(["search_web"]),
+        baselines_dir: z.string().min(1).default("docs/notes/baselines"),
+        review_model: z.string().optional().transform((m) => m ?? null),
+        review_max_chars: z.number().int().min(1000).default(12000),
+      })
+      .default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
     routing: z.object({ fallback: z.boolean().default(true) }).default({}),
     tools: z
@@ -157,6 +169,8 @@ const schema = z
     for (const [name, a] of Object.entries(c.aliases))
       if (a.model && !c.models.some((m) => m.name === a.model))
         ctx.addIssue({ code: "custom", path: ["aliases", name], message: `no catalog model named ${a.model}` });
+    if (c.measure.review_model && !c.models.some((m) => m.name === c.measure.review_model))
+      ctx.addIssue({ code: "custom", path: ["measure", "review_model"], message: `no catalog model named ${c.measure.review_model}` });
     const { memory } = c;
     const fast = c.models.find((m) => m.tier === "fast")?.name;
     for (const field of ["judge_model", "reflection_model"] as const) {
@@ -278,6 +292,13 @@ spend:                    # USD per local day over every request except dashboar
 backup:
   # dir: ~/commons-backups/db   # serve writes commons-<day>.db here daily; off while unset
   keep: 7
+
+measure:
+  tool_result_warn_chars: 30000   # a tool result longer than this is flagged on the Tools page and in the Inbox
+  search_tools: [search_web]      # tool names counted as searches per turn
+  baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files
+  # review_model: claude-sonnet-5       # catalog model for the optional paid benchmark review; off while unset
+  review_max_chars: 12000
 
 trajectory:
   store_bodies: full      # full | delta | none
