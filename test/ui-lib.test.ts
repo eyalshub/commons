@@ -665,3 +665,29 @@ describe("stage 6 pages", () => {
     expect(storageFacts({ ...s, projected_bytes_30d: 1e9 }, 10).at(-1)![1]).toBe("10 GB");
   });
 });
+
+// ---- M10.6 Stage 4: Tools and Compare pages ----------------------------------------------------------------
+
+import { perToolTable, toolsView } from "../ui/pages/tools.js";
+
+describe("M10.6 pages", () => {
+  test("toolsView: the per-tool table, offered and never called, oversized results linked to their conversation, ≈ on the definitions' share", () => {
+    const d = {
+      offered_mean: 12.5, def_share: 0.234,
+      per_tool: [{ name: "search_web", calls: 4, result_chars_p95: 41000, error_rate: 0.25, oversized: 1 }, { name: "read_file", calls: 1, result_chars_p95: null, error_rate: null, oversized: 0 }],
+      unused: ["run_shell"],
+      oversized: [{ conversation_id: "cv1", request_id: "rq2", name: "search_web", chars: 41000 }],
+    };
+    const tree = toolsView(d, "UTC");
+    const text = textOf(tree);
+    expect(text).toContain("≈ 23.4%");
+    expect(text).toContain("12.5");
+    expect(text).toContain("run_shell");
+    expect(perToolTable(d.per_tool).rows.map((r) => [cells(r), r.cls])).toEqual([[["search_web", "4", "41,000", "25.0%", "1"], "warn"], [["read_file", "1", "—", "—", "0"], undefined]]);
+    expect(walk(tree).filter((n) => n.type === "a").map((n) => n.props.href)).toEqual(["#/conversations/cv1"]);
+    const none = textOf(toolsView({ offered_mean: null, def_share: null, per_tool: [], unused: [], oversized: [] }, "UTC"));
+    expect(none).toMatch(/No tool call in this range/);
+    expect(none).toMatch(/Every offered tool was called/);
+    expect(none).not.toContain("≈");
+  });
+});

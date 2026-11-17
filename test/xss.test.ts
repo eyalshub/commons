@@ -283,3 +283,17 @@ describe("XSS through the stage 6 pages (Review Focus 4)", () => {
     }
   });
 });
+
+import { toolsView } from "../ui/pages/tools.js";
+
+describe("XSS through the M10.6 pages (Review Focus 4)", () => {
+  test("Tools: tool names, ids and the unused list render as text", () => {
+    const P = PAYLOADS;
+    expectTextOnly(toolsView({
+      offered_mean: 1, def_share: 0.1,
+      per_tool: [{ name: all, calls: 1, result_chars_p95: 1, error_rate: 0, oversized: 1 }],
+      unused: [P[0], P[1]],
+      oversized: [{ conversation_id: P[2], request_id: P[3], name: all, chars: 40000 }],
+    }, "UTC"));
+  });
+});
