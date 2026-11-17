@@ -76,7 +76,7 @@ test("every §9.2 route answers on a seeded db; unknown route 404", async () => 
   expect(settings.config.providers.anthropic).toEqual({ kind: "anthropic", url: expect.any(String), key: true }); // presence only
   expect(JSON.stringify(settings)).not.toContain("sk-ant-fake1");
   const metrics = (await c.api("/metrics?range=30d")).body;
-  expect(Object.keys(metrics.metrics)).toHaveLength(45);
+  expect(Object.keys(metrics.metrics)).toHaveLength(53);
   expect(metrics.metrics.agent_spend_usd.value).toBeGreaterThan(0);
   expect(Object.keys((await c.api("/metrics?names=error_rate&group=profile&range=30d")).body.metrics.error_rate.groups)).toEqual(expect.arrayContaining(["agent", "librechat", "openwebui"]));
   const inbox = (await c.api("/inbox")).body;

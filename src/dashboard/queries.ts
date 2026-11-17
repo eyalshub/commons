@@ -185,7 +185,7 @@ export const REQUESTS_PER_HOUR = "select substr(at, 1, 13) as h, count(*) as n f
 export function windowRows(db: DatabaseSync, w: { fromIso: string; toIso: string }): (CostedRow & Record<string, any>)[] {
   const stmt = db.prepare(
     `select ${PRICED_COLUMNS}, r.served_model as model, r.served_provider, r.stream, r.first_byte_ms, r.duration_ms, r.switched_from, m.ok, m.translated, m.parse_fault,
-       m.route_source, m.commons_ms, m.identity_ms, m.route_ms, m.context_ms, m.embed_ms, m.redactions, m.reflection_run_id, e.version, ${PROFILE_SQL} as profile, c.project
+       m.route_source, m.commons_ms, m.identity_ms, m.route_ms, m.context_ms, m.embed_ms, m.redactions, m.reflection_run_id, m.tools_offered, m.tools_bytes, e.version, ${PROFILE_SQL} as profile, c.project
      from requests r ${ROW_JOINS} where r.at >= ? and r.at < ?`,
   );
   const read = (a: string, b: string) => {

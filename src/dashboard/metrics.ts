@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { MeasureConfig } from "../config.ts";
 import { UNASSIGNED } from "../memory/store.ts";
 import { addDays } from "./spend.ts";
 import { todayIn } from "../time.ts";
@@ -13,7 +14,10 @@ type Row = Record<string, any>;
 /** What a metric computes from its rows; `check` is the number its warning compares with the threshold (warn when check > threshold). */
 type Out = { value: number | null; reason?: string; groups?: Record<string, number | null>; check?: number | null };
 /** `warnDays`: §8 fixes the warning's window (7 or 30 days ending with the range); the value still follows the range asked for. */
-type Def = { rows(db: DatabaseSync, w: Window, read: Read): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window; read: Read }): Out; warnDays?: number };
+type Def = { rows(db: DatabaseSync, w: Window, read: Read): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window; read: Read; measure: Measure }): Out; warnDays?: number };
+/** The `measure` settings metrics read (M10.6 §3.3), passed like thresholds: `config.measure` from the API, the config defaults otherwise. */
+export type Measure = Pick<MeasureConfig, "tool_result_warn_chars" | "search_tools">;
+export const MEASURE_DEFAULTS: Measure = { tool_result_warn_chars: 30000, search_tools: ["search_web"] };
 /** A row source read through `read`: once per (source, window) for every metric of one call. */
 type Source<W, T> = (db: DatabaseSync, w: W, read: Read) => T;
 export type Read = <W extends { fromIso: string; toIso: string }, T>(f: Source<W, T>, w: W) => T;
@@ -66,6 +70,9 @@ export const DEFAULT_THRESHOLDS: Record<string, number> = {
   dashboard_api_ms_p95: 150,
   promote_failures: 0, // §5 Maintenance
   requests_per_turn_p95: 10, // M10.6 §4: agent rows per turn
+  tool_error_rate: 0.1,
+  oversized_tool_results: 0, // results over measure.tool_result_warn_chars
+  searches_per_turn_p95: 4,
 };
 
 // ---- row sources -----------------------------------------------------------------------------------------
@@ -157,6 +164,48 @@ const agentPerTurn = (rows: Row[]) => [...byUnit(agentRows(rows).filter((r) => r
 /** Input tokens of the first agent row (by seq) of each conversation, when it has usage. */
 const firstAgentInput = (rows: Row[]) =>
   [...byUnit(agentRows(rows)).values()].map((u) => u.reduce((a, b) => (b.seq < a.seq ? b : a))).filter((r) => r.usage_input !== null).map((r) => promptSize(r as never));
+
+/** Tool calls made by requests in the window (by the calling request's time), with the result's size and error flag (M10.6 §3.2). */
+const toolRows = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select tc.name, tc.result_request_id, tc.result_chars, tc.result_error, r.id as request_id, r.conversation_id, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+      from tool_calls tc join requests r on r.id = tc.request_id ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
+/** The calls of each turn's agent rows, as `unit` = the turn id, beside the turns themselves (a turn without a call counts 0). */
+const turnToolRows = (db: DatabaseSync, w: Window, read: Read) => [
+  ...read(turnUnits, w).map((r) => ({ ...r, src: "turn" })),
+  ...(db.prepare(`select t.id as unit, tc.name, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+      from requests r ${TURN_START_JOIN} ${ROW_JOINS}
+      join requests r2 indexed by requests_conversation on r2.conversation_id = r.conversation_id and r2.seq >= r.seq and r2.turn_id = t.id
+        and r2.origin = 'client' and r2.purpose is null and r2.endpoint != 'count_tokens'
+      join tool_calls tc on tc.request_id = r2.id where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[]).map((r) => ({ ...r, src: "call" })),
+];
+/**
+ * Tool names offered in the window: every `tools_names` written in it, and per conversation the names in effect at its first row in the window
+ * (written before the window and unchanged since: NULL rows mean "same as before", §3.1). Beside them, the names called in the window.
+ */
+const offeredRows = (db: DatabaseSync, w: Window, read: Read) => [
+  ...(db.prepare(`select m.tools_names as names from requests r join request_meta m on m.request_id = r.id where r.at >= ? and r.at < ? and m.tools_names is not null
+      union select (select m3.tools_names from requests r3 indexed by requests_conversation join request_meta m3 on m3.request_id = r3.id
+          where r3.conversation_id = x.conversation_id and r3.seq < x.seq and m3.tools_names is not null order by r3.seq desc limit 1)
+        from (select r.conversation_id, min(r.seq) as seq from requests r where r.at >= ? and r.at < ? group by r.conversation_id) x`)
+    .all(w.fromIso, w.toIso, w.fromIso, w.toIso) as Row[])
+    .flatMap((r) => (r.names ? String(r.names).split(",") : []))
+    .map((name) => ({ src: "offered", name, version: null, model: null, profile: null, project: null })),
+  ...read(toolRows, w).map((r) => ({ ...r, src: "called" })),
+];
+const BEFORE = "recorded before M10.6";
+/** Tool calls with a result: n/a "recorded before M10.6" when none of them has the column filled. */
+const withResult = (rows: Row[], col: string): Row[] | Out => {
+  const answered = rows.filter((r) => r.result_request_id !== null);
+  if (!answered.length) return na("no tool results in range");
+  const mine = answered.filter((r) => r[col] !== null);
+  return mine.length ? mine : na(col === "result_error" ? `no tool result with an error flag in range (OpenAI results carry none, or ${BEFORE})` : `no tool result with a size in range (${BEFORE})`);
+};
+const perName = (rows: Row[], f: (rs: Row[]) => number | null) => {
+  const names = [...new Set(rows.map((r) => String(r.name)))].sort();
+  return Object.fromEntries(names.map((n) => [n, f(rows.filter((r) => r.name === n))]));
+};
+const p95Chars = (rs: Row[]) => percentile(rs.map((r) => r.result_chars), 0.95);
+const errorRate = (rs: Row[]) => ratio(count(rs, (r) => r.result_error === 1), rs.length);
 
 /** §8 error_rate: request-path codes logged by the server and context with owner commons (worker and CLI errors are not the request path). */
 export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "record.write_failed", "record.turn_failed", "record.context_items_failed", "record.price_failed", "server.internal"];
@@ -562,6 +611,72 @@ const DEFS: Record<string, Def> = {
       return { ...out, check: out.value };
     },
   },
+  tool_def_share: {
+    // ≈: tool definitions are sent as JSON and counted at 4 bytes per token (an estimate; the page marks it "≈")
+    rows: requestRows,
+    reduce: (rows) => {
+      const agent = agentRows(rows).filter((r) => r.usage_input !== null);
+      if (!agent.length) return na("no agent rows with usage in range");
+      const mine = agent.filter((r) => r.tools_bytes !== null);
+      if (!mine.length) return na(BEFORE);
+      return { value: ratio(sum(mine.map((r) => r.tools_bytes / 4)), sum(mine.map((r) => promptSize(r as never)))) };
+    },
+  },
+  tools_offered_mean: {
+    rows: requestRows,
+    reduce: (rows) => {
+      const agent = agentRows(rows);
+      if (!agent.length) return na("no agent requests in range");
+      const mine = agent.filter((r) => r.tools_offered !== null);
+      return mine.length ? { value: mean(mine.map((r) => r.tools_offered)) } : na(BEFORE);
+    },
+  },
+  tool_calls_by_name: { rows: toolRows, reduce: (rows) => (rows.length ? { value: rows.length, groups: perName(rows, (rs) => rs.length) } : na("no tool calls in range")) },
+  tool_result_chars_p95: {
+    rows: toolRows,
+    reduce: (rows) => {
+      const mine = withResult(rows, "result_chars");
+      return Array.isArray(mine) ? { value: p95Chars(mine), groups: perName(mine, p95Chars) } : mine;
+    },
+  },
+  tool_error_rate: {
+    rows: toolRows,
+    reduce: (rows) => {
+      const mine = withResult(rows, "result_error");
+      if (!Array.isArray(mine)) return mine;
+      const value = errorRate(mine);
+      return { value, groups: perName(mine, errorRate), check: value };
+    },
+  },
+  oversized_tool_results: {
+    rows: toolRows,
+    reduce: (rows, { measure }) => {
+      const mine = withResult(rows, "result_chars");
+      if (!Array.isArray(mine)) return mine;
+      const value = count(mine, (r) => r.result_chars > measure.tool_result_warn_chars);
+      return { value, check: value };
+    },
+  },
+  tool_unused_share: {
+    rows: offeredRows,
+    reduce: (rows) => {
+      const offered = new Set(rows.filter((r) => r.src === "offered").map((r) => r.name as string));
+      if (!offered.size) return na(`no tool names offered in range (${BEFORE}, or no tools)`);
+      const called = new Set(rows.filter((r) => r.src === "called").map((r) => r.name as string));
+      return { value: count([...offered], (n) => !called.has(n)) / offered.size };
+    },
+  },
+  searches_per_turn_p95: {
+    rows: turnToolRows,
+    reduce: (rows, { measure }) => {
+      const turns = new Map<string, number>();
+      for (const r of rows) if (r.src === "turn") turns.set(r.unit, 0);
+      for (const r of rows) if (r.src === "call" && turns.has(r.unit) && measure.search_tools.includes(r.name)) turns.set(r.unit, turns.get(r.unit)! + 1);
+      if (!turns.size) return na("no turns started in range");
+      const value = percentile([...turns.values()], 0.95);
+      return { value, check: value };
+    },
+  },
   model_spend_share: {
     // value: the largest model's share (how concentrated agent spend is); groups: every served model's share of the known agent spend
     rows: requestRows,
@@ -586,12 +701,12 @@ const DEFS: Record<string, Def> = {
   },
 };
 
-function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefined, thresholds: Record<string, number>, read: Read): MetricValue {
+function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefined, thresholds: Record<string, number>, read: Read, measure: Measure = MEASURE_DEFAULTS): MetricValue {
   const def = DEFS[name];
   if (!def) throw new Error(`unknown metric ${name}`);
   const w = windowOf(r.from, r.to, r.tz);
   const rows = read(def.rows, w);
-  const out = def.reduce(rows, { db, w, read });
+  const out = def.reduce(rows, { db, w, read, measure });
   const result: MetricValue = { value: out.value };
   if (out.reason) result.reason = out.reason;
   if (group) {
@@ -604,11 +719,11 @@ function compute(name: string, db: DatabaseSync, r: Range, group: Group | undefi
       if (list) list.push(row);
       else keys.set(k, [row]);
     }
-    result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w, read }).value]));
+    result.groups = Object.fromEntries([...keys].sort(([a], [b]) => a.localeCompare(b)).map(([k, rs]) => [k, def.reduce(rs, { db, w, read, measure }).value]));
   } else if (out.groups) result.groups = out.groups;
   const threshold = thresholds[name];
   const ww = def.warnDays ? windowOf(addDays(r.to, 1 - def.warnDays), r.to, r.tz) : w;
-  const check = ww.from === w.from ? out.check : def.reduce(read(def.rows, ww), { db, w: ww, read }).check;
+  const check = ww.from === w.from ? out.check : def.reduce(read(def.rows, ww), { db, w: ww, read, measure }).check;
   if (threshold !== undefined) result.warn = check != null && check > threshold; // nothing to check (n/a) is no warning
   return result;
 }
@@ -622,15 +737,15 @@ const CACHE_MS = 60_000;
 const cache = new WeakMap<DatabaseSync, Map<string, { at: number; value: MetricValue }>>();
 
 /**
- * A metric with `thresholds` over the defaults, cached 60 s per (name, range, tz, group, thresholds) and database (§11.2). `read` (`share(db)`)
- * is the call's: every metric of one dashboard call given the same one reads each row source once.
+ * A metric with `thresholds` over the defaults, cached 60 s per (name, range, tz, group, thresholds, measure) and database (§11.2). `read` (`share(db)`)
+ * is the call's: every metric of one dashboard call given the same one reads each row source once. `measure`: `config.measure` (M10.6).
  */
-export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, thresholds?: Record<string, number>, read: Read = share(db)): MetricValue {
-  const key = JSON.stringify([name, r.from, r.to, r.tz, group ?? null, thresholds ?? null]);
+export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, thresholds?: Record<string, number>, read: Read = share(db), measure: Measure = MEASURE_DEFAULTS): MetricValue {
+  const key = JSON.stringify([name, r.from, r.to, r.tz, group ?? null, thresholds ?? null, measure]);
   const byDb = cache.get(db) ?? cache.set(db, new Map()).get(db)!;
   const hit = byDb.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  const value = compute(name, db, r, group, { ...DEFAULT_THRESHOLDS, ...thresholds }, read);
+  const value = compute(name, db, r, group, { ...DEFAULT_THRESHOLDS, ...thresholds }, read, measure);
   byDb.set(key, { at: Date.now(), value });
   return value;
 }

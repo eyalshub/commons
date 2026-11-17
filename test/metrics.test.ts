@@ -107,6 +107,12 @@ function build(): DatabaseSync {
   tool.run("a1", "tu1", "a2"); // joined
   tool.run("a2", "tu2", null); // a later request exists: unjoined
   tool.run("ow1", "tu3", null); // the conversation's last request: still pending, not counted
+  // M10.6: names, result size and error flag (tu1's result is over the 30,000 default); request shapes, names written only on change (a2: unchanged)
+  db.exec(`update tool_calls set name = 'search_web', result_chars = 40000, result_error = 1 where tool_use_id = 'tu1';
+    update tool_calls set name = 'fetch_url' where tool_use_id = 'tu3';
+    update request_meta set tools_offered = 4, tools_bytes = 4000, tools_names = 'Bash,fetch_url,search_web,todo' where request_id = 'a1';
+    update request_meta set tools_offered = 4, tools_bytes = 4000 where request_id = 'a2';
+    update request_meta set tools_offered = 2, tools_bytes = 800, tools_names = 'fetch_url,search_web' where request_id = 'lc1';`);
 
   const ev = db.prepare("insert into events(id, at, run_id, kind, code, owner, request_id, json) values (?, ?, 'run_b', ?, ?, ?, ?, ?)");
   ev.run("e1", T("10:04"), "error", "upstream.http_529", "provider", "a5", null); // a5's error: owner provider
@@ -351,14 +357,42 @@ test("M10.6 §4: cost per turn and conversation, input tokens, base overhead, re
   expect(m(db, "requests_per_turn_p95", "profile").groups).toEqual({ agent: 3, librechat: 1, openwebui: 1 });
 });
 
+test("M10.6 §4: tool overhead, per-tool size and errors, oversized results, unused tools, searches per turn", () => {
+  const db = build();
+  // agent rows with tools_bytes and usage: a1 4000/4 over 3000, a2 1000 over 2500, lc1 200 over 1000; ow1 and a3 were recorded before M10.6
+  expect(m(db, "tool_def_share").value).toBeCloseTo(2200 / 6500, 12);
+  expect(m(db, "tools_offered_mean").value).toBeCloseTo(10 / 3, 12);
+  const before: Range = { from: "2026-09-28", to: "2026-09-28", tz: "UTC" }; // p1 only
+  expect(METRICS.tool_def_share!(db, before)).toEqual({ value: null, reason: "recorded before M10.6" });
+  expect(METRICS.tools_offered_mean!(db, before).reason).toBe("recorded before M10.6");
+  expect(m(db, "tool_calls_by_name")).toEqual({ value: 3, groups: { Bash: 1, fetch_url: 1, search_web: 1 } });
+  // only tu1 has a result (tu2 unjoined, tu3 pending)
+  expect(m(db, "tool_result_chars_p95")).toEqual({ value: 40000, groups: { search_web: 40000 } });
+  expect(m(db, "tool_error_rate")).toEqual({ value: 1, groups: { search_web: 1 }, warn: true });
+  expect(m(db, "oversized_tool_results")).toEqual({ value: 1, warn: true }); // 40,000 > the 30,000 default
+  expect(metric(db, "oversized_tool_results", R, undefined, undefined, undefined, { tool_result_warn_chars: 50000, search_tools: ["search_web"] })).toEqual({ value: 0, warn: false });
+  // offered {Bash, fetch_url, search_web, todo}, called {search_web, Bash, fetch_url}
+  expect(m(db, "tool_unused_share").value).toBe(1 / 4);
+  // names written before the range and NULL in it still count: a conversation whose first request set them on Sep 30, its next in range unchanged
+  db.exec(`insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_t', 'cv_t', 'other', '2026-09-30T10:00:00Z', '2026-10-02T10:00:00Z');
+    insert into requests(id, conversation_id, seq, at, endpoint, requested_model, served_model, served_provider, stream, duration_ms) values
+      ('t_1', 'cv_t', 1, '2026-09-30T10:00:00Z', 'messages', 'sonnet', 'sonnet', 'p', 1, 1), ('t_2', 'cv_t', 2, '2026-10-02T10:00:00Z', 'messages', 'sonnet', 'sonnet', 'p', 1, 1);
+    insert into request_meta(request_id, run_id, ok, provider_kind, tools_offered, tools_names) values ('t_1', 'run_b', 1, 'anthropic', 2, 'Bash,old_tool'), ('t_2', 'run_b', 1, 'anthropic', 2, null);`);
+  expect(m(db, "tool_unused_share").value).toBe(2 / 5); // + old_tool, never called
+  // per turn, calls to search_tools by the turn's agent rows: t1 1 (tu1), t2 0, t3 0, t4 0 (fetch_url is not a search tool by default)
+  expect(m(db, "searches_per_turn_p95")).toEqual({ value: 1, warn: false });
+  expect(metric(db, "searches_per_turn_p95", R, undefined, undefined, undefined, { tool_result_warn_chars: 30000, search_tools: ["nothing"] }).value).toBe(0);
+});
+
 test("every metric: n/a with a reason on an empty db; group=version splits by engine run version", () => {
   const empty = openDb(":memory:");
   expect(Object.keys(METRICS).sort()).toEqual([
     "abandoned_turn_share", "agent_input_tokens_p50", "agent_input_tokens_p95", "agent_spend_usd", "base_overhead_tokens_p50", "below_floor_share", "cache_breaks", "cache_read_share",
     "client_ttfb_ms_p95", "commons_added_ms_p95", "context_ms_p95", "context_status_split", "conversation_splits", "cost_per_conversation_usd_p50", "cost_per_conversation_usd_p95",
     "cost_per_turn_usd_p50", "cost_per_turn_usd_p95", "dashboard_api_ms_p95", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
-    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "model_spend_share", "overhead_spend_usd", "promote_failures", "redactions_per_day",
-    "reflection_failure_rate", "requests_per_turn_p50", "requests_per_turn_p95", "save_outcome_mix", "side_spend_usd", "stale_open_turns", "switch_rate", "translation_fault_rate",
+    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "model_spend_share", "overhead_spend_usd", "oversized_tool_results", "promote_failures", "redactions_per_day",
+    "reflection_failure_rate", "requests_per_turn_p50", "requests_per_turn_p95", "save_outcome_mix", "searches_per_turn_p95", "side_spend_usd", "stale_open_turns", "switch_rate",
+    "tool_calls_by_name", "tool_def_share", "tool_error_rate", "tool_result_chars_p95", "tool_unused_share", "tools_offered_mean", "translation_fault_rate",
     "unassigned_queue", "unjoined_tool_call_share", "unknown_cost_rows", "upstream_ttfb_ms_p50", "upstream_ttfb_ms_p95",
   ]);
   for (const [name, f] of Object.entries(METRICS)) {

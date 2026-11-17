@@ -90,7 +90,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       return {
         ...q.inbox(db()),
         threshold_breaches: Object.keys(METRICS).flatMap((name) => {
-          const v = metric(db(), name, r, undefined, deps.config.dashboard.thresholds, read);
+          const v = metric(db(), name, r, undefined, deps.config.dashboard.thresholds, read, deps.config.measure);
           return v.warn ? [{ name, ...v }] : [];
         }),
         conversation_splits: read(splitPairs, w),
@@ -190,7 +190,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const w = q.rangeWindow(p.range, p.tz);
       const r = { from: w.from, to: w.to, tz: w.tz };
       const read = share(db()); // one read per row source and window for all the names
-      return { range: r, group: p.group ?? null, metrics: Object.fromEntries(p.names.map((n) => [n, metric(db(), n, r, p.group, deps.config.dashboard.thresholds, read)])) };
+      return { range: r, group: p.group ?? null, metrics: Object.fromEntries(p.names.map((n) => [n, metric(db(), n, r, p.group, deps.config.dashboard.thresholds, read, deps.config.measure)])) };
     }),
   ];
 }

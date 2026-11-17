@@ -1692,6 +1692,312 @@
      "personal": 1
     }
    }
+  },
+  "tool_def_share": {
+   "none": {
+    "value": 0.3384615384615385
+   },
+   "version": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "1.0": 0.3,
+     "2.0": 0.4
+    }
+   },
+   "profile": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "agent": 0.36363636363636365,
+     "commons": null,
+     "librechat": 0.2,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "gpt": 0.2,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.36363636363636365
+    }
+   },
+   "project": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.36363636363636365,
+     "personal": 0.2
+    }
+   }
+  },
+  "tools_offered_mean": {
+   "none": {
+    "value": 3.3333333333333335
+   },
+   "version": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "1.0": 3,
+     "2.0": 4
+    }
+   },
+   "profile": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "agent": 4,
+     "commons": null,
+     "librechat": 2,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "gpt": 2,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 4
+    }
+   },
+   "project": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "(none)": null,
+     "alpha": 4,
+     "personal": 2
+    }
+   }
+  },
+  "tool_calls_by_name": {
+   "none": {
+    "value": 3,
+    "groups": {
+     "Bash": 1,
+     "fetch_url": 1,
+     "search_web": 1
+    }
+   },
+   "version": {
+    "value": 3,
+    "groups": {
+     "1.0": 1,
+     "2.0": 2
+    }
+   },
+   "profile": {
+    "value": 3,
+    "groups": {
+     "agent": 2,
+     "openwebui": 1
+    }
+   },
+   "model": {
+    "value": 3,
+    "groups": {
+     "mystery": 1,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 3,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "tool_result_chars_p95": {
+   "none": {
+    "value": 40000,
+    "groups": {
+     "search_web": 40000
+    }
+   },
+   "version": {
+    "value": 40000,
+    "groups": {
+     "1.0": 40000,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 40000,
+    "groups": {
+     "agent": 40000,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 40000,
+    "groups": {
+     "mystery": null,
+     "sonnet": 40000
+    }
+   },
+   "project": {
+    "value": 40000,
+    "groups": {
+     "alpha": 40000,
+     "personal": null
+    }
+   }
+  },
+  "tool_error_rate": {
+   "none": {
+    "value": 1,
+    "groups": {
+     "search_web": 1
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": null,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "oversized_tool_results": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": null,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "tool_unused_share": {
+   "none": {
+    "value": 0.25
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "1.0": null,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "agent": null,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "alpha": null,
+     "personal": null
+    }
+   }
+  },
+  "searches_per_turn_p95": {
+   "none": {
+    "value": 1,
+    "warn": false
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 1
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": 0
+    },
+    "warn": false
+   }
   }
  },
  "r30": {
@@ -3387,6 +3693,312 @@
      "alpha": 1,
      "personal": 1
     }
+   }
+  },
+  "tool_def_share": {
+   "none": {
+    "value": 0.3384615384615385
+   },
+   "version": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "1.0": 0.3,
+     "2.0": 0.4
+    }
+   },
+   "profile": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "agent": 0.36363636363636365,
+     "commons": null,
+     "librechat": 0.2,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "gpt": 0.2,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.36363636363636365
+    }
+   },
+   "project": {
+    "value": 0.3384615384615385,
+    "groups": {
+     "(none)": null,
+     "alpha": 0.36363636363636365,
+     "personal": 0.2
+    }
+   }
+  },
+  "tools_offered_mean": {
+   "none": {
+    "value": 3.3333333333333335
+   },
+   "version": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "1.0": 3,
+     "2.0": 4
+    }
+   },
+   "profile": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "agent": 4,
+     "commons": null,
+     "librechat": 2,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "gpt": 2,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 4
+    }
+   },
+   "project": {
+    "value": 3.3333333333333335,
+    "groups": {
+     "(none)": null,
+     "alpha": 4,
+     "personal": 2
+    }
+   }
+  },
+  "tool_calls_by_name": {
+   "none": {
+    "value": 3,
+    "groups": {
+     "Bash": 1,
+     "fetch_url": 1,
+     "search_web": 1
+    }
+   },
+   "version": {
+    "value": 3,
+    "groups": {
+     "1.0": 1,
+     "2.0": 2
+    }
+   },
+   "profile": {
+    "value": 3,
+    "groups": {
+     "agent": 2,
+     "openwebui": 1
+    }
+   },
+   "model": {
+    "value": 3,
+    "groups": {
+     "mystery": 1,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 3,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "tool_result_chars_p95": {
+   "none": {
+    "value": 40000,
+    "groups": {
+     "search_web": 40000
+    }
+   },
+   "version": {
+    "value": 40000,
+    "groups": {
+     "1.0": 40000,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 40000,
+    "groups": {
+     "agent": 40000,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 40000,
+    "groups": {
+     "mystery": null,
+     "sonnet": 40000
+    }
+   },
+   "project": {
+    "value": 40000,
+    "groups": {
+     "alpha": 40000,
+     "personal": null
+    }
+   }
+  },
+  "tool_error_rate": {
+   "none": {
+    "value": 1,
+    "groups": {
+     "search_web": 1
+    },
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": null,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "oversized_tool_results": {
+   "none": {
+    "value": 1,
+    "warn": true
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": null
+    },
+    "warn": true
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "openwebui": null
+    },
+    "warn": true
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "mystery": null,
+     "sonnet": 1
+    },
+    "warn": true
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": null
+    },
+    "warn": true
+   }
+  },
+  "tool_unused_share": {
+   "none": {
+    "value": 0.25
+   },
+   "version": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "1.0": null,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "agent": null,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.25,
+    "groups": {
+     "(none)": 1,
+     "alpha": null,
+     "personal": null
+    }
+   }
+  },
+  "searches_per_turn_p95": {
+   "none": {
+    "value": 1,
+    "warn": false
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 0
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 1,
+     "librechat": 0,
+     "openwebui": 0
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 0,
+     "mystery": 0,
+     "sonnet": 1
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 1,
+     "personal": 0
+    },
+    "warn": false
    }
   }
  }
