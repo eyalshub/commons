@@ -1,0 +1,39 @@
+# Module: cookbook (chef agent, Stage 4)
+
+Spec: `docs/superpowers/specs/2026-11-17-chef-agent-design.md`. Plan: `docs/superpowers/plans/2026-11-17-chef-cookbook-tools.md`. Agent home: `docs/agents/chef/AGENTS.md`.
+
+## 1. What it does
+
+A local SQLite corpus of Food.com recipes and Wikibooks Cookbook pages, built once by the user, and three read-only queries over it that the `/tools` mount serves. Every answer cites its source and carries `corpus { imported_at, recipes, pages }`; no match is `{ found: false, corpus }`.
+
+## 2. Exports
+
+`src/cookbook-import.ts`:
+- `csvRecords(chunks)` / `parseCsv(text)`: RFC 4180, streamed (the real CSVs are ~300 MB each).
+- `parsePyList(s)`: Food.com's Python list literals.
+- `ingredientKey(s)`: lowercase, single spaces, last word singular (`oes`→`o`, one `s` dropped unless `ss`). Used on both the corpus and the user's words.
+- `recipeUrl(id, name)`, `wikibooksUrl(title)`, `parseWikibooksParse(json)` (MediaWiki `action=parse` → plain text: block ends and `<br>` become newlines; edit links, styles and scripts dropped; entities decoded).
+- `buildCorpus({ recipesCsv, interactionsCsv, pages, out, now })`: interactions first (rating 0 = no rating, skipped), then recipes streamed in file order, pages in title order; writes `out.tmp-<pid>` and renames it over `out`.
+
+Schema: `recipes(id, name, minutes, tags_json, ingredients_json, steps_json, n_ratings, avg_rating)`, `recipe_ingredients(recipe_id, key, name)` (one row per distinct key per recipe; indexes on `(key, recipe_id)` and `recipe_id`), `recipes_fts(name)` and `pages_fts(title, text)` with `tokenize='porter unicode61'`, `pages(title, kind, url, revid, text)`, `meta(imported_at, recipes, pages, sha256_recipes, sha256_interactions)`.
+
+`src/cookbook.ts`: `openCookbook(path, maxChars)` (read-only; a missing file throws `cookbook not found: <path>`) → `dishLookup`, `pantryMatch`, `cookbookRead`, `info`, `close`.
+- `dishLookup { dish, limit }`: FTS AND of the words over recipe names, best 500 by rank then id. `base`: keys in ≥ 0.5 of them, sorted by count then name, shown with the most used spelling. Top-rated: avg ≥ 4.5 and ≥ 3 ratings. `improvements`: keys not in base whose top share − all share ≥ 0.15, sorted by `count_top` then name. `versions`: by rating (unrated last), ratings count, id; kept when the Jaccard of ingredient keys with every kept one is < 0.7. `low_confidence` under 10 matches. Shares rounded to 2 decimals.
+- `pantryMatch { ingredients, max_missing, limit }`: keys the corpus never uses go to `unknown_ingredients` (the user's spelling); recipes that use at least one known key, with ≤ `max_missing` ingredients outside the pantry and the staples (salt, pepper, black pepper, water, oil, vegetable oil, olive oil, butter, sugar, flour, all-purpose flour); ordered by missing, rating (unrated last), ratings count, id. No recipe → `{ found: false, unknown_ingredients, corpus }`.
+- `cookbookRead { topic }`: FTS OR of the words over pages, `bm25` with title weight 10, then title; the best page cut to `maxChars`, up to 3 `other_titles`, `cite { source: "wikibooks", title, url, revid, license: "CC BY-SA 4.0" }`.
+- User text reaches MATCH only as quoted words (letters, digits, `'`), so FTS syntax never throws.
+
+## 3. Decisions
+
+- **Porter stemming** in both FTS tables, so "braise" finds "Braising" and "pancake" finds "pancakes".
+- **Recipes streamed in file order**, not sorted by id: the import never holds 230k rows in memory; the same file still gives the same rows.
+- **An improvement can rest on one recipe** when few top-rated versions exist; `count_top` / `of_top` show it, and the prompt quotes them.
+- **A recipe counts an ingredient once** even if it lists it twice.
+
+## 4. Tests
+
+`npx vitest run test/cookbook-import.test.ts test/cookbook.test.ts` (fixture corpus `fixtures/cookbook/`: 6 shakshuka versions, 3 pancakes, 2 egg-and-tomato, 1 rated only 0; pages Braising and Cuisine of Israel). The mount: `test/tools.test.ts`, the `cookbook` tests.
+
+## 5. The user's one-time steps
+
+See `docs/agents/chef/AGENTS.md`, "Left for the user". A rebuild replaces the file by rename: on Windows stop `serve` first (it holds the file open).

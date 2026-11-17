@@ -59,3 +59,16 @@ Passing: `Test Files 2 passed (2)`, `Tests 44 passed (44)` (14 in `tools.test.ts
 - Capture LibreChat's recorded name and add it to the `withheld_tools` default (a one-line follow-up in `config.ts`, plus the README sentence).
 - Memory tools (`memory_search`, `memory_add`) go on this mount: add an operation to `SCHEMAS`, `openapiDocument` and `handle`'s POST branch; the auth, body limit, headers and 404 come for free.
 - A hand-built `Config` literal now also needs `tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 } }`.
+
+## Chef cookbook tools (2026-11-17)
+
+Spec `docs/superpowers/specs/2026-11-17-chef-agent-design.md` §5.3; the queries are in `docs/modules/cookbook.md`.
+
+- `ToolsConfig.cookbook = { enabled (false), db ("~/commons-data/cookbook.db", ~ expanded), max_chars (20000, int >= 100) }`. `serve` opens the file when enabled; an open error is kept as an `Error` and `serve` still starts.
+- `/tools` mounts when reach or cookbook is enabled. `openapiDocument(url, { reach, cookbook })` lists only the mounted operations (default: reach only); a POST to an unmounted one is 404.
+- `ToolsDeps.cookbook?: Cookbook | Error`. `dish_lookup { dish 1..200, limit 1..10 = 5 }`, `pantry_match { ingredients 1..30 x 1..60, max_missing 0..5 = 2, limit 1..10 = 5 }`, `cookbook_read { topic 1..200 }`; strings trimmed. No slot or timeout (synchronous SQLite reads). An `Error` corpus is 503 `{ error }`; a query throw is 500; both also emit `tools.failed`.
+- One event per cookbook POST: `{ kind: "tool", code: "tools.cookbook", json: { tool, ms, ok, found, client } }`.
+- `probe()` prints one line per source: the reach line when reach is enabled or no cookbook is set (the old behaviour), and `tools: cookbook <n> recipes, <m> pages (imported <day>)` or `tools: cookbook NOT found (<why>)`.
+- The `memory.withheld_tools` default gains `dish_lookup`, `pantry_match`, `cookbook_read`: recipe JSON is not memory, and reflection would pay to read it.
+- `startCommons` takes `cookbook?: Cookbook | Error`; test config literals carry `cookbook: { enabled: false, db: "", max_chars: 20000 }`.
+
