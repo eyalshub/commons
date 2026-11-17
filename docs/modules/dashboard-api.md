@@ -191,3 +191,7 @@ Stage 3b's run (before 16a-16c) did not complete at this scale: `/metrics?range=
 - **Stage 4 (stage 3c changes):** `conversations/:id` is paged: show the first page, then ask `?cursor=<next>` (50 requests a page, `limit` up to 200) and append; `turns` of a later page continue the earlier page's turn when it was split. A 503 from any GET means the reader stopped; the next call starts a new one, so retry once. The first `metrics` call after serve starts (and Overview or `inbox` while the warm-up still runs) can take seconds on a large database (show it loading); later ones read the kept hours. A GET's answer crosses a thread as a structured clone, so it is plain JSON data.
 
 **M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).
+
+**M10.6 Stage 4 (2026-11-17):** the routes are Stage 3's (`baselines`, `baselines/:name`, `tools`; [baseline.md](baseline.md) §2); Stage 4 added pages over them (`ui.md`) and no route.
+- **Inbox:** `threshold_breaches` already covers every `METRICS` name with `config.dashboard.thresholds` and `config.measure`, so the M10.6 warnings `oversized_tool_results` (over 0) and `searches_per_turn_p95` (over 4) appear there with no change; `dashboard-api.test.ts` pins both.
+- **`measure.baselines_dir`** is now absolute after `loadConfig` (a relative path is the config file's folder); the routes' `resolve()` is a no-op for it and stays for hand-built configs in tests.
