@@ -59,4 +59,6 @@ test("regret: per first tier and decider; n/a under 5 chats; a signal event or a
   const s = routeSavings(db, W, "B");
   expect(s.regret.by_tier).toEqual({ fast: { conversations: 6, regretted: 2, pct: 2 / 6 }, deep: { conversations: 1, regretted: 0, pct: null } });
   expect(s.regret.by_decider.rules).toEqual({ conversations: 1, regretted: 0, pct: null });
+  expect(s.regret.by_model).toEqual({ F: { conversations: 6, regretted: 2, pct: 2 / 6 }, B: { conversations: 1, regretted: 0, pct: null } });
+  expect(s.models.map((m) => [m.model, m.tier, m.conversations, m.explored])).toEqual([["F", "fast", 6, 0], ["B", "deep", 1, 0]]);
 });

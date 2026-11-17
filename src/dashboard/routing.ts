@@ -41,12 +41,12 @@ export function snapshotRoutingPrices(db: DatabaseSync, runId: string, config: C
  */
 export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefined) {
   const decisions = db
-    .prepare("select conversation_id, at, tier, decided_by from route_decisions where at < ? order by at, rowid")
-    .all(w.toIso) as { conversation_id: string; at: string; tier: RouteTier; decided_by: Decider }[];
-  const firstOf = new Map<string, { at: string; tier: RouteTier; by: Decider; later: boolean }>();
+    .prepare("select conversation_id, at, tier, model, decided_by, reason from route_decisions where at < ? order by at, rowid")
+    .all(w.toIso) as { conversation_id: string; at: string; tier: RouteTier; model: string; decided_by: Decider; reason: string }[];
+  const firstOf = new Map<string, { at: string; tier: RouteTier; model: string; by: Decider; explored: boolean; later: boolean }>();
   for (const d of decisions) {
     const f = firstOf.get(d.conversation_id);
-    if (!f) firstOf.set(d.conversation_id, { at: d.at, tier: d.tier, by: d.decided_by, later: false });
+    if (!f) firstOf.set(d.conversation_id, { at: d.at, tier: d.tier, model: d.model, by: d.decided_by, explored: d.reason.startsWith("explore;"), later: false });
     else if (d.decided_by === "upgrade" || d.decided_by === "signal") f.later = true;
   }
   const signalled = new Set((db.prepare("select distinct conversation_id from events where code = 'route.signal' and at < ?").all(w.toIso) as { conversation_id: string }[]).map((r) => r.conversation_id));
@@ -79,7 +79,7 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
   for (const r of client) tiers[firstOf.get(r.conversation_id)!.tier].actual_usd += actualOf([r]);
   const deciders = { model: 0, rules: 0, cap: 0, upgrade: 0, signal: 0 } as Record<Decider, number>;
   for (const d of decisions) if (d.at >= w.fromIso) deciders[d.decided_by]++;
-  const regretOf = (pick: (f: { tier: RouteTier; by: Decider }) => string) => {
+  const regretOf = (pick: (f: { tier: RouteTier; model: string; by: Decider }) => string) => {
     const g = new Map<string, { n: number; regret: number }>();
     for (const [id, f] of inWindow) {
       const k = pick(f);
@@ -89,6 +89,14 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
     }
     return Object.fromEntries([...g].map(([k, e]) => [k, { conversations: e.n, regretted: e.regret, pct: e.n < REGRET_MIN ? null : e.regret / e.n }]));
   };
+  // per first model: chats (explored ones counted apart), their actual cost from the first decision on; regret is in regret.by_model
+  const models = new Map<string, { model: string; tier: RouteTier; conversations: number; explored: number; actual_usd: number }>();
+  for (const [, f] of inWindow) {
+    const m = models.get(f.model) ?? models.set(f.model, { model: f.model, tier: f.tier, conversations: 0, explored: 0, actual_usd: 0 }).get(f.model)!;
+    m.conversations++;
+    if (f.explored) m.explored++;
+  }
+  for (const r of client) { const m = models.get(firstOf.get(r.conversation_id)!.model); if (m) m.actual_usd += actualOf([r]); }
   const classifier_failures = (db.prepare("select count(*) as n from events where code = 'route.classifier_failed' and at >= ? and at < ?").get(w.fromIso, w.toIso) as { n: number }).n;
 
   return {
@@ -97,6 +105,7 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
     ...(reason ? { reason } : {}),
     days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
     tiers, deciders, classifier_failures,
-    regret: { by_tier: regretOf((f) => f.tier), by_decider: regretOf((f) => f.by) },
+    regret: { by_tier: regretOf((f) => f.tier), by_decider: regretOf((f) => f.by), by_model: regretOf((f) => f.model) },
+    models: [...models.values()].sort((a, b) => b.conversations - a.conversations),
   };
 }

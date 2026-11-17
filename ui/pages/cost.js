@@ -74,6 +74,14 @@ export function routingView(r) {
       rows: Object.entries(r.tiers).map(([t, v]) => ({ key: t, cells: [t, cellNum(num(/** @type {any} */ (v).conversations)), cellNum(money(/** @type {any} */ (v).actual_usd))] })),
       empty: "No routed chat in this range.",
     })}
+    ${table({
+      columns: ["First model", "Tier", "Chats", "Explored", "Actual", "Regret"],
+      rows: (r.models ?? []).map((/** @type {any} */ m) => {
+        const g = r.regret.by_model?.[m.model];
+        return { key: m.model, cells: [m.model, m.tier, cellNum(num(m.conversations)), cellNum(num(m.explored)), cellNum(money(m.actual_usd)), g ? `${pct(g.pct)} (${g.regretted}/${g.conversations})` : "n/a"] };
+      }),
+      empty: "No routed chat in this range.",
+    })}
     <p class="muted">Decided by: ${Object.entries(r.deciders).map(([k, n]) => `${k} ${n}`).join(" · ")}. Regret = share of chats later upgraded or showing a regenerate / correction; high saving with low regret is the goal.</p>`;
 }
 
