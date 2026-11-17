@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 
@@ -276,6 +276,8 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
   config.data_dir = home(config.data_dir);
   if (config.backup?.dir) config.backup.dir = home(config.backup.dir);
   config.tools.cookbook.db = home(config.tools.cookbook.db);
+  // a relative baselines_dir is the config file's folder, so `serve` and the CLI find the same files from any cwd
+  config.measure.baselines_dir = resolve(dirname(resolve(path)), home(config.measure.baselines_dir));
   // the masker replaces every literal occurrence of a token, so a short one ("chat") would mask ordinary words; "" only from an unset $NAME in a read-only command
   for (const [name, p] of Object.entries(config.clients))
     if (p.token.length < 16 && !(opts.allowMissingKeys && p.token === "")) throw new ConfigError(`clients.${name}.token: must be at least 16 characters`);
@@ -333,7 +335,7 @@ backup:
 measure:
   tool_result_warn_chars: 30000   # a tool result longer than this is flagged on the Tools page and in the Inbox
   search_tools: [search_web]      # tool names counted as searches per turn
-  baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files
+  baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files; relative to this file
   # review_model: claude-sonnet-5       # catalog model for the optional paid benchmark review; off while unset
   review_max_chars: 12000
 

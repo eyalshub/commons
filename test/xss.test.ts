@@ -283,3 +283,23 @@ describe("XSS through the stage 6 pages (Review Focus 4)", () => {
     }
   });
 });
+
+import { toolsView } from "../ui/pages/tools.js";
+import { compareView } from "../ui/pages/compare.js";
+
+describe("XSS through the M10.6 pages (Review Focus 4)", () => {
+  test("Tools: tool names, ids and the unused list render as text", () => {
+    const P = PAYLOADS;
+    expectTextOnly(toolsView({
+      offered_mean: 1, def_share: 0.1,
+      per_tool: [{ name: all, calls: 1, result_chars_p95: 1, error_rate: 0, oversized: 1 }],
+      unused: [P[0], P[1]],
+      oversized: [{ conversation_id: P[2], request_id: P[3], name: all, chars: 40000 }],
+    }, "UTC"));
+  });
+
+  test("Compare: baseline labels and metric names from a file render as text", () => {
+    const f = (label: string) => ({ label, metrics: { [PAYLOADS[2]!]: { value: 1 }, cost_per_turn_usd_p50: { value: null, reason: PAYLOADS[3] } } });
+    expectTextOnly(table(compareView(f(PAYLOADS[0]!), f(PAYLOADS[1]!))), [PAYLOADS[0]!, PAYLOADS[1]!, PAYLOADS[3]!]);
+  });
+});

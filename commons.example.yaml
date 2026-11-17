@@ -44,7 +44,7 @@ backup:
 measure:
   tool_result_warn_chars: 30000   # a tool result longer than this is flagged on the Tools page and in the Inbox
   search_tools: [search_web]      # tool names counted as searches per turn
-  baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files
+  baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files; relative to this file
   # review_model: claude-sonnet-5       # catalog model for the optional paid benchmark review; off while unset
   review_max_chars: 12000
 
