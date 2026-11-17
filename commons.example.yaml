@@ -13,6 +13,7 @@ models:
   - { name: gpt-6-astra,        provider: openai,     tier: deep,     price: { in: 10, out: 50, cache_read: 1 } }
   - { name: deepseek/deepseek-v4-flash, provider: openrouter, tier: fast }
   - { name: qwen3-coder,        provider: ollama,     tier: code,     price: { in: 0, out: 0 } }
+  # add family: chat|code|deep and rung: 1|2|3 to a model to make it a routing.ladder candidate
 
 aliases:
   commons-auto: { pick: balanced }      # first catalog model with that tier
@@ -64,6 +65,9 @@ routing:
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
   explore: 0.2            # share of new chats sent to another model of the tier, to compare models; 0 = off
   explore_max_ratio: 5    # an explored model costs at most 5x the tier's first (in + out per million tokens)
+  ladder: false           # true routes commons-auto chats by family + complexity rung (models need family and rung)
+  lambda: 10              # ladder table score = success - lambda x cost_usd per conversation
+  judge_max_chars: 6000   # commons judge trims the middle of a transcript to this
 
 tools:
   reach:

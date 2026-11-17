@@ -7,7 +7,9 @@ import { z } from "zod";
 export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
 export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[] }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider
-export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price };
+export type Family = "chat" | "code" | "deep";
+export type Rung = 1 | 2 | 3;
+export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price; family?: Family; rung?: Rung }; // family + rung: ladder candidates (routing ladder §5.2); both or it is never one
 export type MemoryConfig = {
   enabled: boolean; // default true
   quiet_minutes: number; // default 15 (M3)
@@ -61,6 +63,9 @@ export type RoutingConfig = {
   signals?: boolean; // M11 Amendment A §10.2: regenerate / correction turns trigger the one upgrade
   explore?: number; // share of new chats bound to another model of the tier, to gather per-model data
   explore_max_ratio?: number; // an explored model's in + out price is at most this multiple of the tier's first
+  ladder?: boolean; // routing ladder §5.1: family + rung routing of commons-auto chats; default false
+  lambda?: number; // §6.1: score = success − lambda × cost_usd per conversation; default 10
+  judge_max_chars?: number; // §6.5: commons judge trims the transcript middle to this; default 6000
 };
 /** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
 export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
@@ -92,6 +97,8 @@ const schema = z
           name: z.string(),
           provider: z.string(),
           tier: z.enum(TIERS),
+          family: z.enum(["chat", "code", "deep"]).optional(),
+          rung: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
           price: z
             .object({ in: z.number(), out: z.number(), cache_read: z.number(), cache_write: z.number() })
             .partial()
@@ -175,6 +182,9 @@ const schema = z
         signals: z.boolean().default(true),
         explore: z.number().min(0).max(1).default(0.2),
         explore_max_ratio: z.number().min(1).default(5),
+        ladder: z.boolean().default(false),
+        lambda: z.number().nonnegative().default(10),
+        judge_max_chars: z.number().int().min(500).default(6000),
       })
       .default({}),
     tools: z
@@ -205,6 +215,7 @@ const schema = z
     c.models.forEach((m, i) => {
       const prefix = c.providers[m.provider]?.block?.find((b) => m.name.startsWith(b));
       if (prefix) ctx.addIssue({ code: "custom", path: ["models", i, "name"], message: `${m.name} is blocked on ${m.provider} (block: ${prefix})` });
+      if ((m.family === undefined) !== (m.rung === undefined)) ctx.addIssue({ code: "custom", path: ["models", i], message: `model ${m.name}: family and rung go together` });
     });
     for (const [kind, name] of Object.entries(c.defaults)) if (name && !(name in c.providers)) bad(["defaults", kind], name);
     for (const [name, a] of Object.entries(c.aliases))
@@ -309,6 +320,7 @@ models:
   ${oa}- { name: gpt-6-astra,        provider: openai,     tier: deep,     price: { in: 10, out: 50, cache_read: 1 } }
   ${or}- { name: deepseek/deepseek-v4-flash, provider: openrouter, tier: fast }
   - { name: qwen3-coder,        provider: ollama,     tier: code,     price: { in: 0, out: 0 } }
+  # add family: chat|code|deep and rung: 1|2|3 to a model to make it a routing.ladder candidate
 
 aliases:
   commons-auto: { pick: balanced }      # first catalog model with that tier
@@ -360,6 +372,9 @@ routing:
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
   explore: 0.2            # share of new chats sent to another model of the tier, to compare models; 0 = off
   explore_max_ratio: 5    # an explored model costs at most 5x the tier's first (in + out per million tokens)
+  ladder: false           # true routes commons-auto chats by family + complexity rung (models need family and rung)
+  lambda: 10              # ladder table score = success - lambda x cost_usd per conversation
+  judge_max_chars: 6000   # commons judge trims the middle of a transcript to this
 
 tools:
   reach:

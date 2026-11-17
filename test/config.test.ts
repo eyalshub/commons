@@ -288,3 +288,24 @@ test("config: tools.cookbook takes enabled, db (with ~ expanded) and max_chars; 
   expect(loadConfig(write(base + "tools: { cookbook: { enabled: true, db: ~/data/cb.db } }\n"), { A: "k" }).tools.cookbook).toEqual({ enabled: true, db: join(homedir(), "data/cb.db"), max_chars: 20000 });
   expect(() => loadConfig(write(base + "tools: { cookbook: { max_chars: 50 } }\n"), { A: "k" })).toThrow(/^tools\.cookbook\.max_chars: /);
 });
+
+test("model family and rung are optional and parsed", () => {
+  const c = loadConfig(write(base.replace("tier: fast }", "tier: fast, family: code, rung: 1 }, { name: n, provider: anthropic, tier: fast }")), { A: "k" });
+  expect([c.models[0].family, c.models[0].rung]).toEqual(["code", 1]);
+  expect([c.models[1].family, c.models[1].rung]).toEqual([undefined, undefined]);
+});
+
+test("rung outside 1-3 or an unknown family is a config error", () => {
+  expect(() => loadConfig(write(base.replace("tier: fast", "tier: fast, family: chat, rung: 4")), { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(write(base.replace("tier: fast", "tier: fast, family: writing, rung: 1")), { A: "k" })).toThrow(ConfigError);
+});
+
+test("family without rung, or rung without family, is a config error", () => {
+  expect(() => loadConfig(write(base.replace("tier: fast", "tier: fast, family: chat")), { A: "k" })).toThrow("model m: family and rung go together");
+  expect(() => loadConfig(write(base.replace("tier: fast", "tier: fast, rung: 2")), { A: "k" })).toThrow("model m: family and rung go together");
+});
+
+test("routing ladder defaults", () => {
+  const r = loadConfig(write(base + "routing: {}\n"), { A: "k" }).routing;
+  expect([r.ladder, r.lambda, r.judge_max_chars]).toEqual([false, 10, 6000]);
+});
