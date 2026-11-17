@@ -15,7 +15,7 @@ From `src/baseline.ts`:
 - `type Baseline = { label, created_at, range: { from, to }, tz, engine: { version, git_sha, config_hash }[], counts: { requests, conversations, turns }, metrics: Record<string, MetricValue>, benchmark? }` (`benchmark` is filled by Task 16).
 - `buildBaseline(db, range: Range, label, opts?: { thresholds?, measure?, now? }): Baseline`. `engine` = the distinct runs of the requests in range, by start time; `counts` = requests and distinct conversations in range, turns started in range. `opts` carries `config.dashboard.thresholds` and `config.measure`, so the `warn` flags and the measure-dependent values match the dashboard. A label that is not `[a-z0-9-]{1,40}` throws.
 - `writeBaseline(dir, b): string`: `<dir>/<YYYY-MM-DD>-<label>.json` (the day `created_at` falls on in `b.tz`), pretty JSON, written with flag `wx`; an existing file throws `<path> exists: choose another label`. Creates `dir`.
-- `DIRECTION: Record<string, "lower" | "higher">` (every `BASELINE_METRICS` name; only `cache_read_share` is higher), `type DiffRow = { metric, a, b, change, verdict }`, `diffBaselines(a, b): DiffRow[]` (change = b − a; same when both are 0 or |change| < 1% of |a|; null on either side, or a metric missing from one file, is n/a), `renderDiff(rows): string` (a column-aligned table, six significant digits).
+- `DIRECTION: Record<string, "lower" | "higher" | "neutral">` (every `BASELINE_METRICS` name; only `cache_read_share` is higher, only `model_spend_share` neutral), `type DiffRow = { metric, a, b, change, verdict }`, `diffBaselines(a, b): DiffRow[]` (change = b − a; same when both are 0 or |change| < 1% of |a|; null on either side, or a metric missing from one file, is n/a; a neutral metric that moved is `changed`), `renderDiff(rows): string` (a column-aligned table, six significant digits).
 - `BASELINE_NAME` (`^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]{1,40}\.json$`), `listBaselines(dir)` (`{ name, label, created_at, range }[]`, newest name first; a missing folder is `[]`, an unreadable file is left out), `readBaseline(dir, name): Baseline | null` (checks the name again; null when missing or not JSON).
 
 CLI (`src/cli.ts`):
@@ -35,7 +35,7 @@ API (`src/dashboard/api.ts`, read routes, so behind the session like every GET):
 - **The baseline file and tools logic are not in `queries.ts`** as Task 10 lists. `toolsReport` sits in `metrics.ts` beside the sources it reuses (`toolRows`, `offeredRows`): `metrics.ts` already imports `queries.ts`, so the reverse import would be a cycle. File reading sits in `baseline.ts` beside the name rule it shares with `writeBaseline`.
 - **`oversized[].request_id` is the request that carried the result** (`result_request_id`), the row a link should open; `conversation_id` is the calling request's conversation (the same one).
 - **The route-walking tests** (`dashboard-api.test.ts` plan check, `dashboard-security.test.ts` no-write check) now replace `:name` as well as `:id`, with a baseline written into a temp `baselines_dir` (`withBaseline`).
-- **`model_spend_share` is "lower is better"** in `DIRECTION`: the value is the largest model's share, and spreading spend over cheaper models is M11's aim. Change it here if that reading changes.
+- **`model_spend_share` is neutral** in `DIRECTION` (decided in Stage 4): the value is the largest model's share, and spec §5 gives a direction only for cost, tokens, errors, oversize (lower) and `cache_read_share` (higher). A cost router (M11) that sends most spend to one cheap model raises the share while cost falls, so neither way is better: a move shows as `changed`, and the cost metrics score the router.
 
 ## 4. How to test
 
@@ -45,7 +45,7 @@ npx vitest run test/cli.test.ts -t baseline
 npx vitest run test/dashboard-api.test.ts test/dashboard-security.test.ts
 ```
 
-`baseline.test.ts` prints `Tests  7 passed (7)`: every key and the engine runs on the seeded database, no prompt text and no conversation id in the JSON, a slash in a label refused, no overwrite, lower / higher / same verdicts, n/a, and every name has a direction. The CLI tests spawn node on a temp `commons.yaml` (about 10 s each on Windows).
+`baseline.test.ts` prints `Tests  8 passed (8)`: every key and the engine runs on the seeded database, no prompt text and no conversation id in the JSON, a slash in a label refused, no overwrite, lower / higher / same verdicts, neutral `model_spend_share` as changed, n/a, and every name has a direction. The CLI tests spawn node on a temp `commons.yaml` (about 10 s each on Windows).
 
 ## 5. Known limits
 

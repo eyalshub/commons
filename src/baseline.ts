@@ -72,20 +72,21 @@ export function writeBaseline(dir: string, b: Baseline): string {
 
 /**
  * Which way is better, per baseline metric (§5): lower for cost, tokens, depth, errors, oversize and unused tools; higher for cache reads.
- * `model_spend_share` (the largest model's share) is lower: spend spread over models is the cost router's aim (M11).
+ * `model_spend_share` (the largest model's share) is neutral: a router that moves most spend to one cheap model raises it while cost falls,
+ * so its move is "changed", never better or worse; the cost metrics score the router.
  */
-export const DIRECTION: Record<string, "lower" | "higher"> = {
+export const DIRECTION: Record<string, "lower" | "higher" | "neutral"> = {
   cost_per_turn_usd_p50: "lower", cost_per_turn_usd_p95: "lower", cost_per_conversation_usd_p50: "lower", cost_per_conversation_usd_p95: "lower",
   agent_input_tokens_p50: "lower", agent_input_tokens_p95: "lower", base_overhead_tokens_p50: "lower", requests_per_turn_p50: "lower", requests_per_turn_p95: "lower",
-  model_spend_share: "lower", tool_def_share: "lower", tools_offered_mean: "lower", tool_calls_by_name: "lower", tool_result_chars_p95: "lower", tool_error_rate: "lower",
+  model_spend_share: "neutral", tool_def_share: "lower", tools_offered_mean: "lower", tool_calls_by_name: "lower", tool_result_chars_p95: "lower", tool_error_rate: "lower",
   oversized_tool_results: "lower", tool_unused_share: "lower", searches_per_turn_p95: "lower",
   agent_spend_usd: "lower", side_spend_usd: "lower", overhead_spend_usd: "lower", cache_read_share: "higher", cache_breaks: "lower", error_rate: "lower",
   upstream_ttfb_ms_p50: "lower", upstream_ttfb_ms_p95: "lower",
 };
 
-export type DiffRow = { metric: string; a: number | null; b: number | null; change: number | null; verdict: "better" | "worse" | "same" | "n/a" };
+export type DiffRow = { metric: string; a: number | null; b: number | null; change: number | null; verdict: "better" | "worse" | "same" | "changed" | "n/a" };
 
-/** One row per metric of either file, in BASELINE_METRICS order then any other: change = b − a; same when both are 0 or |change| < 1% of |a|. */
+/** One row per metric of either file, in BASELINE_METRICS order then any other: change = b − a; same when both are 0 or |change| < 1% of |a|; a neutral metric that moved is changed. */
 export function diffBaselines(a: Baseline, b: Baseline): DiffRow[] {
   const names = [...new Set([...BASELINE_METRICS, ...Object.keys(a.metrics), ...Object.keys(b.metrics)])].filter((n) => n in a.metrics || n in b.metrics);
   return names.map((metric) => {
@@ -95,7 +96,7 @@ export function diffBaselines(a: Baseline, b: Baseline): DiffRow[] {
     const change = y - x;
     const dir = DIRECTION[metric];
     const same = (x === 0 && y === 0) || Math.abs(change) < 0.01 * Math.abs(x);
-    const verdict = same ? "same" : !dir ? "n/a" : (change < 0) === (dir === "lower") ? "better" : "worse";
+    const verdict = same ? "same" : !dir ? "n/a" : dir === "neutral" ? "changed" : (change < 0) === (dir === "lower") ? "better" : "worse";
     return { metric, a: x, b: y, change, verdict };
   });
 }
