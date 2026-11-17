@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -188,7 +188,24 @@ create index if not exists events_request on events(request_id);
 create index if not exists conversation_meta_first_text on conversation_meta(profile, first_text_hash);
 `;
 
-const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+// M11 §6.4 + Amendment A: one row per smart-routing bind or upgrade of a commons-auto chat; no message text, only the reason
+const MIGRATION_5 = `
+create table if not exists route_decisions (
+  id text primary key,
+  conversation_id text not null references conversations(id),
+  at text not null,
+  tier text not null check (tier in ('fast','balanced','code','deep')),
+  model text not null,
+  decided_by text not null check (decided_by in ('model','rules','cap','upgrade','signal')),
+  reason text not null,
+  confidence real,
+  classifier_request_id text
+);
+create index if not exists route_decisions_conv on route_decisions(conversation_id, at);
+create index if not exists route_decisions_at on route_decisions(at);
+`;
+
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5];
 
 /**
  * The base schema and the migrations up to `version`, each once: the version is re-read under the write lock, so a second process opening the file skips it.

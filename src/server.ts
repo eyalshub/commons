@@ -15,6 +15,8 @@ import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { TOOLS_PREFIX, type Tools } from "./tools.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
+import type { RouteTier } from "./route-rules.ts";
+import { smartOn, smartRoute, type SmartState } from "./smart-route.ts";
 import { addRunPrice } from "./runs.ts";
 import { requestShape } from "./shape.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
@@ -29,6 +31,7 @@ export type ServerDeps = {
   runId?: string; // the engine run whose price snapshot gains each used discovered price (M6.5 C3)
   cooldowns?: Cooldowns; // M7: the per-model cooldown; serve builds one, tests pass their own
   worker?: { request(conversationId: string): boolean }; // M7 §10: the reflection worker's handle for the SessionEnd hook
+  smart?: SmartState; // M11: per-process smart-routing state (regenerate detection, cap event day)
   spendWarned?: string; // M10.5 §2.3: the local day spend.warn was written for, so it is written once a day per process
 };
 const HOOK_ROUTE = "/v1/hooks/claude-code";
@@ -221,12 +224,22 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const routeStart = performance.now();
   let resolved: Resolved | undefined;
   let switchedFrom: string | null = null;
+  let smartTier: RouteTier | undefined;
   try {
     if (body.model === AUTO_ALIAS) {
       try {
         const at = new Date(t0).toISOString();
         deps.store.ensureConversation(identity, at);
-        ({ resolved, switchedFrom } = routeModel(deps.store.db, deps.catalog, { name: body.model, format, conversationId: identity.conversationId, now: at }));
+        if (smartOn(deps.config, !!chat, body.model)) {
+          // M11: the chat's tier from its first message (classifier, rules, cap), one upgrade later; fails open inside
+          const own = { catalog: deps.catalog, store: deps.store, conversationId: identity.conversationId, log };
+          const smart = await smartRoute(
+            { db: deps.store.db, catalog: deps.catalog, config: deps.config, own, state: (deps.smart ??= { lastText: new Map() }), log, event: deps.event },
+            { body, format, conversationId: identity.conversationId, now: at, side, delta },
+          );
+          ({ resolved, switchedFrom } = smart);
+          smartTier = smart.tier;
+        } else ({ resolved, switchedFrom } = routeModel(deps.store.db, deps.catalog, { name: body.model, format, conversationId: identity.conversationId, now: at }));
       } catch (e) {
         if (e instanceof CatalogError) throw e;
         // fail open: a busy database must not cost the client its request; the stateless pick serves it
@@ -262,7 +275,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   // 3b. fallback (M7 §8): only a tier alias (pick:), on every URL as aliases resolve everywhere (C1), not count_tokens; agent mode stays on the provider kind.
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
   const cool = (deps.cooldowns ??= new Cooldowns());
-  const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? deps.catalog.aliasPick(body.model) : undefined;
+  const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? (smartTier ?? deps.catalog.aliasPick(body.model)) : undefined; // M11 §7a.5: the decided tier
   const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind).filter((r) => scope === undefined || r.providerName === scope) : []; // /p/<provider>: that provider's models only
   let fallback: Resolved | undefined;
   let skipped: Resolved | undefined;
