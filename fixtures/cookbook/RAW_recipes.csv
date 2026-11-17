@@ -1,0 +1,14 @@
+name,id,minutes,contributor_id,submitted,tags,nutrition,n_steps,steps,description,ingredients,n_ingredients
+classic shakshuka,101,30,1,2010-01-01,"['middle-eastern', 'eggs']","[200.0, 10.0, 5.0, 5.0, 20.0, 10.0, 3.0]",2,"['saute onion', 'add tomatoes and cumin, crack eggs, top with feta']","the one, with feta","['eggs', 'tomatoes', 'onion', 'feta', 'cumin']",5
+shakshuka with herbs,102,35,1,2010-01-02,"['middle-eastern']","[210.0, 10.0, 5.0, 5.0, 20.0, 10.0, 3.0]",2,"['saute onion', 'simmer, add eggs, feta, cumin and parsley']",,"['eggs', 'tomatoes', 'onion', 'feta', 'cumin', 'parsley']",6
+garlic shakshuka,103,25,2,2011-03-03,"['eggs']","[180.0, 8.0, 4.0, 4.0, 15.0, 8.0, 2.0]",1,['cook it all'],"a quick one
+on two lines","['eggs', 'tomatoes', 'onion', 'garlic']",4
+smoky shakshuka,104,25,2,2011-03-04,"['eggs']","[180.0, 8.0, 4.0, 4.0, 15.0, 8.0, 2.0]",1,['cook it all'],,"['eggs', 'tomatoes', 'onion', 'garlic', 'paprika']",5
+pepper shakshuka,105,25,3,2012-05-05,"['eggs']","[180.0, 8.0, 4.0, 4.0, 15.0, 8.0, 2.0]",1,['cook it all'],,"['eggs', 'tomatoes', 'onion', 'bell pepper']",4
+plain shakshuka,106,20,3,2012-05-06,"['eggs']","[170.0, 8.0, 4.0, 4.0, 15.0, 8.0, 2.0]",1,['cook it all'],,"['eggs', 'tomatoes', 'onion']",3
+fluffy pancakes,201,20,4,2013-01-01,"['breakfast']","[300.0, 10.0, 20.0, 5.0, 10.0, 10.0, 5.0]",1,['mix and fry'],,"['flour', 'milk', 'eggs', 'sugar', 'baking powder']",5
+grandma's pancakes,202,20,4,2013-01-02,"['breakfast']","[300.0, 10.0, 20.0, 5.0, 10.0, 10.0, 5.0]",1,['mix and fry'],,"['flour', 'milk', 'eggs', 'butter', ""baker's yeast""]",5
+thin pancakes,203,15,4,2013-01-03,"['breakfast']","[250.0, 10.0, 20.0, 5.0, 10.0, 10.0, 5.0]",1,['mix and fry'],,"['flour', 'milk', 'eggs']",3
+fried eggs with tomato,301,10,5,2014-01-01,"['quick']","[150.0, 10.0, 2.0, 5.0, 12.0, 8.0, 1.0]",1,['fry'],,"['eggs', 'tomatoes', 'salt']",3
+tomato egg scramble,302,10,5,2014-01-02,"['quick']","[150.0, 10.0, 2.0, 5.0, 12.0, 8.0, 1.0]",1,['scramble'],,"['egg', 'tomato', 'olive oil']",3
+plain toast,401,5,6,2015-01-01,"['quick']","[100.0, 2.0, 1.0, 5.0, 3.0, 1.0, 4.0]",1,['toast'],,"['bread', 'butter']",2
