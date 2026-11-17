@@ -16,12 +16,16 @@ From `src/db.ts`:
 From `src/record.ts`:
 - Types `Usage`, `TypedError`, `RequestRecord`, `ConversationRow`, `RequestRow` exactly as the plan lists them. M4 Task 1: `RequestRecord` gains `switchedFrom?: string | null` and `compareGroup?: string | null` (absent = NULL), `RequestRow` gains `switched_from` and `compare_group`; `write` stores both (set by the router and by compare).
 - M6 Task 3: `type RequestMeta` and `RequestRecord.meta?`; `write` inserts `request_meta` (run, ok, provider kind, sources, translation, timings, `redactions`) and `conversation_meta` (insert or ignore, `project_source = identity.projectSource ?? "none"`) in the request row's transaction, before the JSONL line; a failure there rolls the row back as `record.write_failed`. Columns and who fills each: evidence.md §2.
+- M10.6 §3.1: `RequestMeta.shape?: RequestShape | null` (from `src/shape.ts`); `write` stores it as `request_meta.tools_offered`, `tools_bytes`, `system_bytes` and `tools_names` (sorted, comma-joined), the last only when it differs from the conversation's latest non-NULL `tools_names` before this `seq` (NULL = unchanged). Absent or null shape, or any error computing the columns: all four NULL, the row is still written. `server.ts` passes `requestShape(body)` of the client body (before the context block is injected).
 - `class RecordStore(db, { trajectoriesDir, storeBodies, maskSecrets, ownSecrets, runId? })` (`runId` default `LEGACY_RUN`, M6) with `write(rec): { requestId, seq, conversationId }`, `conversation(id)`, `requests(conversationId)` (ordered by `seq`), `updateTurn(requestId, turnId)`, `mask(text): string` (the masking `write` applies to bodies, for text stored by other modules). It also exposes `readonly db` (see §3). Used by the request path (Task 9), `TurnTracker`, and `commons cost` (Task 10).
 
 From `src/turns.ts`:
 - `type Delta`, `type ResponseSummary` as in the plan.
 - `deltaOf(body, format): Delta`: `side_call` when `tools` is missing or empty; otherwise looks at the newest message after skipping trailing `role: system` messages. Anthropic: a user message with person text → `user_text`; with only `tool_result` blocks → `tool_results` (`approxTokens = ceil(chars / 4)`); anything else → `continue`. OpenAI: the trailing run of `role: tool` messages → `tool_results` keyed by `tool_call_id`; `role: user` → `user_text`.
 - M6 stage 2: `deltaOf(body, format, chat?: { model, sideModels })`: with `chat`, `side_call` only for a side model or a newest user message matching a UI's task prompt (`UI_TASK_PATTERNS`); otherwise the classification above, with or without tools (profiles.md).
+- M10.6: `textOf(content)` is exported (text blocks of a string or block array, joined with `
+`; `shape.ts` reads system text with it).
+- M10.6 §3.2: `tool_results` items gain `chars` (length of the unmasked text) and `error` (Anthropic `is_error === true` → 1, else 0; OpenAI `role: tool` → null). `apply` writes `tool_calls.result_chars` = length of the **masked** text (mask, then measure, then cut `result_text` to 300) and `result_error` = `error`.
 - `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 
@@ -38,6 +42,11 @@ From `src/turns.ts`:
 - **`project` is the first non-null value seen**: the upsert sets `project = coalesce(project, excluded.project)` (branch review), because a Claude Code session's first request is the title side call, whose system prompt may lack the working directory; a later, different value never replaces it. The upsert otherwise updates only `last_at` and `request_count`.
 - **`error_json` is masked like the bodies** (branch review): `upstream.unreachable` carries Node's fetch message, which names the host, and a future error could carry more.
 - **`TurnTracker.apply` masks what it stores** (`turns.prompt_text`, `tool_calls.arguments_json`, `tool_calls.result_text`) through `store.mask`, and `result_text` is masked before it is cut to 300 characters (review round 1: a Bash command can carry a bearer token, a read `.env` lands in a tool result; the Global Constraint is masked before any truncation).
+- **`src/shape.ts`** (M10.6): `requestShape(body): RequestShape | null` = `{ toolsOffered, toolsBytes, systemBytes, toolNames }`; bytes are UTF-8 (`Buffer.byteLength`); `toolsBytes` is the JSON of the `tools` array (0 without one); system text is Anthropic `system` (string or blocks) plus every `system` / `developer` message, joined with `
+` (Claude Code's trailing `role: system` block counts); names from `name` or `function.name`, sorted by code unit. Null for a non-object body; never throws.
+- **A request without tools stores `tools_names = ''`** (not NULL), so a side call between two agent requests makes the next agent request write its names again: NULL always means "same as the previous request", never "unknown".
+- **`Delta.chars` is the unmasked length; `result_chars` is the masked one** (Review Focus 3). Masking can shorten a secret, so the two differ only when a secret was in the result.
+- **Anthropic `tool_result` without `is_error` stores 0**: the API treats absence as false.
 - **Constructor parameter properties are not used** (`constructor(readonly db)`): Node's strip-only TypeScript mode rejects them, so `node src/cli.ts` could not import the module. Vitest's esbuild transform hides this; the import check in §4 catches it.
 
 ## 4. How to test

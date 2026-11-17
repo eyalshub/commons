@@ -11,7 +11,7 @@ Every request row gets a `request_meta` row in the same transaction: ok, run, pr
 ## 2. What it exports, and who uses it
 
 From `src/db.ts`:
-- `SCHEMA_VERSION = 3` (stage 3a review: version 2 below; stage 3b: version 3); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
+- `SCHEMA_VERSION = 4` (stage 3a review: version 2 below; stage 3b: version 3; M10.6: version 4); `migrateTo(db, version)` (M10.6): the base schema, then each migration up to `version`, once, under the same lock and re-read (`openDb` calls it with `SCHEMA_VERSION`; tests build an older file with it); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
 
 From `src/runs.ts` (used by `cli.ts` for `serve` and every command that opens the db, and by the test helper):
 - `LEGACY_RUN = "run_legacy"`; `type EngineRun = { id, kind, command, version, configHash }`.
@@ -71,6 +71,8 @@ Schema version 2 (stage 3a review round 1): `request_meta.context_status text` (
 
 Schema version 3 (stage 3b, the `memory_baseline` spec change): `annotations` is rebuilt so its `label` check allows `memory_baseline`: a new table with the same columns in the same order (`annotations_v3`), every row copied, the old table dropped, the new one renamed, `annotations_target` recreated. SQLite cannot alter a check constraint in place; nothing references `annotations`. Same `begin immediate` and re-read as migration 1, so a rerun is a no-op.
 
+Schema version 4 (M10.6 §3, §6.1): `request_meta` gains `tools_offered`, `tools_bytes`, `system_bytes` (integers) and `tools_names` (text); `tool_calls` gains `result_chars` (integer) and `result_error` (integer, check 0 or 1). All nullable, no backfill: rows recorded before it stay NULL (metrics say `recorded before M10.6`). `annotations` is rebuilt again as in version 3 (`annotations_v4`, rows and `annotations_target` kept) so its `label` check allows `benchmark`. Who fills the columns: record-and-turns.md.
+
 ## 3. Decisions not in the plan, and why
 
 - **`Identity.source` is optional** (`source?:`), not required as pinned: five M1–M5 test files build `Identity` literals without it and must type-check unchanged. `identify` always sets it; own calls leave it unset (their meta has no identity source).
@@ -95,6 +97,7 @@ Stage 1b:
 - **`test/runs.test.ts`'s EXPLAIN test** now checks `BACKFILL_KIND_SQL`, the statement `backfill` runs (carried nit from 1a).
 
 - **Schema version 3 edits stage 1a and 3a tests on purpose** (stage 3b): `runs.test.ts` "fresh db …" expects `SCHEMA_VERSION` 3 and rows 1–3, "openDb twice on one file …" three rows, and "schema version 2 …" rolls back with `version >= 2` (it deleted only version 2, so the newer version row would have stopped the migration) and expects version 3 at the end and on the M5 fixture.
+- **Schema version 4 edits the same `runs.test.ts` tests on purpose** (M10.6 Task 2): versions 1–4 and four rows; "schema version 2 …" and "schema version 3 …" also drop the six version-4 columns and delete `version >= 2` / `>= 3` before reopening (`alter table … add column` cannot rerun on a column that exists).
 
 ## 4. How to test
 
@@ -136,3 +139,4 @@ Stage 1b: `npm test` ends with `Tests  473 passed (473)` (28 new: 4 memory-store
 - M7.5: `EventKind` gains `"tool"` with the one code `tools.reach` (`json: { tool, ms, ok, exit, client }`: the operation id, the run's duration, whether the answer was a 200 with `ok: true`, the exit code or null, the matched profile name), one per `/tools` POST that reached the runner; a 502 or 504 is also an `error` event `tools.failed` (`owner: commons`, `retry: unknown`), and a `/tools` request without a profile token an `auth` event `tools.auth` (`owner: client`). All through `ToolsDeps.event` (the sink) from `src/tools.ts` (tools.md). No schema change.
 - M7 Stage 2 (Task 3): `EventKind` gains `"reflection"`; its one code is `reflection.results_withheld` (`refId` = the reflection run id, `conversationId`, `json: { count, names }`), emitted by `reflectConversation` through `ReflectDeps.event` (the worker's `sink.event`) once per run that withheld a listed tool's result (`reflect.md`). No schema change: `events.kind` has no check constraint.
 - Dashboard queries read `request_meta.ok`, never `error_json` (§11.2); `requests_metrics` is created.
+- M10.6 Stage 1: schema 4 (above). Metrics read the new columns (`request_meta.tools_*`, `system_bytes`, `tool_calls.result_*`), never `request_json`; `tools_names` is NULL when unchanged, so the names in effect for a row are the conversation's latest non-NULL value at or before it. M11 takes schema 5, M13 6.
