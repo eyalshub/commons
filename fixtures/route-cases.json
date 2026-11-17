@@ -1,0 +1,152 @@
+[
+ {
+  "text": "",
+  "hasDocument": false,
+  "tier": "balanced"
+ },
+ {
+  "text": "   ",
+  "hasDocument": false,
+  "tier": "balanced"
+ },
+ {
+  "text": "hi",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "שלום, מה שלומך היום? רציתי לשאול שאלה קצרה",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "What is the capital of France?",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "תרגם לאנגלית: בוקר טוב",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "כמה זה 15 אחוז מ-80?",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "Rephrase: thanks for the quick reply",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "מה מזג האוויר בתל אביב?",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "Who wrote Hamlet?",
+  "hasDocument": false,
+  "tier": "fast"
+ },
+ {
+  "text": "hi",
+  "hasDocument": true,
+  "tier": "deep"
+ },
+ {
+  "text": "סכם את הקובץ",
+  "hasDocument": true,
+  "tier": "deep"
+ },
+ {
+  "text": "This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. This is a long piece of prose about many things. ",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. זה טקסט ארוך על נושאים רבים ושונים. ",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "השווה בין שלוש גישות לתכנון מערכת הזמנות",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "Compare Postgres and SQLite for a single-user app",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "Design an architecture for a home media server",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "נתח את היתרונות וחסרונות של עבודה מהבית",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "Give me a step by step plan to learn Spanish",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "תכנן לי טיול של שבוע ביפן",
+  "hasDocument": false,
+  "tier": "deep"
+ },
+ {
+  "text": "why does this fail\n```python\nx = [1,2]\nprint(x[5])\n```",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "```\nselect * from t\n```",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\nKeyError: 'x'",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "TypeError: cannot read properties of undefined\n    at main (app.js:10:5)",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "Write a python function that reverses a string",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "כתוב לי סקריפט שמוחק קבצים ישנים",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "יש לי באג בקוד, למה זה קורה?",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "Fix this regex for emails",
+  "hasDocument": false,
+  "tier": "code"
+ },
+ {
+  "text": "I have been thinking about my week and wanted to share some reflections on what went well and what did not, mostly about sleep, exercise and work routines, and maybe get a few gentle suggestions back from you please.",
+  "hasDocument": false,
+  "tier": "balanced"
+ },
+ {
+  "text": "ספר לי על ההיסטוריה של העיר ירושלים בתקופה העות'מאנית, מה היו האירועים המרכזיים, מי שלט בה, איך נראו החיים בה ומה השתנה בסוף התקופה ההיא לעומת התחלתה, בבקשה בפירוט סביר",
+  "hasDocument": false,
+  "tier": "balanced"
+ }
+]
