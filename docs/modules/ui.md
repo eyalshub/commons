@@ -110,3 +110,5 @@ Browser pass, stage 6: a scratch config (one `anthropic`-kind provider at `http:
 - Stage 6 closes the page list. For the milestone smoke: the §13 loop runs from the pages as flag (any detail) → Export JSONL (Annotations) → Run eval (Annotations or a flag's page) → verdicts on the run's page → Resolve on the flag's page; `test/eval.test.ts` drives the same requests (`actionRequest`) through the API.
 
 **M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).
+
+- M11 Stage 3: the Cost page has a "Routing (commons-auto)" section (`routingView`, `regretText` in `ui/pages/cost.js`); smart-route.md.

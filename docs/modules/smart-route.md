@@ -47,3 +47,11 @@ The bound model is the first catalog model of the tier for the client's format. 
 ## 6. What the next stage needs to know
 
 Stage 3 reads `route_decisions` (first decision per conversation = start of counted rows), `requests` with purpose `route` (overhead), and `route.signal` events (regret). The baseline price must enter the run snapshot at serve start (§7a.1).
+
+## Stage 3: savings and regret (Tasks 7–8)
+
+- `src/dashboard/routing.ts`: `baselineModel(config, catalog)` (`routing.baseline`, else the openai-format resolve of `commons-auto`); `snapshotRoutingPrices(db, runId, config, catalog)` writes the baseline's and the classifier's prices into the run snapshot at serve start (`src/cli.ts`; false → event `route.baseline_unpriced`, kind `route`); `routeSavings(db, window, baseline)` → `{ baseline, baseline_usd, actual_usd, overhead_usd, saved_usd, saved_pct, reason?, days[], tiers, deciders, classifier_failures, regret: { by_tier, by_decider } }`. Counted rows: client rows of conversations with a decision from their first decision on; overhead = purpose `route` rows there; the baseline prices the same usage at its snapshot price with the provider-reported cost ignored. Regret per first tier / first decider = chats with a later `upgrade`/`signal` decision or a `route.signal` event; `pct` null under `REGRET_MIN` (5).
+- API: `GET /cost` gains `routing` (above plus `cap: { cap_usd, spent_today_usd, over }`); `GET /conversations/:id` gains `route_decisions` (at, tier, model, decided_by, reason, confidence). No message text in either.
+- UI: `ui/pages/cost.js` `routingView` (facts: saved, baseline, actual, classifier overhead, regret, classifier failures; a tier table; deciders line; a cap warning). The conversation page does not render decisions yet (API only).
+- Tests: `test/route-savings.test.ts` (3: exact arithmetic, unpriced baseline → n/a, regret with the n/a threshold).
+- Limits: rows after a `route.smart_failed` are not excluded (§7a.6); no daily baseline-vs-actual chart (the data is in `days`); savings read n/a until `serve` restarts with this build (the snapshot is written at start).
