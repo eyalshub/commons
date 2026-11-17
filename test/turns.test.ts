@@ -50,8 +50,8 @@ test("deltaOf: tool_result blocks → tool_results with ids and approxTokens = c
   expect(deltaOf(body, "anthropic")).toEqual({
     kind: "tool_results",
     results: [
-      { id: "toolu_1", content: "abcdefghi", approxTokens: 3 },
-      { id: "toolu_2", content: "12345\n678", approxTokens: 3 },
+      { id: "toolu_1", content: "abcdefghi", approxTokens: 3, chars: 9, error: 0 },
+      { id: "toolu_2", content: "12345\n678", approxTokens: 3, chars: 9, error: 0 },
     ],
   });
 });
@@ -102,8 +102,8 @@ test("deltaOf (openai): last message role user → user_text; role tool → tool
   expect(deltaOf(body, "openai")).toEqual({
     kind: "tool_results",
     results: [
-      { id: "call_1", content: "12345678", approxTokens: 2 },
-      { id: "call_2", content: "abc", approxTokens: 1 },
+      { id: "call_1", content: "12345678", approxTokens: 2, chars: 8, error: null },
+      { id: "call_2", content: "abc", approxTokens: 1, chars: 3, error: null },
     ],
   });
   expect(deltaOf({ messages: [{ role: "user", content: "go" }], tools: [] }, "openai")).toEqual({ kind: "side_call" });
@@ -154,7 +154,7 @@ function setup(maskSecrets = false) {
 }
 
 const user = (text: string): Delta => ({ kind: "user_text", text });
-const results = (...ids: string[]): Delta => ({ kind: "tool_results", results: ids.map((id) => ({ id, content: `result of ${id}`, approxTokens: 4 })) });
+const results = (...ids: string[]): Delta => ({ kind: "tool_results", results: ids.map((id) => ({ id, content: `result of ${id}`, approxTokens: 4, chars: 0, error: null })) });
 const reply = (stopReason: string | null, ...toolCalls: ResponseSummary["toolCalls"]): ResponseSummary => ({ text: "", toolCalls, stopReason });
 
 test("turns: user_text opens a turn; stop_reason tool_use keeps it open; end_turn closes it", () => {
@@ -216,7 +216,7 @@ test("tool join: tool_use id in response N matches tool_result id in request N+1
   ]);
   const long = "x".repeat(400);
   const two = step(
-    { kind: "tool_results", results: [{ id: "toolu_1", content: long, approxTokens: 100 }, { id: "toolu_2", content: "short", approxTokens: 2 }] },
+    { kind: "tool_results", results: [{ id: "toolu_1", content: long, approxTokens: 100, chars: 0, error: null }, { id: "toolu_2", content: "short", approxTokens: 2, chars: 0, error: null }] },
     reply("end_turn"),
   );
   expect(rows()).toMatchObject([
@@ -237,7 +237,7 @@ test("apply masks prompt_text, tool-call arguments and result_text before storin
   const secret = "API_KEY=abcdefghijklmnopqrstuvwx";
   step(user(`run with ${secret}`), reply("tool_use", { id: "toolu_1", name: "bash", arguments: { command: `export ${secret}` } }));
   step({ kind: "tool_results", results: [{ id: "toolu_1", content: `${secret}
-` + "x".repeat(400), approxTokens: 100 }] }, reply("end_turn"));
+` + "x".repeat(400), approxTokens: 100, chars: 0, error: null }] }, reply("end_turn"));
   const call = db.prepare("select arguments_json, result_text from tool_calls").get() as { arguments_json: string; result_text: string };
   const prompt = turns()[0]!.prompt_text as string;
   for (const col of [prompt, call.arguments_json, call.result_text]) {
@@ -259,7 +259,7 @@ test("chat deltaOf: no tools, model not a side model → user_text; side model �
     { role: "user", content: "news?" }, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_web", arguments: "{}" } }] },
     { role: "tool", tool_call_id: "c1", content: "results" },
   ] };
-  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2 }] });
+  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2, chars: 7, error: null }] });
   // Open WebUI task prompts (titles, tags, follow-ups, the web-search answer, which carries tools) are side calls on any model
   const task = (text: string, tools?: unknown[]) => ({ model: "mock-chat", ...(tools ? { tools } : {}), messages: [{ role: "user", content: text }] });
   expect(deltaOf(task("### Task:\nGenerate a concise title"), "openai", chat)).toEqual({ kind: "side_call" });
@@ -271,4 +271,41 @@ test("chat deltaOf: no tools, model not a side model → user_text; side model �
   expect(deltaOf(task(title), "openai", chat)).toEqual({ kind: "side_call" });
   expect(deltaOf({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: title }] }] }, "anthropic", chat)).toEqual({ kind: "side_call" });
   expect(deltaOf(task(title), "openai")).toEqual({ kind: "side_call" }); // agent: no tools, as before
+});
+
+const resultRow = (db: ReturnType<typeof openDb>) =>
+  db.prepare("select result_text, result_chars, result_error from tool_calls").get() as { result_text: string; result_chars: number; result_error: number | null };
+/** One tool call, then the Anthropic or OpenAI body that answers it, through deltaOf. */
+function answer(maskSecrets: boolean, body: Record<string, unknown>, format: "anthropic" | "openai") {
+  const { step, db } = setup(maskSecrets);
+  step(user("go"), reply("tool_use", { id: "toolu_1", name: "read", arguments: {} }));
+  step(deltaOf({ ...body, tools: [tool] }, format), reply("end_turn"));
+  return resultRow(db);
+}
+const anthropicResult = (content: string, extra: Record<string, unknown> = {}) => ({
+  messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content, ...extra }] }],
+});
+
+test("a 50,000-character result stores result_chars 50000 and a 300-character result_text", () => {
+  const row = answer(false, anthropicResult("y".repeat(50000)), "anthropic");
+  expect(row.result_chars).toBe(50000);
+  expect(row.result_text).toHaveLength(300);
+});
+
+test("Anthropic is_error true stores 1, false stores 0", () => {
+  expect(answer(false, anthropicResult("boom", { is_error: true }), "anthropic").result_error).toBe(1);
+  expect(answer(false, anthropicResult("fine", { is_error: false }), "anthropic").result_error).toBe(0);
+});
+
+test("an OpenAI role tool result stores result_error NULL", () => {
+  const row = answer(false, { messages: [{ role: "user", content: "go" }, { role: "tool", tool_call_id: "toolu_1", content: "ok" }] }, "openai");
+  expect(row).toMatchObject({ result_chars: 2, result_error: null });
+});
+
+test("result_chars is the length of the masked text", () => {
+  const secret = "API_KEY=abcdefghijklmnopqrstuvwx";
+  const row = answer(true, anthropicResult(`config: ${secret}`), "anthropic");
+  expect(row.result_text).not.toContain("abcdefghijklmnopqrstuvwx");
+  expect(row.result_chars).toBe(row.result_text.length);
+  expect(row.result_chars).not.toBe(`config: ${secret}`.length);
 });

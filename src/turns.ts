@@ -5,12 +5,12 @@ import type { RecordStore } from "./record.ts";
 
 export type Delta =
   | { kind: "user_text"; text: string }
-  | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number }[] }
+  | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number; chars: number; error: 0 | 1 | null }[] } // error: Anthropic is_error; null in OpenAI
   | { kind: "side_call" } // no tools in the request; in chat mode a side model or a task prompt
   | { kind: "continue" }; // assistant prefill or empty
 export type ResponseSummary = { text: string; toolCalls: { id: string; name: string; arguments: unknown }[]; stopReason: string | null };
 
-type Block = { type?: string; text?: string; tool_use_id?: string; content?: unknown };
+type Block = { type?: string; text?: string; tool_use_id?: string; content?: unknown; is_error?: unknown };
 type Message = { role?: string; content?: unknown; tool_call_id?: string };
 
 /** Text blocks of a message content, joined by newlines. A string is one block. */
@@ -28,9 +28,9 @@ export function personText(content: unknown): string {
   return textOf(content).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").trim();
 }
 
-const toolResult = (id: string, content: unknown) => {
+const toolResult = (id: string, content: unknown, error: 0 | 1 | null) => {
   const text = textOf(content);
-  return { id, content: text, approxTokens: Math.ceil(text.length / 4) };
+  return { id, content: text, approxTokens: Math.ceil(text.length / 4), chars: text.length, error };
 };
 
 /**
@@ -48,14 +48,14 @@ export function deltaOf(body: Record<string, unknown>, format: Format, chat?: { 
   if (format === "openai" && last.role === "tool") {
     let start = end;
     while (start > 0 && messages[start - 1]!.role === "tool") start--;
-    return { kind: "tool_results", results: messages.slice(start, end).map((m) => toolResult(m.tool_call_id ?? "", m.content)) };
+    return { kind: "tool_results", results: messages.slice(start, end).map((m) => toolResult(m.tool_call_id ?? "", m.content, null)) };
   }
   if (last.role !== "user") return { kind: "continue" };
   const text = personText(last.content);
   if (text) return { kind: "user_text", text };
   const results = (Array.isArray(last.content) ? (last.content as Block[]) : [])
     .filter((b) => b.type === "tool_result")
-    .map((b) => toolResult(b.tool_use_id ?? "", b.content));
+    .map((b) => toolResult(b.tool_use_id ?? "", b.content, b.is_error === true ? 1 : 0));
   return results.length ? { kind: "tool_results", results } : { kind: "continue" };
 }
 
@@ -88,10 +88,13 @@ export class TurnTracker {
         }
         if (delta.kind === "tool_results") {
           const join = db.prepare(
-            `update tool_calls set result_request_id = ?, result_text = ? where tool_use_id = ? and result_request_id is null
+            `update tool_calls set result_request_id = ?, result_text = ?, result_chars = ?, result_error = ? where tool_use_id = ? and result_request_id is null
              and request_id in (select id from requests where conversation_id = ?)`,
           );
-          for (const r of delta.results) join.run(requestId, this.store.mask(r.content).slice(0, 300), r.id, conversationId); // mask first, then cut
+          for (const r of delta.results) {
+            const text = this.store.mask(r.content); // mask first, then measure and cut
+            join.run(requestId, text.slice(0, 300), text.length, r.error ?? null, r.id, conversationId);
+          }
         }
         if (response) {
           const call = db.prepare("insert or replace into tool_calls(request_id, tool_use_id, name, arguments_json) values (?, ?, ?, ?)");

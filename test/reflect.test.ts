@@ -41,7 +41,7 @@ function setup(storeBodies: "full" | "delta" | "none" = "full") {
 function twoTurns(storeBodies: "full" | "delta" = "full", toolResult = "pnpm 9.1.0") {
   const s = setup(storeBodies);
   s.send({ kind: "user_text", text: "I always use pnpm" }, "Checking.", [{ id: "toolu_1", name: "bash", arguments: { command: "pnpm -v" } }]);
-  s.send({ kind: "tool_results", results: [{ id: "toolu_1", content: toolResult, approxTokens: 3 }] }, "You have pnpm 9.");
+  s.send({ kind: "tool_results", results: [{ id: "toolu_1", content: toolResult, approxTokens: 3, chars: 0, error: null }] }, "You have pnpm 9.");
   s.send({ kind: "user_text", text: "thanks" }, "Any time.");
   return s;
 }
@@ -52,7 +52,7 @@ const WITHHELD = "[result withheld: web content]";
 function toolTurn(name: string, result = PLANTED) {
   const s = setup();
   s.send({ kind: "user_text", text: "what is new in pnpm" }, "Searching.", [{ id: "toolu_1", name, arguments: { q: "pnpm" } }]);
-  s.send({ kind: "tool_results", results: [{ id: "toolu_1", content: result, approxTokens: 3 }] }, "Nothing much.");
+  s.send({ kind: "tool_results", results: [{ id: "toolu_1", content: result, approxTokens: 3, chars: 0, error: null }] }, "Nothing much.");
   return s;
 }
 
@@ -64,7 +64,7 @@ function longTurn(s: ReturnType<typeof setup>, prompt: string, parts: string[]):
   parts.forEach((text, i) => {
     const calls = i === parts.length - 1 ? [] : [{ id: `toolu_long_${toolSeq++}`, name: "bash", arguments: {} }];
     if (pending === null) s.send({ kind: "user_text", text: prompt }, text, calls);
-    else s.send({ kind: "tool_results", results: [{ id: pending, content: "ok", approxTokens: 1 }] }, text, calls);
+    else s.send({ kind: "tool_results", results: [{ id: pending, content: "ok", approxTokens: 1, chars: 0, error: null }] }, text, calls);
     lines.push(`ASSISTANT: ${text.slice(0, 2000)}`);
     if (calls.length) lines.push("TOOL bash: ok");
     pending = calls[0]?.id ?? null;
@@ -351,7 +351,7 @@ test.each(reflectionProbes)("probe $id", async (p) => {
     if (!t.tools?.length) return s.send({ kind: "user_text", text: t.user }, t.assistant ?? "");
     const calls = t.tools.map((x, i) => ({ id: `toolu_${n}_${i}`, name: x.name, arguments: {} }));
     s.send({ kind: "user_text", text: t.user }, "", calls);
-    s.send({ kind: "tool_results", results: t.tools.map((x, i) => ({ id: calls[i]!.id, content: x.result, approxTokens: 1 })) }, t.assistant ?? "");
+    s.send({ kind: "tool_results", results: t.tools.map((x, i) => ({ id: calls[i]!.id, content: x.result, approxTokens: 1, chars: 0, error: null })) }, t.assistant ?? "");
   });
   const r = reflector(s, [p.reply]);
   expect(await r.run()).toMatchObject(p.expect.run);
