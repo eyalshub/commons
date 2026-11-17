@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, expect } from "vitest";
 import { loadConfig, defaultConfigText, ConfigError } from "../src/config.ts";
 
@@ -257,9 +257,18 @@ test("config backup: off by default, keep 7; ~ in dir is the home folder (M10.5 
 });
 
 test("measure: defaults", () => {
-  expect(loadConfig(write(base), { A: "k" }).measure).toEqual({
-    tool_result_warn_chars: 30000, search_tools: ["search_web"], baselines_dir: "docs/notes/baselines", review_model: null, review_max_chars: 12000,
+  const file = write(base);
+  expect(loadConfig(file, { A: "k" }).measure).toEqual({
+    tool_result_warn_chars: 30000, search_tools: ["search_web"], baselines_dir: join(dirname(file), "docs/notes/baselines"), review_model: null, review_max_chars: 12000,
   });
+});
+
+test("measure.baselines_dir: relative is the config file's folder, not the cwd; absolute and ~ stay", () => {
+  const file = write(base + "measure: { baselines_dir: ../shared/baselines }\n");
+  expect(loadConfig(file, { A: "k" }).measure.baselines_dir).toBe(join(dirname(file), "../shared/baselines"));
+  const abs = join(tmpdir(), "abs-baselines");
+  expect(loadConfig(write(base + `measure: { baselines_dir: ${JSON.stringify(abs)} }\n`), { A: "k" }).measure.baselines_dir).toBe(abs);
+  expect(loadConfig(write(base + "measure: { baselines_dir: ~/b }\n"), { A: "k" }).measure.baselines_dir).toBe(join(homedir(), "b"));
 });
 
 test("measure: tool_result_warn_chars 0 and review_max_chars 100 are ConfigErrors", () => {

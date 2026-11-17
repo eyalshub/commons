@@ -35,6 +35,7 @@ API (`src/dashboard/api.ts`, read routes, so behind the session like every GET):
 - **The baseline file and tools logic are not in `queries.ts`** as Task 10 lists. `toolsReport` sits in `metrics.ts` beside the sources it reuses (`toolRows`, `offeredRows`): `metrics.ts` already imports `queries.ts`, so the reverse import would be a cycle. File reading sits in `baseline.ts` beside the name rule it shares with `writeBaseline`.
 - **`oversized[].request_id` is the request that carried the result** (`result_request_id`), the row a link should open; `conversation_id` is the calling request's conversation (the same one).
 - **The route-walking tests** (`dashboard-api.test.ts` plan check, `dashboard-security.test.ts` no-write check) now replace `:name` as well as `:id`, with a baseline written into a temp `baselines_dir` (`withBaseline`).
+- **`baselines_dir` is resolved against the config file's folder** (`loadConfig`, Stage 4; `~` is home): before, it followed the cwd, so `serve` and the CLI found the files only when started from the same folder. The default `docs/notes/baselines` with the repo's `commons.yaml` is the repo's folder.
 - **`model_spend_share` is neutral** in `DIRECTION` (decided in Stage 4): the value is the largest model's share, and spec §5 gives a direction only for cost, tokens, errors, oversize (lower) and `cache_read_share` (higher). A cost router (M11) that sends most spend to one cheap model raises the share while cost falls, so neither way is better: a move shows as `changed`, and the cost metrics score the router.
 
 ## 4. How to test
@@ -53,7 +54,6 @@ npx vitest run test/dashboard-api.test.ts test/dashboard-security.test.ts
 - **The direction table is a judgement**: lower `tools_offered_mean` or `tool_calls_by_name` is "better", but fewer calls can also mean a less useful agent. Read the diff next to a benchmark run (Stage 5).
 - **The 1% "same" band is relative to a**: a metric that moves from 0 to anything is never "same".
 - **Group splits are kept but not diffed**: the diff compares the top-level `value` only.
-- **`baselines_dir` is relative to the working directory** of the command or of `serve`. Run both from the repo root, or set an absolute path.
 - **`listBaselines` reads and parses every file** on each call; fine for tens of files, not for thousands.
 
 ## 6. What the next stage needs to know
