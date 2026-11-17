@@ -20,7 +20,7 @@ export type MemoryConfig = {
   withheld_tools: string[]; // M7: tool names whose results reflection never sees; exact, case-sensitive; [] turns it off
   skip_projects?: string[]; // M10.5: projects whose conversations are never reflected (smokes, tests); always set by loadConfig
 };
-export type ToolsConfig = { reach: { enabled: boolean; command: string; timeout_s: number; max_chars: number; concurrency: number } }; // M7.5: /tools, agent-reach subprocesses
+export type ToolsConfig = { reach: { enabled: boolean; command: string; timeout_s: number; max_chars: number; concurrency: number }; cookbook: { enabled: boolean; db: string; max_chars: number } }; // M7.5: /tools, agent-reach subprocesses; chef §5.3: the cookbook corpus
 export type Config = {
   port: number;
   data_dir: string;
@@ -99,7 +99,7 @@ const schema = z
         inject_limit: z.number().int().positive().default(5),
         inject_budget_bytes: z.number().int().positive().default(32768),
         skip_projects: z.array(z.string()).default([]),
-        withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]),
+        withheld_tools: z.array(z.string()).default(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle", "dish_lookup", "pantry_match", "cookbook_read"]),
       })
       .default({}),
     trajectory: z
@@ -152,6 +152,13 @@ const schema = z
             timeout_s: z.number().int().min(1).default(60),
             max_chars: z.number().int().min(100).default(20000),
             concurrency: z.number().int().min(1).max(32).default(4),
+          })
+          .default({}),
+        cookbook: z
+          .object({
+            enabled: z.boolean().default(false),
+            db: z.string().min(1).default("~/commons-data/cookbook.db"),
+            max_chars: z.number().int().min(100).default(20000),
           })
           .default({}),
       })
@@ -239,6 +246,7 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
     config.defaults[kind] ??= Object.keys(config.providers).find((n) => config.providers[n].kind === kind);
   config.data_dir = home(config.data_dir);
   if (config.backup?.dir) config.backup.dir = home(config.backup.dir);
+  config.tools.cookbook.db = home(config.tools.cookbook.db);
   // the masker replaces every literal occurrence of a token, so a short one ("chat") would mask ordinary words; "" only from an unset $NAME in a read-only command
   for (const [name, p] of Object.entries(config.clients))
     if (p.token.length < 16 && !(opts.allowMissingKeys && p.token === "")) throw new ConfigError(`clients.${name}.token: must be at least 16 characters`);
@@ -282,7 +290,7 @@ memory:
   max_memories_per_pass: 5
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
-  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle]   # results reflection never reads; exact names; [] to turn off
+  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle, dish_lookup, pantry_match, cookbook_read]   # results reflection never reads; exact names; [] to turn off
   skip_projects: []            # projects never reflected (smokes, tests), e.g. [model-trial]
 
 spend:                    # USD per local day over every request except dashboard actions
@@ -314,5 +322,9 @@ tools:
     timeout_s: 60
     max_chars: 20000        # per item text in a response
     concurrency: 4
+  cookbook:
+    enabled: false          # true mounts the chef tools on /tools; build the file first (docs/modules/cookbook.md)
+    db: ~/commons-data/cookbook.db
+    max_chars: 20000        # cookbook_read page text
 `;
 }

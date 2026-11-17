@@ -1,9 +1,11 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "vitest";
 import type { FixtureLine } from "./helpers/replay.ts";
 import { createTools, type RunResult, type Runner } from "../src/tools.ts";
+import { buildCorpus } from "../src/cookbook-import.ts";
+import { openCookbook, type Cookbook } from "../src/cookbook.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 
 const TOKEN = "t".repeat(16);
@@ -308,6 +310,93 @@ test("dispatch: with tools mounted, POST /tools/reach_read reaches the runner an
     expect(a.mock.calls).toHaveLength(1);
     expect((await fetch(`${a.base}/_commons/`, { redirect: "manual" })).status).toBe(200);
     expect(runner.calls).toHaveLength(1);
+  } finally {
+    await a.close();
+  }
+});
+
+// chef §5.3: the cookbook tools on the same mount
+const cookbookUp = (cookbook: Cookbook | Error, reach = false) => startCommons([], { clients: CLIENTS, tools: { enabled: reach }, cookbook });
+const fixtureCookbook = (() => {
+  let cb: Cookbook | undefined;
+  return () => {
+    if (cb) return cb;
+    const fix = (f: string) => join(import.meta.dirname, "..", "fixtures", "cookbook", f);
+    const out = join(mkdtempSync(join(tmpdir(), "tools-cookbook-")), "cookbook.db");
+    buildCorpus({ recipesCsv: fix("RAW_recipes.csv"), interactionsCsv: fix("RAW_interactions.csv"), pages: JSON.parse(readFileSync(fix("pages.json"), "utf8")), out, now: new Date("2026-11-17T00:00:00Z") });
+    return (cb = openCookbook(out, 20000));
+  };
+})();
+
+test("cookbook mount: reach off, cookbook on → openapi lists only dish_lookup, pantry_match, cookbook_read; a reach op is 404", async () => {
+  const a = await cookbookUp(fixtureCookbook());
+  try {
+    const doc = (await (await fetch(`${a.base}/tools/openapi.json`, { headers: AUTH })).json()) as { paths: Record<string, { post: { operationId: string } }> };
+    expect(Object.values(doc.paths).map((p) => p.post.operationId)).toEqual(["dish_lookup", "pantry_match", "cookbook_read"]);
+    expect((await post(a.base, "reach_read", { url: "https://github.com/a/b" })).status).toBe(404);
+  } finally {
+    await a.close();
+  }
+});
+
+test("cookbook mount: reach and cookbook on → openapi lists all six", async () => {
+  const a = await cookbookUp(fixtureCookbook(), true);
+  try {
+    const doc = (await (await fetch(`${a.base}/tools/openapi.json`, { headers: AUTH })).json()) as { paths: Record<string, unknown> };
+    expect(Object.keys(doc.paths)).toEqual(["/reach_read", "/reach_search", "/reach_subtitle", "/dish_lookup", "/pantry_match", "/cookbook_read"]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("cookbook: POST /tools/dish_lookup → 200 with found and corpus; one tool event tools.cookbook with tool, ms, ok, found, client", async () => {
+  const a = await cookbookUp(fixtureCookbook());
+  try {
+    const r = await post(a.base, "dish_lookup", { dish: "shakshuka" });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { found: boolean; versions: unknown[]; corpus: unknown };
+    expect(body.found).toBe(true);
+    expect(body.versions.length).toBeGreaterThan(0);
+    expect(body.corpus).toEqual({ imported_at: "2026-11-17T00:00:00.000Z", recipes: 12, pages: 2 });
+    const ev = a.events().filter((e) => e.code === "tools.cookbook");
+    expect(ev.map((e) => JSON.parse(e.json as string))).toEqual([{ tool: "dish_lookup", ms: expect.any(Number), ok: true, found: true, client: "ui" }]);
+    expect((await (await post(a.base, "pantry_match", { ingredients: ["eggs", "tomato"] })).json()) as object).toMatchObject({ found: true });
+    expect((await (await post(a.base, "cookbook_read", { topic: "braising" })).json()) as object).toMatchObject({ found: true, title: "Cookbook:Braising" });
+  } finally {
+    await a.close();
+  }
+});
+
+test("cookbook: invalid bodies → 400 (limit 11, empty ingredients, empty dish, 31 ingredients); no token → 401", async () => {
+  const a = await cookbookUp(fixtureCookbook());
+  try {
+    expect((await post(a.base, "dish_lookup", { dish: "x", limit: 11 })).status).toBe(400);
+    expect((await post(a.base, "dish_lookup", { dish: "" })).status).toBe(400);
+    expect((await post(a.base, "pantry_match", { ingredients: [] })).status).toBe(400);
+    expect((await post(a.base, "pantry_match", { ingredients: Array(31).fill("egg") })).status).toBe(400);
+    expect((await post(a.base, "cookbook_read", { topic: "x" }, {})).status).toBe(401);
+  } finally {
+    await a.close();
+  }
+});
+
+test("cookbook: enabled with a missing file → 503 { error: 'cookbook not found: …' }; probe says NOT found", async () => {
+  const err = new Error("cookbook not found: /nowhere/cookbook.db");
+  const a = await cookbookUp(err);
+  try {
+    const r = await post(a.base, "dish_lookup", { dish: "shakshuka" });
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ error: "cookbook not found: /nowhere/cookbook.db" });
+    expect(await createTools({ config: a.config, cookbook: err }).probe()).toBe("tools: cookbook NOT found (cookbook not found: /nowhere/cookbook.db)");
+  } finally {
+    await a.close();
+  }
+});
+
+test("cookbook: probe line names the counts and the import day", async () => {
+  const a = await cookbookUp(fixtureCookbook());
+  try {
+    expect(await createTools({ config: a.config, cookbook: fixtureCookbook() }).probe()).toBe("tools: cookbook 12 recipes, 2 pages (imported 2026-11-17)");
   } finally {
     await a.close();
   }

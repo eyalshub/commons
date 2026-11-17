@@ -34,8 +34,18 @@ import { Cooldowns } from "./fallback.ts";
 import { backupDb } from "./backup.ts";
 import { createServer, type ServerDeps } from "./server.ts";
 import { createTools, execFileRunner } from "./tools.ts";
+import { openCookbook } from "./cookbook.ts";
 import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
+
+/** The corpus, or the Error that says why not: serve still starts, and the tools answer 503 (chef §5.3). */
+const tryOpenCookbook = (db: string, maxChars: number) => {
+  try {
+    return openCookbook(db, maxChars);
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
+  }
+};
 
 const USAGE = `usage: commons init | serve [--config path] | dashboard [--config path] | cost [<conversation> | --last] [--input N --output N --cache-read N --cache-write N] | check
        commons memory list [--project P | --global | --unassigned] [--state active|scheduled|superseded] | show <id> | search <query> [--project P]
@@ -164,8 +174,9 @@ function serve(): void {
     // one line per completed request so traffic is visible without `cost`; never a body or a header
     onRequest: (status, rec) => console.log(`${status} ${rec.servedModel} ${rec.usage.input ?? "-"}|${rec.usage.cache_read ?? "-"}|${rec.usage.output ?? "-"} tokens ${rec.durationMs} ms`),
   };
-  // /tools (M7.5 §6): only when opted in, so an install that never asked runs no program on a request
-  if (config.tools.reach.enabled) deps.tools = createTools({ config, event: sink.event, run: execFileRunner(config.tools.reach.command) });
+  // /tools (M7.5 §6, chef §5.3): only when opted in, so an install that never asked runs no program and opens no file on a request
+  const cookbook = config.tools.cookbook.enabled ? tryOpenCookbook(config.tools.cookbook.db, config.tools.cookbook.max_chars) : undefined;
+  if (config.tools.reach.enabled || cookbook) deps.tools = createTools({ config, event: sink.event, run: execFileRunner(config.tools.reach.command), ...(cookbook ? { cookbook } : {}) });
   const server = createServer(deps);
   server.on("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? `port ${config.port} is in use` : e.message));
   // dashboard GETs read on a worker thread with their own connection: a slow one never holds a model call (§4)
@@ -201,7 +212,7 @@ function serve(): void {
         `name the project once per repository, in .claude/settings.json:\n  { "env": { "ANTHROPIC_CUSTOM_HEADERS": "x-commons-project: <name>" } }\n` +
         `dashboard (a one-time link; commons dashboard prints a fresh one):\n  ${dashboardUrl(port, deps.dashboard.oneTimeToken())}`,
     );
-    void deps.tools?.probe().then(console.log); // one offline `agent-reach doctor`: the version, or NOT found
+    void deps.tools?.probe().then(console.log); // one offline `agent-reach doctor` and the cookbook counts, or NOT found
   });
 }
 
