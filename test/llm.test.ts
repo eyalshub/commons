@@ -109,7 +109,7 @@ const judge = { system: "You compare memories.", user: "<data>a</data>", maxToke
 test("complete on an anthropic model: non-stream body {model,max_tokens,system,messages:[user]}; text and usage captured; one request row origin commons purpose judge, conversation cv_commons, turn_id null", async () => {
   const { deps, store } = setup();
   const out = await complete(deps, { model: "claude-haiku-4-5", ...judge });
-  expect(out).toEqual({ text: "conflict", usage: { input: 10, output: 2, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: expect.any(Number), costUsd: null, servedProvider: "anthropic" });
+  expect(out).toEqual({ text: "conflict", usage: { input: 10, output: 2, cache_read: 0, cache_write: 0 }, model: "claude-haiku-4-5", ms: expect.any(Number), costUsd: null, servedProvider: "anthropic", requestId: expect.any(String) }); // M11: complete keeps the row id
   expect(calls).toHaveLength(1);
   expect(calls[0]!.url).toBe("/v1/messages");
   expect(calls[0]!.body).toEqual({ model: "claude-haiku-4-5", max_tokens: 64, system: judge.system, messages: [{ role: "user", content: judge.user }] });

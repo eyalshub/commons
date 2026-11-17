@@ -137,16 +137,15 @@ async function run(deps: OwnCallDeps, r: Resolved, req: Run): Promise<Sent> {
 /** One non-streamed completion on a catalog model; `system: ""` sends no system prompt. Throws an Error carrying the TypedError fields on any failure; a row is written either way. */
 export async function complete(
   deps: OwnCallDeps,
-  req: { model: string; system: string; user: string; maxTokens: number; purpose: "judge" | "reflection" | "compare"; timeoutMs: number; signal?: AbortSignal; compareGroup?: string },
-): Promise<Completion> {
+  req: { model: string; system: string; user: string; maxTokens: number; purpose: "judge" | "reflection" | "compare" | "route"; timeoutMs: number; signal?: AbortSignal; compareGroup?: string },
+): Promise<Sent> {
   const r = deps.catalog.resolve(req.model, "anthropic"); // the format only matters for passthrough names; memory models are catalog names
   const user = { role: "user", content: req.user };
   const body =
     r.provider.kind === "anthropic"
       ? { model: r.model, max_tokens: req.maxTokens, ...(req.system ? { system: req.system } : {}), messages: [user] }
       : { model: r.model, max_tokens: req.maxTokens, messages: req.system ? [{ role: "system", content: req.system }, user] : [user] };
-  const { requestId: _, ...out } = await run(deps, r, { requested: req.model, body, purpose: req.purpose, timeoutMs: req.timeoutMs, signal: req.signal, compareGroup: req.compareGroup });
-  return out;
+  return run(deps, r, { requested: req.model, body, purpose: req.purpose, timeoutMs: req.timeoutMs, signal: req.signal, compareGroup: req.compareGroup });
 }
 
 /**
