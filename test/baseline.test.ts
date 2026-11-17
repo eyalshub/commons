@@ -73,6 +73,13 @@ test("diff: lower is better for cost, higher for cache_read_share", () => {
   expect(row({ agent_input_tokens_p50: 5000 }, { agent_input_tokens_p50: 5060 }, "agent_input_tokens_p50").verdict).toBe("worse");
 });
 
+test("diff: model_spend_share is neutral, a move is changed, never better or worse", () => {
+  expect(DIRECTION.model_spend_share).toBe("neutral");
+  expect(row({ model_spend_share: 0.5 }, { model_spend_share: 0.9 }, "model_spend_share").verdict).toBe("changed");
+  expect(row({ model_spend_share: 0.9 }, { model_spend_share: 0.5 }, "model_spend_share").verdict).toBe("changed");
+  expect(row({ model_spend_share: 0.5 }, { model_spend_share: 0.502 }, "model_spend_share").verdict).toBe("same");
+});
+
 test("diff: n/a on either side is n/a", () => {
   expect(row({ tool_def_share: null }, { tool_def_share: 0.4 }, "tool_def_share")).toEqual({ metric: "tool_def_share", a: null, b: 0.4, change: null, verdict: "n/a" });
   expect(row({ tool_def_share: 0.4 }, { tool_def_share: null }, "tool_def_share").verdict).toBe("n/a");
@@ -80,6 +87,6 @@ test("diff: n/a on either side is n/a", () => {
 });
 
 test("every BASELINE_METRICS name has a direction", () => {
-  for (const n of BASELINE_METRICS) expect(DIRECTION[n], n).toMatch(/^(lower|higher)$/);
+  for (const n of BASELINE_METRICS) expect(DIRECTION[n], n).toMatch(/^(lower|higher|neutral)$/);
   expect(Object.keys(DIRECTION).sort()).toEqual([...BASELINE_METRICS].sort());
 });

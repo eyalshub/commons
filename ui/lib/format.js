@@ -104,7 +104,7 @@ export function bytes(n) {
 /** A §8 metric value by its unit (the name's suffix), or "n/a: <reason>". @param {string} name @param {{ value: number | null, reason?: string }} v */
 export function metricText(name, v) {
   if (v.value === null) return `n/a${v.reason ? `: ${v.reason}` : ""}`;
-  if (name.endsWith("_usd")) return money(v.value);
+  if (/_usd(_p\d+)?$/.test(name)) return money(v.value);
   if (name === "flag_rate") return `${num(v.value)} per 100 turns`;
   if (/_ms(_p\d+)?$/.test(name)) return ms(v.value);
   if (/(_rate|_share|_split)$/.test(name)) return pct(v.value);
