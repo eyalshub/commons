@@ -14,7 +14,7 @@ type Block = { type?: string; text?: string; tool_use_id?: string; content?: unk
 type Message = { role?: string; content?: unknown; tool_call_id?: string };
 
 /** Text blocks of a message content, joined by newlines. A string is one block. */
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return (content as Block[])

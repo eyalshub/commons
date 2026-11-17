@@ -16,6 +16,7 @@ import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { TOOLS_PREFIX, type Tools } from "./tools.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import { addRunPrice } from "./runs.ts";
+import { requestShape } from "./shape.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
 
 type Log = (e: TypedError, ids?: { conversationId?: string; requestId?: string }) => void;
@@ -311,7 +312,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       profile: matched?.name ?? null, identitySource: identity.source, routeSource: body.model === AUTO_ALIAS ? "alias" : resolved.source, providerKind: served.provider.kind,
       translated: captured.translated, parseFault: captured.parseFault?.code ?? null, droppedFields: captured.droppedFields,
       commonsMs, identityMs, routeMs, contextMs: ctx?.contextMs ?? null, embedMs: ctx?.embedMs ?? null, lostRace: ctx?.lostRace ?? false,
-      uiMemory: !!chat && uiMemory(body, format),
+      uiMemory: !!chat && uiMemory(body, format), shape: requestShape(body),
     },
   };
   deps.onRequest?.(captured.status, rec);

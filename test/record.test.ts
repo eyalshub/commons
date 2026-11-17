@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrateTo, openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
+import { requestShape } from "../src/shape.ts";
 import { LEGACY_RUN } from "../src/runs.ts";
 import type { Identity } from "../src/identity.ts";
 
@@ -340,4 +341,35 @@ test("an annotation with label benchmark can be inserted after migration 4", () 
   db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an1', 'request', 'rq1', 'benchmark', '2026-11-17T00:00:00Z')").run();
   expect(db.prepare("select label from annotations").get()).toEqual({ label: "benchmark" });
   expect(() => db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an2', 'request', 'rq1', 'nonsense', 't')").run()).toThrow(/CHECK/);
+});
+
+const shapeCols = (db: DatabaseSync, id: string) =>
+  db.prepare("select tools_offered, tools_bytes, system_bytes, tools_names from request_meta where request_id = ?").get(id) as Record<string, unknown>;
+
+test("a side call records tools_offered 0", () => {
+  const { db, store } = setup();
+  const body = { model: "m", messages: [{ role: "user", content: "### Task: generate a title" }] }; // Open WebUI title call: no tools
+  const { requestId } = store.write(record({ requestBody: body, delta: { kind: "side_call" }, purpose: "side", meta: { providerKind: "openai", shape: requestShape(body) } }));
+  expect(shapeCols(db, requestId)).toEqual({ tools_offered: 0, tools_bytes: 0, system_bytes: 0, tools_names: "" });
+});
+
+test("tools_names written on the first request, NULL when unchanged, written again when a tool is added", () => {
+  const { db, store } = setup();
+  const write = (tools: { name: string }[]) => {
+    const body = { model: "m", tools, messages: [] };
+    return store.write(record({ requestBody: body, meta: { providerKind: "anthropic", shape: requestShape(body) } })).requestId;
+  };
+  const a = write([{ name: "b" }, { name: "a" }]);
+  const b = write([{ name: "a" }, { name: "b" }]);
+  const c = write([{ name: "a" }, { name: "b" }, { name: "c" }]);
+  expect([a, b, c].map((id) => shapeCols(db, id).tools_names)).toEqual(["a,b", null, "a,b,c"]);
+  expect(shapeCols(db, b).tools_offered).toBe(2);
+});
+
+test("a shape error leaves the columns NULL and the row is recorded", () => {
+  const { db, store } = setup();
+  const shape = { toolsOffered: 1, toolsBytes: 2, systemBytes: 3, get toolNames(): string[] { throw new Error("bad shape"); } };
+  const { requestId } = store.write(record({ meta: { providerKind: "anthropic", shape } }));
+  expect(shapeCols(db, requestId)).toEqual({ tools_offered: null, tools_bytes: null, system_bytes: null, tools_names: null });
+  expect(db.prepare("select count(*) as n from requests where id = ?").get(requestId)).toEqual({ n: 1 });
 });

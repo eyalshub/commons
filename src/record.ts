@@ -6,6 +6,7 @@ import type { ContextResult } from "./context.ts";
 import type { PricedRow } from "./cost.ts";
 import type { Identity } from "./identity.ts";
 import { redactCount } from "./redact.ts";
+import type { RequestShape } from "./shape.ts";
 import { LEGACY_RUN } from "./runs.ts";
 
 export type Usage = { input: number | null; output: number | null; cache_read: number | null; cache_write: number | null };
@@ -33,6 +34,7 @@ export type RequestMeta = {
   embedMs?: number | null;
   uiMemory?: boolean;
   reflectionRunId?: string | null;
+  shape?: RequestShape | null; // M10.6 §3.1: the client body's tools and system sizes; absent or null = the columns stay NULL
 };
 export type RequestRecord = {
   identity: Identity;
@@ -110,8 +112,12 @@ const INSERT_REQUEST = `insert into requests(id, conversation_id, seq, at, endpo
   switched_from, compare_group)
   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 const INSERT_META = `insert into request_meta(request_id, run_id, ok, profile, identity_source, route_source, provider_kind, translated, parse_fault,
-  dropped_fields, lost_race, commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id, context_status)
-  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  dropped_fields, lost_race, commons_ms, identity_ms, route_ms, context_ms, embed_ms, redactions, ui_memory, reflection_run_id, context_status,
+  tools_offered, tools_bytes, system_bytes, tools_names)
+  values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+// the names in effect for a conversation: the latest written ones (NULL rows mean "same as before")
+const PREVIOUS_NAMES = `select m.tools_names from requests r join request_meta m on m.request_id = r.id
+  where r.conversation_id = ? and r.seq < ? and m.tools_names is not null order by r.seq desc limit 1`;
 
 /** Response content blocks for the JSONL line: Anthropic `content`, else the first OpenAI choice's message, else none. */
 function contentOf(response: unknown): unknown[] {
@@ -142,6 +148,18 @@ export class RecordStore {
 
   private masked(text: string): { text: string; count: number } {
     return this.opts.maskSecrets ? redactCount(text, this.opts.ownSecrets) : { text, count: 0 };
+  }
+
+  /** tools_offered, tools_bytes, system_bytes, tools_names; tools_names NULL when unchanged since the conversation's previous request. Any error: all NULL. */
+  private shapeColumns(conversationId: string, seq: number, shape: RequestShape | null | undefined): (number | string | null)[] {
+    if (!shape) return [null, null, null, null];
+    try {
+      const names = shape.toolNames.join(",");
+      const previous = this.db.prepare(PREVIOUS_NAMES).get(conversationId, seq) as { tools_names: string } | undefined;
+      return [shape.toolsOffered, shape.toolsBytes, shape.systemBytes, previous?.tools_names === names ? null : names];
+    } catch {
+      return [null, null, null, null]; // recording the shape never fails the request
+    }
   }
 
   write(rec: RequestRecord): { requestId: string; seq: number; conversationId: string } {
@@ -198,11 +216,13 @@ export class RecordStore {
         rec.switchedFrom ?? null, rec.compareGroup ?? null,
       );
       const m = rec.meta;
+      const shape = this.shapeColumns(id.conversationId, seq, m?.shape);
       db.prepare(INSERT_META).run(
         requestId, opts.runId ?? LEGACY_RUN, rec.error ? 0 : 1, m?.profile ?? null, m?.identitySource ?? null, m?.routeSource ?? null,
         m?.providerKind ?? "unknown", m?.translated ? 1 : 0, m?.parseFault ?? null, m?.droppedFields?.length ? JSON.stringify(m.droppedFields) : null,
         m?.lostRace ? 1 : 0, m?.commonsMs ?? null, m?.identityMs ?? null, m?.routeMs ?? null, m?.contextMs ?? null, m?.embedMs ?? null,
         redactions, m?.uiMemory ? 1 : 0, m?.reflectionRunId ?? null, (rec.delta as { context?: { status?: string } } | null)?.context?.status ?? null,
+        ...shape,
       );
       // the client's first row wins; an own call (a request-path embedding written first) knows neither project source nor profile
       if (rec.origin === "client")
