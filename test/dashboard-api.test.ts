@@ -55,6 +55,20 @@ const ROUTES = [
   "/metrics", "/metrics?names=error_rate,cache_breaks&group=profile&range=30d&tz=Asia/Jerusalem",
 ];
 
+test("GET metrics?group=config returns the groups", async () => {
+  const c = await start();
+  const hashes = (c.db.prepare("select config_hash from engine_runs where id in ('run_seed_a', 'run_seed_b')").all() as Obj[]).map((r) => r.config_hash);
+  const r = await c.api("/metrics?names=agent_spend_usd&group=config&range=30d");
+  expect(r.status).toBe(200);
+  expect(r.body.group).toBe("config");
+  const groups = r.body.metrics.agent_spend_usd.groups as Obj;
+  expect(Object.keys(groups).length).toBeGreaterThan(0);
+  for (const [k, v] of Object.entries(groups)) {
+    expect(hashes).toContain(k);
+    expect(v).toEqual(expect.any(Number));
+  }
+});
+
 test("every §9.2 route answers on a seeded db; unknown route 404", async () => {
   const c = await start();
   for (const path of ROUTES) {

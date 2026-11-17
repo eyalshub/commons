@@ -7,7 +7,7 @@ import { todayIn } from "../time.ts";
 import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, promptSize, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
 export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
-export type Group = "version" | "profile" | "model" | "project";
+export type Group = "version" | "config" | "profile" | "model" | "project"; // config: the engine run's config_hash (M10.6)
 export type MetricValue = { value: number | null; reason?: string /* when null: "n/a" with why */; groups?: Record<string, number | null>; warn?: boolean };
 
 type Row = Record<string, any>;
@@ -88,7 +88,7 @@ function spend(rows: Row[], reason: string): Out {
 }
 
 const decisionRows = (db: DatabaseSync, w: Window) =>
-  db.prepare(`select d.outcome, d.judge, d.judge_ms, e.version, mm.project, coalesce(cm.profile, case when rr.id is null then null else 'agent' end) as profile, null as model
+  db.prepare(`select d.outcome, d.judge, d.judge_ms, e.version, e.config_hash as config, mm.project, coalesce(cm.profile, case when rr.id is null then null else 'agent' end) as profile, null as model
       from save_decisions d left join engine_runs e on e.id = d.run_id left join memories mm on mm.id = d.memory_id
       left join reflection_runs rr on rr.id = d.reflection_run_id left join conversation_meta cm on cm.conversation_id = rr.conversation_id
       where d.at >= ? and d.at < ?`).all(w.fromIso, w.toIso) as Row[];
@@ -96,13 +96,14 @@ const judged = (rows: Row[]) => rows.filter((r) => r.judge !== null && r.judge !
 
 const runRows = (db: DatabaseSync, w: Window) =>
   db.prepare(`select rr.failure, rr.failed, rr.saved, rr.model, c.project, coalesce(cm.profile, 'agent') as profile,
-        (select e.version from request_meta m join engine_runs e on e.id = m.run_id where m.reflection_run_id = rr.id limit 1) as version
+        (select e.version from request_meta m join engine_runs e on e.id = m.run_id where m.reflection_run_id = rr.id limit 1) as version,
+        (select e.config_hash from request_meta m join engine_runs e on e.id = m.run_id where m.reflection_run_id = rr.id limit 1) as config
       from reflection_runs rr left join conversations c on c.id = rr.conversation_id left join conversation_meta cm on cm.conversation_id = rr.conversation_id
       where rr.at >= ? and rr.at < ?`).all(w.fromIso, w.toIso) as Row[];
 
 /** Turns that started in the window, with their status, start time and grouping keys. */
 const turnRows = (db: DatabaseSync, w: Window) =>
-  db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+  db.prepare(`select t.status, r.at, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
       from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
 
 // ---- M10.6 §4 sources: whole turns and whole conversations, read by conversation (requests_conversation covers every column priced) ----
@@ -117,7 +118,7 @@ const UNIT_JOINS = "left join request_meta m2 on m2.request_id = r2.id left join
  * start request's, so a group holds whole turns. A turn's rows are its agent rows (`turn_id`) and the side rows in that span (side calls get no turn id).
  */
 const turnUnits = (db: DatabaseSync, w: Window) =>
-  db.prepare(`select t.id as unit, ${UNIT_COLUMNS}, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+  db.prepare(`select t.id as unit, ${UNIT_COLUMNS}, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
       from requests r ${TURN_START_JOIN} ${ROW_JOINS}
       join requests r2 indexed by requests_conversation on r2.conversation_id = r.conversation_id and r2.seq >= r.seq
         and r2.seq < coalesce((select min(t2.started_seq) from turns t2 where t2.conversation_id = t.conversation_id and t2.started_seq > t.started_seq), 9e18)
@@ -127,7 +128,7 @@ const turnUnits = (db: DatabaseSync, w: Window) =>
 const SYNTHETIC = ["cv_side", "cv_commons", "cv_dashboard"];
 /** Every request of each conversation started in the window, as `unit` = the conversation id; grouping keys per row. */
 const conversationUnits = (db: DatabaseSync, w: Window) =>
-  db.prepare(`select c0.id as unit, ${UNIT_COLUMNS}, r2.served_model as model, e2.version, coalesce(m2.profile, cm.profile, 'agent') as profile, c0.project
+  db.prepare(`select c0.id as unit, ${UNIT_COLUMNS}, r2.served_model as model, e2.version, e2.config_hash as config, coalesce(m2.profile, cm.profile, 'agent') as profile, c0.project
       from conversations c0 indexed by conversations_first_at join requests r2 indexed by requests_conversation on r2.conversation_id = c0.id ${UNIT_JOINS}
       left join conversation_meta cm on cm.conversation_id = c0.id
       where c0.first_at >= ? and c0.first_at < ? and c0.id not in (select value from json_each(?))`).all(w.fromIso, w.toIso, JSON.stringify(SYNTHETIC)) as Row[];
@@ -167,12 +168,12 @@ const firstAgentInput = (rows: Row[]) =>
 
 /** Tool calls made by requests in the window (by the calling request's time), with the result's size and error flag (M10.6 §3.2). */
 const toolRows = (db: DatabaseSync, w: Window) =>
-  db.prepare(`select tc.name, tc.result_request_id, tc.result_chars, tc.result_error, r.id as request_id, r.conversation_id, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+  db.prepare(`select tc.name, tc.result_request_id, tc.result_chars, tc.result_error, r.id as request_id, r.conversation_id, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
       from tool_calls tc join requests r on r.id = tc.request_id ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
 /** The calls of each turn's agent rows, as `unit` = the turn id, beside the turns themselves (a turn without a call counts 0). */
 const turnToolRows = (db: DatabaseSync, w: Window, read: Read) => [
   ...read(turnUnits, w).map((r) => ({ ...r, src: "turn" })),
-  ...(db.prepare(`select t.id as unit, tc.name, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+  ...(db.prepare(`select t.id as unit, tc.name, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
       from requests r ${TURN_START_JOIN} ${ROW_JOINS}
       join requests r2 indexed by requests_conversation on r2.conversation_id = r.conversation_id and r2.seq >= r.seq and r2.turn_id = t.id
         and r2.origin = 'client' and r2.purpose is null and r2.endpoint != 'count_tokens'
@@ -189,7 +190,7 @@ const offeredRows = (db: DatabaseSync, w: Window, read: Read) => [
         from (select r.conversation_id, min(r.seq) as seq from requests r where r.at >= ? and r.at < ? group by r.conversation_id) x`)
     .all(w.fromIso, w.toIso, w.fromIso, w.toIso) as Row[])
     .flatMap((r) => (r.names ? String(r.names).split(",") : []))
-    .map((name) => ({ src: "offered", name, version: null, model: null, profile: null, project: null })),
+    .map((name) => ({ src: "offered", name, version: null, config: null, model: null, profile: null, project: null })),
   ...read(toolRows, w).map((r) => ({ ...r, src: "called" })),
 ];
 const BEFORE = "recorded before M10.6";
@@ -373,7 +374,7 @@ const DEFS: Record<string, Def> = {
   error_rate: {
     rows: (db, w, read) => [
       ...read(requestRows, w).filter((r) => r.origin === "client"), // the request rows as they are: an event row has src "event"
-      ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, coalesce(cm.profile, 'agent') as profile, c.project
+      ...(db.prepare(`select 'event' as src, ev.kind, ev.code, ev.owner, ev.request_id, e.version, e.config_hash as config, coalesce(cm.profile, 'agent') as profile, c.project
           from events ev left join engine_runs e on e.id = ev.run_id left join conversation_meta cm on cm.conversation_id = ev.conversation_id left join conversations c on c.id = ev.conversation_id
           where ev.at >= ? and ev.at < ? and (ev.kind in ('refusal', 'auth') or (ev.kind = 'error' and ev.owner = 'commons' and ev.code in (select value from json_each(?))) or (ev.kind = 'error' and ev.request_id is not null))`)
         .all(w.fromIso, w.toIso, JSON.stringify(REQUEST_PATH_CODES)) as Row[]),
@@ -407,7 +408,7 @@ const DEFS: Record<string, Def> = {
   },
   below_floor_share: {
     rows: (db, w) => {
-      const stmt = db.prepare(`select ci.injected, r.conversation_id, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
+      const stmt = db.prepare(`select ci.injected, r.conversation_id, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project from context_items ci join requests r on r.id = ci.request_id ${ROW_JOINS}
         where r.at >= ? and r.at < ?`);
       // a request's context items are written with it: an hour with the same requests has the same items (queries.ts, keepHours)
       return byHour(db, "context_items", REQUESTS_PER_HOUR, (a, b) => stmt.all(a, b) as Row[], w);
@@ -445,7 +446,7 @@ const DEFS: Record<string, Def> = {
   },
   memory_baseline_win_rate: {
     // the label is the annotation's (schema v3); each arm's usage is in detail_json (eval.ts)
-    rows: (db) => db.prepare(`select res.passed, er.at, e.version, json_extract(res.detail_json, '$.with_memory.usage_input') as with_input,
+    rows: (db) => db.prepare(`select res.passed, er.at, e.version, e.config_hash as config, json_extract(res.detail_json, '$.with_memory.usage_input') as with_input,
           json_extract(res.detail_json, '$.without_memory.usage_input') as without_input, null as model, null as profile, null as project
         from eval_results res join annotations a on a.id = res.annotation_id join eval_runs er on er.id = res.eval_run_id left join engine_runs e on e.id = er.run_id
         where a.label = 'memory_baseline'`).all() as Row[],
@@ -467,7 +468,7 @@ const DEFS: Record<string, Def> = {
       ...(db.prepare(`select 'audit' as src, a.action, a.reason, a.at, json_extract(a.before_json, '$.project') as before_project,
             json_extract(a.after_json, '$.state') as after_state, coalesce(json_extract(a.after_json, '$.project'), json_extract(a.before_json, '$.project')) as project,
             coalesce(json_extract(a.before_json, '$.source_conversation_id'), json_extract(a.after_json, '$.source_conversation_id')) as reflected,
-            null as version, null as model, null as profile
+            null as version, null as config, null as model, null as profile
           from memory_audit a join memory_audit_meta am on am.audit_id = a.id where am.source in ('cli', 'dashboard', 'correction') and a.at >= ? and a.at < ?`)
         .all(w.fromIso, w.toIso) as Row[]),
       ...read(runRows, w).map((r) => ({ ...r, src: "run" })),
@@ -490,7 +491,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   unassigned_queue: {
-    rows: (db) => db.prepare("select project, state, null as version, null as model, null as profile from memories").all() as Row[],
+    rows: (db) => db.prepare("select project, state, null as version, null as config, null as model, null as profile from memories").all() as Row[],
     reduce: (rows) => {
       if (!rows.length) return na("no memories");
       const value = count(rows, (r) => r.project === UNASSIGNED && r.state === "active");
@@ -501,7 +502,7 @@ const DEFS: Record<string, Def> = {
   stale_open_turns: {
     // the state now, not the window: the open turns (partial index turns_open), each start request found through the covering index by conversation.
     // Stage 3c: closed turns are no longer read, so a group key with no open turn is absent where it showed 0
-    rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+    rows: (db) => db.prepare(`select t.status, r.at, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
         from turns t indexed by turns_open join requests r indexed by requests_conversation on r.conversation_id = t.conversation_id and r.seq = t.started_seq ${ROW_JOINS}
         where t.status = 'open'`).all() as Row[],
     reduce: (rows, { db }) => {
@@ -513,7 +514,7 @@ const DEFS: Record<string, Def> = {
   },
   unjoined_tool_call_share: {
     rows: (db, w) => db.prepare(`select tc.result_request_id, exists (select 1 from requests l where l.conversation_id = r.conversation_id and l.seq > r.seq) as later,
-          r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+          r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
         from tool_calls tc join requests r on r.id = tc.request_id ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[],
     reduce: (rows) => {
       const value = ratio(count(rows, (r) => r.result_request_id === null && r.later === 1), rows.length);
@@ -539,13 +540,13 @@ const DEFS: Record<string, Def> = {
   conversation_splits: {
     rows: (db, w, read) => {
       const pairs = read(splitPairs, w);
-      return (db.prepare(`select c.id, c.project, cm.profile, null as version, null as model from conversations c join conversation_meta cm on cm.conversation_id = c.id
+      return (db.prepare(`select c.id, c.project, cm.profile, null as version, null as config, null as model from conversations c join conversation_meta cm on cm.conversation_id = c.id
           where cm.profile is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[]).map((r) => ({ ...r, splits: count(pairs, (x) => x.b === r.id) }));
     },
     reduce: (rows) => (rows.length ? { value: sum(rows.map((r) => r.splits)), check: sum(rows.map((r) => r.splits)) } : na("no chat conversation started in range")),
   },
   first_message_collisions: {
-    rows: (db, w) => db.prepare(`select c.id, c.project, cm.profile, null as version, null as model,
+    rows: (db, w) => db.prepare(`select c.id, c.project, cm.profile, null as version, null as config, null as model,
           exists (select 1 from conversation_meta o where o.profile = cm.profile and o.first_text_hash = cm.first_text_hash and o.conversation_id != c.id) as collides
         from conversations c join conversation_meta cm on cm.conversation_id = c.id
         where cm.profile is not null and cm.first_text_hash is not null and c.first_at >= ? and c.first_at < ?`).all(w.fromIso, w.toIso) as Row[],
@@ -554,7 +555,7 @@ const DEFS: Record<string, Def> = {
   flag_rate: {
     rows: (db, w, read) => [
       ...read(turnRows, w).map((r) => ({ ...r, src: "turn" })),
-      ...(db.prepare(`select 'flag' as src, a.label, null as version, null as model, coalesce(cm.profile, 'agent') as profile, c.project from annotations a
+      ...(db.prepare(`select 'flag' as src, a.label, null as version, null as config, null as model, coalesce(cm.profile, 'agent') as profile, c.project from annotations a
           left join conversations c on c.id = case a.target_kind when 'conversation' then a.target_id when 'request' then (select conversation_id from requests where id = a.target_id)
             when 'turn' then (select conversation_id from turns where id = a.target_id) end
           left join conversation_meta cm on cm.conversation_id = c.id
@@ -582,7 +583,7 @@ const DEFS: Record<string, Def> = {
   },
   promote_failures: {
     // §5 Maintenance: the error event of a failed promotion; its maintenance.failed twin is the same failure (evidence.md §6). n/a with no pass recorded
-    rows: (db, w) => db.prepare(`select ev.code, e.version, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
+    rows: (db, w) => db.prepare(`select ev.code, e.version, e.config_hash as config, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
         where ev.at >= ? and ev.at < ? and (ev.kind = 'maintenance' or ev.code = 'memory.promote_failed')`).all(w.fromIso, w.toIso) as Row[],
     reduce: (rows) => {
       if (!rows.length) return na("no maintenance pass recorded in range");
@@ -692,7 +693,7 @@ const DEFS: Record<string, Def> = {
     },
   },
   dashboard_api_ms_p95: {
-    rows: (db, w) => db.prepare(`select json_extract(ev.json, '$.ms') as ms, e.version, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
+    rows: (db, w) => db.prepare(`select json_extract(ev.json, '$.ms') as ms, e.version, e.config_hash as config, null as model, null as profile, null as project from events ev left join engine_runs e on e.id = ev.run_id
         where ev.kind = 'dashboard.timing' and ev.at >= ? and ev.at < ?`).all(w.fromIso, w.toIso) as Row[],
     reduce: (rows) => {
       const out = p(rows, (r) => r.ms, 0.95, "no dashboard API calls timed in range");

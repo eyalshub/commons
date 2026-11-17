@@ -384,6 +384,13 @@ test("M10.6 §4: tool overhead, per-tool size and errors, oversized results, unu
   expect(metric(db, "searches_per_turn_p95", R, undefined, undefined, undefined, { tool_result_warn_chars: 30000, search_tools: ["nothing"] }).value).toBe(0);
 });
 
+test("group config splits agent_spend_usd by config_hash", () => {
+  const db = build();
+  db.exec("update engine_runs set config_hash = 'cfg_a' where id = 'run_a'; update engine_runs set config_hash = 'cfg_b' where id = 'run_b'");
+  // run_a: a1 + lc1 = 0.01464; run_b: a2 + a3 = 0.01638 (a4, a5, ow1 unknown)
+  expect(m(db, "agent_spend_usd", "config").groups).toEqual({ cfg_a: expect.closeTo(0.01464, 12), cfg_b: expect.closeTo(0.01638, 12) });
+});
+
 test("every metric: n/a with a reason on an empty db; group=version splits by engine run version", () => {
   const empty = openDb(":memory:");
   expect(Object.keys(METRICS).sort()).toEqual([

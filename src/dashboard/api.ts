@@ -183,7 +183,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
             for (const n of names) if (!METRICS[n]) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `unknown metric ${n}` });
             return names;
           }),
-          range, tz, group: z.enum(["version", "profile", "model", "project"]).optional(),
+          range, tz, group: z.enum(["version", "config", "profile", "model", "project"]).optional(),
         }),
         query,
       );
