@@ -55,3 +55,10 @@ Stage 3 reads `route_decisions` (first decision per conversation = start of coun
 - UI: `ui/pages/cost.js` `routingView` (facts: saved, baseline, actual, classifier overhead, regret, classifier failures; a tier table; deciders line; a cap warning). The conversation page does not render decisions yet (API only).
 - Tests: `test/route-savings.test.ts` (3: exact arithmetic, unpriced baseline → n/a, regret with the n/a threshold).
 - Limits: rows after a `route.smart_failed` are not excluded (§7a.6); no daily baseline-vs-actual chart (the data is in `days`); savings read n/a until `serve` restarts with this build (the snapshot is written at start).
+
+## Exploration and per-model data (2026-11-17, user request)
+
+- `routing.explore` (default 0.2 in `loadConfig`, [0, 1]; unset in a hand-built config = 0): on a new binding, with that probability the chat binds another model of the decided tier for the client's format, chosen at random among models with a known price whose `in + out` is not above the tier's first model; the decision's reason gains the prefix `explore; `. Upgrades always take the target tier's first model. `SmartDeps.random` pins the draw in tests.
+- `routeSavings` adds `regret.by_model` (by the chat's first decided model) and `models[]` (`model, tier, conversations, explored, actual_usd`); the Cost page shows them as the "First model" table.
+- Why: before this, only the first model of each tier ever served, so no data existed on the others. Explicit ratings (Open WebUI thumbs) are not read yet: they stay in Open WebUI's database.
+- Tests: two in `test/smart-route.test.ts` (explore 1 skips the pricier model; explore 0 keeps the first), `by_model` and `models` in `test/route-savings.test.ts`.
