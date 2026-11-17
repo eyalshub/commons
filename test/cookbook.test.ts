@@ -95,3 +95,17 @@ test("cookbookRead: a word in the text finds the page; nothing → found false",
 test("openCookbook: a missing file throws 'cookbook not found: <path>'", () => {
   expect(() => openCookbook(join(tmpdir(), "no-such-cookbook.db"), 100)).toThrow(/^cookbook not found: /);
 });
+
+test("review: staples alone never drive pantry candidates → found false", () => {
+  expect(cb.pantryMatch({ ingredients: ["salt", "olive oil"], max_missing: 2, limit: 5 })).toEqual({ found: false, unknown_ingredients: [], corpus: CORPUS });
+});
+
+test("review: pantryMatch reports per word how many recipes use its key", () => {
+  const r = cb.pantryMatch({ ingredients: ["eggs", "tomato"], max_missing: 0, limit: 5 }) as { coverage: { ingredient: string; recipes: number }[] };
+  expect(r.coverage).toEqual([{ ingredient: "eggs", recipes: 11 }, { ingredient: "tomato", recipes: 8 }]);
+});
+
+test("review: cookbookRead needs every word for match 'all'; otherwise it says 'partial' with the matched words", () => {
+  expect(cb.cookbookRead({ topic: "braising" })).toMatchObject({ match: "all" });
+  expect(cb.cookbookRead({ topic: "cuisine of nowhere" })).toMatchObject({ found: true, match: "partial", matched_terms: ["cuisine", "of"] });
+});

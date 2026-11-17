@@ -66,12 +66,11 @@ export function parsePyList(s: string): string[] {
   return out;
 }
 
-/** The match key of an ingredient: lowercase, single spaces, the last word singular (`oes`→`o`, else one `s` unless `ss`). */
+/** The match key of an ingredient: lowercase, single spaces, the last word singular (`ies`→`y`, `oes`/`ches`/`shes`/`xes`/`sses` lose `es`, else one `s` unless `ss`; a final `ie` becomes `y`). */
 export function ingredientKey(s: string): string {
   const k = s.toLowerCase().trim().replace(/\s+/g, " ");
-  if (k.endsWith("oes")) return k.slice(0, -2);
-  if (k.endsWith("s") && !k.endsWith("ss")) return k.slice(0, -1);
-  return k;
+  const one = k.endsWith("ies") ? `${k.slice(0, -3)}y` : /(oes|ches|shes|xes|sses)$/.test(k) ? k.slice(0, -2) : k.endsWith("s") && !k.endsWith("ss") ? k.slice(0, -1) : k;
+  return one.endsWith("ie") ? `${one.slice(0, -2)}y` : one; // cookie and cookies, berry and berries meet on -y
 }
 
 /** The Food.com page a recipe was scraped from: the name's words joined by `-`, then the id. */
@@ -163,7 +162,8 @@ export function buildCorpus(opts: { recipesCsv: string; interactionsCsv: string;
     s.n++;
     ratings.set(id, s);
   }
-  const pages = [...opts.pages].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+  // two category members can redirect to one page: keep the first, never abort on the primary key
+  const pages = [...new Map(opts.pages.map((p) => [p.title, p] as const).reverse()).values()].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
   mkdirSync(dirname(opts.out), { recursive: true });
   const tmp = `${opts.out}.tmp-${process.pid}`;
   rmSync(tmp, { force: true });

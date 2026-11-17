@@ -78,3 +78,21 @@ test("parseWikibooksParse: title, revid, text without tags or entities", () => {
 test("wikibooksUrl: spaces as _, URI-encoded", () => {
   expect(wikibooksUrl("Cookbook:Cuisine of Israel")).toBe("https://en.wikibooks.org/wiki/Cookbook:Cuisine_of_Israel");
 });
+
+test("review: ingredientKey matches ies/ches/shes/xes plurals to their singular", () => {
+  expect(ingredientKey("peaches")).toBe(ingredientKey("peach"));
+  expect(ingredientKey("strawberries")).toBe(ingredientKey("strawberry"));
+  expect(ingredientKey("radishes")).toBe(ingredientKey("radish"));
+  expect(ingredientKey("boxes")).toBe(ingredientKey("box"));
+  expect(ingredientKey("cheeses")).toBe(ingredientKey("cheese"));
+  expect(ingredientKey("glasses")).toBe(ingredientKey("glass"));
+  expect(ingredientKey("cookies")).toBe(ingredientKey("cookie"));
+  expect(ingredientKey("pies")).toBe(ingredientKey("pie"));
+});
+
+test("review: two pages with the same title keep the first instead of aborting the import", () => {
+  const out = tmpDb();
+  const pages = fixturePages();
+  const r = buildCorpus({ recipesCsv: FIX("RAW_recipes.csv"), interactionsCsv: FIX("RAW_interactions.csv"), pages: [...pages, { ...pages[0]!, revid: 99 }], out, now: NOW });
+  expect(r.pages).toBe(2);
+});

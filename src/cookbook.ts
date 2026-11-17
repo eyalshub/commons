@@ -41,15 +41,17 @@ export function openCookbook(path: string, maxChars: number): Cookbook {
 
   const qDish = db.prepare(`select r.id, r.name, r.minutes, r.ingredients_json, r.steps_json, r.n_ratings, r.avg_rating from recipes_fts f join recipes r on r.id = f.rowid where recipes_fts match ? order by f.rank, r.id limit ${MAX_MATCHES}`);
   const qIngredients = db.prepare("select recipe_id, key, name from recipe_ingredients where recipe_id in (select value from json_each(?))");
-  const qKnown = db.prepare("select 1 from recipe_ingredients where key = ? limit 1");
+  const qCoverage = db.prepare("select count(*) as n from recipe_ingredients where key = ?");
   const qPantry = db.prepare(`
     select r.id, r.name, r.minutes, r.ingredients_json, r.steps_json, r.n_ratings, r.avg_rating from (
       select recipe_id, sum(case when key in (select value from json_each(?1)) or key in (select value from json_each(?2)) then 0 else 1 end) as missing
-      from recipe_ingredients where recipe_id in (select recipe_id from recipe_ingredients where key in (select value from json_each(?1)))
+      from recipe_ingredients where recipe_id in (select recipe_id from recipe_ingredients where key in (select value from json_each(?5)))
       group by recipe_id having missing <= ?3
     ) m join recipes r on r.id = m.recipe_id
     order by m.missing, r.avg_rating is null, r.avg_rating desc, r.n_ratings desc, r.id limit ?4`);
+  const qPageHas = db.prepare("select 1 from pages_fts where rowid = (select rowid from pages where title = ?) and pages_fts match ?");
   const qPage = db.prepare("select p.title, p.kind, p.url, p.revid, p.text from pages_fts f join pages p on p.rowid = f.rowid where pages_fts match ? order by bm25(pages_fts, 10.0, 1.0), p.title limit 4");
+  type PageRow = { title: string; kind: string; url: string; revid: number; text: string };
 
   const notFound = { found: false as const, corpus };
 
@@ -112,17 +114,22 @@ export function openCookbook(path: string, maxChars: number): Cookbook {
     pantryMatch({ ingredients, max_missing, limit }) {
       const unknown: string[] = [];
       const known = new Set<string>();
+      const coverage: { ingredient: string; recipes: number }[] = []; // how much of the corpus each word reaches: thin coverage is visible
       for (const i of ingredients) {
         const k = ingredientKey(i);
-        if (!k) continue;
-        if (qKnown.get(k)) known.add(k);
+        if (!k || known.has(k)) continue;
+        const n = (qCoverage.get(k) as { n: number }).n;
+        if (n) known.add(k), coverage.push({ ingredient: i.trim(), recipes: n });
         else if (!unknown.includes(i.trim())) unknown.push(i.trim());
       }
-      const rows = known.size ? (qPantry.all(JSON.stringify([...known]), JSON.stringify(STAPLES), max_missing, limit) as Recipe[]) : [];
+      // candidates come only from non-staple words: "salt" alone would pull in most of the corpus (and block serve's thread)
+      const drivers = [...known].filter((k) => !STAPLES.includes(k));
+      const rows = drivers.length ? (qPantry.all(JSON.stringify([...known]), JSON.stringify(STAPLES), max_missing, limit, JSON.stringify(drivers)) as Recipe[]) : [];
       if (!rows.length) return { found: false, unknown_ingredients: unknown, corpus };
       return {
         found: true,
         unknown_ingredients: unknown,
+        coverage,
         recipes: rows.map((r) => {
           const list = JSON.parse(r.ingredients_json) as string[];
           return {
@@ -142,11 +149,16 @@ export function openCookbook(path: string, maxChars: number): Cookbook {
     cookbookRead({ topic }) {
       const t = terms(topic);
       if (!t.length) return notFound;
-      const pages = qPage.all(t.join(" OR ")) as { title: string; kind: string; url: string; revid: number; text: string }[];
+      // every word first; only then any word, marked partial with the words that hit, so a loose hit never reads as a sure one
+      let match: "all" | "partial" = "all";
+      let pages = qPage.all(t.join(" ")) as PageRow[];
+      if (!pages.length && t.length > 1) (match = "partial"), (pages = qPage.all(t.join(" OR ")) as PageRow[]);
       const p = pages[0];
       if (!p) return notFound;
       return {
         found: true,
+        match,
+        ...(match === "partial" ? { matched_terms: t.filter((w) => qPageHas.get(p.title, w)).map((w) => w.slice(1, -1).toLowerCase()) } : {}),
         title: p.title,
         kind: p.kind,
         text: p.text.slice(0, maxChars),

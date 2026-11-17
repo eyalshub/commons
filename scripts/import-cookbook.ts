@@ -29,6 +29,7 @@ async function members(category: string): Promise<string[]> {
     for (const m of j.query.categorymembers) titles.push(m.title);
     cont = j.continue?.cmcontinue;
   } while (cont);
+  if (!titles.length) throw new Error(`${category} has no pages: check the category name`);
   return titles;
 }
 
