@@ -49,6 +49,16 @@ export function metricTiles(metrics) {
   return Object.entries(metrics).map(([name, v]) => ({ name, label: name.replaceAll("_", " "), text: metricText(name, v), warn: !!v.warn, na: v.value === null }));
 }
 
+/**
+ * M10.6 §7: the "cost per question" tile, cost_per_turn_usd_p50 with p95 beside it (a turn is a question and its tool loop).
+ * @param {Record<string, { value: number | null, reason?: string }>} metrics
+ */
+export function questionTile(metrics) {
+  const p50 = metrics.cost_per_turn_usd_p50 ?? { value: null, reason: "not served" }, p95 = metrics.cost_per_turn_usd_p95 ?? { value: null };
+  const text = p50.value === null ? metricText("cost_per_turn_usd_p50", p50) : `${money(p50.value)} · p95 ${p95.value === null ? "n/a" : money(p95.value)}`;
+  return { name: "cost_per_question", label: "cost per question (median)", text, warn: false, na: p50.value === null };
+}
+
 /** Top conversations by known cost, unknown rows beside it (never $0 for unknowns). @param {{ id: string, cost: number, unknown_rows: number }[]} top @returns {import("../lib/view.js").TableModel} */
 export const topTable = (top) => ({
   columns: ["Conversation", "Cost"],
@@ -105,6 +115,7 @@ export function view({ overview: o, metrics, cost }) {
       ["Total", spendText(Math.round((o.spend.agent + o.spend.side + o.spend.overhead) * 1e6) / 1e6, o.spend.unknown_rows)],
       ["Agent (known)", money(o.spend.agent)], ["Side models (known)", money(o.spend.side)], ["Commons overhead (known)", money(o.spend.overhead)],
     ])}
+    <div class="tiles">${tile(questionTile(metrics.metrics))}</div>
     ${spendToday(o.spend_today)}
     ${spendChart(cost, o.range)}
     <h2>Clients side by side</h2>

@@ -15,6 +15,7 @@ import { Cost } from "./pages/cost.js";
 import { Models } from "./pages/models.js";
 import { Errors } from "./pages/errors.js";
 import { Tools } from "./pages/tools.js";
+import { Compare } from "./pages/compare.js";
 import { Annotations } from "./pages/annotations.js";
 import { Settings } from "./pages/settings.js";
 
@@ -31,6 +32,7 @@ export const PAGES = [
   { key: "models", title: "Models & routing", view: Models },
   { key: "errors", title: "Errors", view: Errors },
   { key: "tools", title: "Tools", view: Tools },
+  { key: "compare", title: "Compare", view: Compare },
   { key: "annotations", title: "Annotations & eval", view: Annotations },
   { key: "settings", title: "Settings", view: Settings },
 ];

@@ -534,3 +534,14 @@ test("GET tools on the seeded database: per tool, unused names, oversized result
   expect(t.unused).toEqual(["never_called_tool"]);
   expect(t.oversized).toEqual([{ conversation_id: call.conversation_id, request_id: call.request_id, name: call.name, chars: 50000 }]);
 });
+
+test("inbox: oversized_tool_results and searches_per_turn_p95 breaches are listed like other warnings (M10.6 §7)", async () => {
+  const c = await start();
+  const call = c.db.prepare("select tc.request_id, tc.tool_use_id from tool_calls tc join requests r on r.id = tc.request_id order by r.at desc limit 1").get() as Obj;
+  // the seed's newest call sits on the edge of the Inbox's 7 days: move it inside
+  c.db.prepare("update requests set at = ? where id = ?").run(new Date(Date.now() - 3_600_000).toISOString(), call.request_id);
+  c.db.prepare("update tool_calls set result_request_id = request_id, result_chars = 50000, result_error = 0 where request_id = ? and tool_use_id = ?").run(call.request_id, call.tool_use_id);
+  c.config.dashboard.thresholds = { ...c.config.dashboard.thresholds, searches_per_turn_p95: -1 }; // any turn breaches: the seed calls no search tool
+  const names = ((await c.api("/inbox")).body.threshold_breaches as Obj[]).map((b) => b.name);
+  expect(names).toEqual(expect.arrayContaining(["oversized_tool_results", "searches_per_turn_p95"]));
+});

@@ -669,6 +669,10 @@ describe("stage 6 pages", () => {
 // ---- M10.6 Stage 4: Tools and Compare pages ----------------------------------------------------------------
 
 import { perToolTable, toolsView } from "../ui/pages/tools.js";
+import { compareView } from "../ui/pages/compare.js";
+import { questionTile } from "../ui/pages/overview.js";
+import { DIRECTION as UI_DIRECTION } from "../ui/lib/direction.js";
+import { DIRECTION } from "../src/baseline.ts";
 
 describe("M10.6 pages", () => {
   test("toolsView: the per-tool table, offered and never called, oversized results linked to their conversation, ≈ on the definitions' share", () => {
@@ -689,5 +693,33 @@ describe("M10.6 pages", () => {
     expect(none).toMatch(/No tool call in this range/);
     expect(none).toMatch(/Every offered tool was called/);
     expect(none).not.toContain("≈");
+  });
+
+  test("compareView: better / worse / same / changed / n/a per metric, as diffBaselines", () => {
+    const file = (label: string, m: Record<string, number | null>) => ({ label, metrics: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v === null ? { value: null, reason: "none" } : { value: v }])) });
+    const a = file("before", { cost_per_turn_usd_p50: 0.02, cache_read_share: 0.7, agent_input_tokens_p50: 5000, tool_def_share: null, model_spend_share: 0.5, error_rate: 0.01 });
+    const b = file("after", { cost_per_turn_usd_p50: 0.01, cache_read_share: 0.5, agent_input_tokens_p50: 5040, tool_def_share: 0.4, model_spend_share: 0.9, error_rate: 0.02 });
+    const t = compareView(a, b);
+    expect(t.columns).toEqual(["Metric", "before", "after", "Change", "Verdict"]);
+    const verdicts = Object.fromEntries(t.rows.map((r) => [r.key, r.cells[4]]));
+    expect(verdicts).toEqual({ cost_per_turn_usd_p50: "better", agent_input_tokens_p50: "same", model_spend_share: "changed", error_rate: "worse", cache_read_share: "worse", tool_def_share: "n/a" });
+    const cost = t.rows.find((r) => r.key === "cost_per_turn_usd_p50")!;
+    expect(cells(cost)).toEqual(["cost per turn usd p50", "$0.02", "$0.01", "-$0.01", "better"]);
+    expect(t.rows.find((r) => r.key === "error_rate")!.cls).toBe("warn");
+  });
+
+  test("the UI direction table equals DIRECTION in src/baseline.ts", () => {
+    expect(UI_DIRECTION).toEqual(DIRECTION);
+  });
+
+  test("Overview cost per question tile: p50 with p95 beside it; n/a with its reason", () => {
+    expect(questionTile({ cost_per_turn_usd_p50: { value: 0.012 }, cost_per_turn_usd_p95: { value: 0.3 } })).toMatchObject({ label: "cost per question (median)", text: "$0.01 · p95 $0.30", na: false });
+    expect(questionTile({ cost_per_turn_usd_p50: { value: null, reason: "no turns started in range" }, cost_per_turn_usd_p95: { value: null } }).text).toBe("n/a: no turns started in range");
+  });
+
+  test("Inbox lists oversized_tool_results and searches_per_turn_p95 breaches like the others", () => {
+    const empty = { unassigned: [], open_annotations: [], new_error_codes: [], ui_memory: [], parked: [], conversation_splits: [], baseline_sample: [], week: "2026-W47" };
+    const sec = inboxSections({ ...empty, threshold_breaches: [{ name: "oversized_tool_results", value: 2, warn: true }, { name: "searches_per_turn_p95", value: 6, warn: true }] }, "UTC").find((x) => x.key === "threshold_breaches")!;
+    expect(sec.table.rows.map(cells)).toEqual([["oversized tool results", "2"], ["searches per turn p95", "6"]]);
   });
 });
