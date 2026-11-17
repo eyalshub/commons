@@ -58,7 +58,7 @@ Definitions as built (rows in `[from 00:00, to + 1 00:00)` of `tz`; "client row"
 | `tool_def_share` | Σ (`tools_bytes` / 4) ÷ Σ prompt size, agent rows with both; ≈, 4 bytes per token is an estimate |
 | `tools_offered_mean` | mean `tools_offered` of agent rows that have it |
 | `tool_calls_by_name` | tool calls by requests in range; groups: calls per name |
-| `tool_result_chars_p95`, `tool_error_rate` | over calls with a result and the column set: p95 `result_chars`; `result_error = 1` / calls with a flag (OpenAI results have none); groups per name |
+| `tool_result_chars_p95`, `tool_error_rate` | over calls with a result and the column set: p95 `result_chars`; `result_error = 1` / calls with a flag; groups per name. Exact for Anthropic (`is_error`), by text for OpenAI (`textError`, record-and-turns.md), so the page shows it with "≈" |
 | `oversized_tool_results` | calls with `result_chars` over `measure.tool_result_warn_chars` |
 | `tool_unused_share` | names offered in range never called in range / names offered; offered = every `tools_names` written in range plus, per conversation, the names in effect at its first row in range (written earlier, unchanged since) |
 | `searches_per_turn_p95` | per turn started in range, calls by its agent rows to a name in `measure.search_tools`; a turn without one counts 0 |
@@ -113,7 +113,6 @@ Prints `Tests  17 passed (17)` (M10.6 Stage 2: 23 in the file, three of them new
 - **`conversation_splits` without a turn**: a chat whose first request opened no turn (a side call recorded first) cannot be judged mid-history and is never a `key_change` split.
 - **`first_message_collisions` counts both members** of a colliding pair started in range, and also counts a `key_change` split's later half (same first text by definition).
 - **The 60 s cache is per process and database object**; a `group` or thresholds change is a new key. `METRICS[name]` itself is never cached.
-- **`tool_error_rate` is Anthropic only:** OpenAI tool results have no error flag (`result_error` NULL), so Open WebUI's tool errors are not seen.
 - **`tool_unused_share` counts names, not conversations:** a tool offered in one chat and called in another is "used".
 - **`cost_per_*` rows outside the range:** a turn or conversation started in range counts all its rows, including those after the range ends.
 - **`redactions_per_day` grouped** (`group=…`) gives each key its own Σ ÷ days; the per-day split is only on the ungrouped value.

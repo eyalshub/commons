@@ -199,7 +199,7 @@ const withResult = (rows: Row[], col: string): Row[] | Out => {
   const answered = rows.filter((r) => r.result_request_id !== null);
   if (!answered.length) return na("no tool results in range");
   const mine = answered.filter((r) => r[col] !== null);
-  return mine.length ? mine : na(col === "result_error" ? `no tool result with an error flag in range (OpenAI results carry none, or ${BEFORE})` : `no tool result with a size in range (${BEFORE})`);
+  return mine.length ? mine : na(col === "result_error" ? `no tool result with an error flag in range (${BEFORE})` : `no tool result with a size in range (${BEFORE})`);
 };
 const perName = (rows: Row[], f: (rs: Row[]) => number | null) => {
   const names = [...new Set(rows.map((r) => String(r.name)))].sort();

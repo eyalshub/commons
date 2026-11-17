@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
-import { deltaOf, personText, TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
+import { deltaOf, personText, textError, TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
 import type { Identity } from "../src/identity.ts";
 
 const tool = { name: "read", input_schema: { type: "object" } };
@@ -102,8 +102,8 @@ test("deltaOf (openai): last message role user → user_text; role tool → tool
   expect(deltaOf(body, "openai")).toEqual({
     kind: "tool_results",
     results: [
-      { id: "call_1", content: "12345678", approxTokens: 2, chars: 8, error: null },
-      { id: "call_2", content: "abc", approxTokens: 1, chars: 3, error: null },
+      { id: "call_1", content: "12345678", approxTokens: 2, chars: 8, error: 0 },
+      { id: "call_2", content: "abc", approxTokens: 1, chars: 3, error: 0 },
     ],
   });
   expect(deltaOf({ messages: [{ role: "user", content: "go" }], tools: [] }, "openai")).toEqual({ kind: "side_call" });
@@ -259,7 +259,7 @@ test("chat deltaOf: no tools, model not a side model → user_text; side model �
     { role: "user", content: "news?" }, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_web", arguments: "{}" } }] },
     { role: "tool", tool_call_id: "c1", content: "results" },
   ] };
-  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2, chars: 7, error: null }] });
+  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2, chars: 7, error: 0 }] });
   // Open WebUI task prompts (titles, tags, follow-ups, the web-search answer, which carries tools) are side calls on any model
   const task = (text: string, tools?: unknown[]) => ({ model: "mock-chat", ...(tools ? { tools } : {}), messages: [{ role: "user", content: text }] });
   expect(deltaOf(task("### Task:\nGenerate a concise title"), "openai", chat)).toEqual({ kind: "side_call" });
@@ -297,9 +297,33 @@ test("Anthropic is_error true stores 1, false stores 0", () => {
   expect(answer(false, anthropicResult("fine", { is_error: false }), "anthropic").result_error).toBe(0);
 });
 
-test("an OpenAI role tool result stores result_error NULL", () => {
-  const row = answer(false, { messages: [{ role: "user", content: "go" }, { role: "tool", tool_call_id: "toolu_1", content: "ok" }] }, "openai");
-  expect(row).toMatchObject({ result_chars: 2, result_error: null });
+const openaiResult = (content: string) => ({ messages: [{ role: "user", content: "go" }, { role: "tool", tool_call_id: "toolu_1", content }] });
+
+test("an OpenAI tool result starting with Error is flagged 1", () => {
+  expect(answer(false, openaiResult("Error: 404 Not Found"), "openai").result_error).toBe(1);
+  expect(textError("  error while fetching")).toBe(1);
+  expect(textError("ERROR")).toBe(1);
+});
+
+test("an OpenAI tool result that is a JSON object with a truthy top-level error is flagged 1", () => {
+  expect(answer(false, openaiResult('{"error": "timeout", "url": "x"}'), "openai").result_error).toBe(1);
+  expect(textError('{"error": {"code": 500}}')).toBe(1);
+  expect(textError('{"error": true}')).toBe(1);
+});
+
+test("an ordinary OpenAI tool result is flagged 0", () => {
+  expect(answer(false, openaiResult("ok"), "openai")).toMatchObject({ result_chars: 2, result_error: 0 });
+  for (const text of ["", "No errors found", '[{"error": "x"}]', '{"data": {"error": "nested"}}', "{not json"]) expect(textError(text), text).toBe(0);
+});
+
+test("a JSON result with error: null or false is flagged 0", () => {
+  for (const text of ['{"error": null}', '{"error": false}', '{"error": ""}', '{"result": 1}']) expect(textError(text), text).toBe(0);
+});
+
+test("Anthropic is_error is unchanged", () => {
+  // the text rule is OpenAI's only: an Anthropic result whose text reads like an error keeps its flag
+  expect(answer(false, anthropicResult("Error: looks bad", { is_error: false }), "anthropic").result_error).toBe(0);
+  expect(answer(false, anthropicResult("fine", { is_error: true }), "anthropic").result_error).toBe(1);
 });
 
 test("result_chars is the length of the masked text", () => {

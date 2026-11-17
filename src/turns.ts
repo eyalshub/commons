@@ -5,7 +5,7 @@ import type { RecordStore } from "./record.ts";
 
 export type Delta =
   | { kind: "user_text"; text: string }
-  | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number; chars: number; error: 0 | 1 | null }[] } // error: Anthropic is_error; null in OpenAI
+  | { kind: "tool_results"; results: { id: string; content: string; approxTokens: number; chars: number; error: 0 | 1 | null }[] } // error: Anthropic is_error; OpenAI by text (textError); null only on rows recorded before M10.6
   | { kind: "side_call" } // no tools in the request; in chat mode a side model or a task prompt
   | { kind: "continue" }; // assistant prefill or empty
 export type ResponseSummary = { text: string; toolCalls: { id: string; name: string; arguments: unknown }[]; stopReason: string | null };
@@ -28,6 +28,24 @@ export function personText(content: unknown): string {
   return textOf(content).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").trim();
 }
 
+/**
+ * M10.6 Task 7b: OpenAI tool results carry no error flag, so the text decides (approximate): it starts with "error" (any case), or it is a JSON
+ * object whose top-level `error` is set (not null, false or ""). Never throws.
+ */
+export function textError(text: string): 0 | 1 {
+  const t = text.trim();
+  if (/^error/i.test(t)) return 1;
+  if (!t.startsWith("{")) return 0;
+  try {
+    const v = JSON.parse(t) as unknown;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return 0;
+    const e = (v as { error?: unknown }).error;
+    return e === undefined || e === null || e === false || e === "" ? 0 : 1;
+  } catch {
+    return 0;
+  }
+}
+
 const toolResult = (id: string, content: unknown, error: 0 | 1 | null) => {
   const text = textOf(content);
   return { id, content: text, approxTokens: Math.ceil(text.length / 4), chars: text.length, error };
@@ -48,7 +66,7 @@ export function deltaOf(body: Record<string, unknown>, format: Format, chat?: { 
   if (format === "openai" && last.role === "tool") {
     let start = end;
     while (start > 0 && messages[start - 1]!.role === "tool") start--;
-    return { kind: "tool_results", results: messages.slice(start, end).map((m) => toolResult(m.tool_call_id ?? "", m.content, null)) };
+    return { kind: "tool_results", results: messages.slice(start, end).map((m) => toolResult(m.tool_call_id ?? "", m.content, textError(textOf(m.content)))) };
   }
   if (last.role !== "user") return { kind: "continue" };
   const text = personText(last.content);

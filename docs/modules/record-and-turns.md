@@ -25,7 +25,7 @@ From `src/turns.ts`:
 - M6 stage 2: `deltaOf(body, format, chat?: { model, sideModels })`: with `chat`, `side_call` only for a side model or a newest user message matching a UI's task prompt (`UI_TASK_PATTERNS`); otherwise the classification above, with or without tools (profiles.md).
 - M10.6: `textOf(content)` is exported (text blocks of a string or block array, joined with `
 `; `shape.ts` reads system text with it).
-- M10.6 §3.2: `tool_results` items gain `chars` (length of the unmasked text) and `error` (Anthropic `is_error === true` → 1, else 0; OpenAI `role: tool` → null). `apply` writes `tool_calls.result_chars` = length of the **masked** text (mask, then measure, then cut `result_text` to 300) and `result_error` = `error`.
+- M10.6 §3.2: `tool_results` items gain `chars` (length of the unmasked text) and `error` (Anthropic `is_error === true` → 1, else 0; OpenAI `role: tool` → `textError(text)`, Task 7b). `null` remains only on rows recorded before M10.6. `apply` writes `tool_calls.result_chars` = length of the **masked** text (mask, then measure, then cut `result_text` to 300) and `result_error` = `error`.
 - `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 
@@ -47,6 +47,7 @@ From `src/turns.ts`:
 - **A request without tools stores `tools_names = ''`** (not NULL), so a side call between two agent requests makes the next agent request write its names again: NULL always means "same as the previous request", never "unknown".
 - **`Delta.chars` is the unmasked length; `result_chars` is the masked one** (Review Focus 3). Masking can shorten a secret, so the two differ only when a secret was in the result.
 - **Anthropic `tool_result` without `is_error` stores 0**: the API treats absence as false.
+- **`textError(text): 0 | 1`** (M10.6 Task 7b, user-approved): OpenAI results carry no flag, so the unmasked text decides: trimmed, it starts with `error` (any case), or it parses as a JSON object (array or nested key: no) whose top-level `error` is set: not absent, null, `false` or `""` (so `error: 0` counts as 1). Approximate both ways: a page that starts with "Error handling in Python…" is flagged, an error worded otherwise is not. Never throws; JSON is parsed only when the text starts with `{`.
 - **Constructor parameter properties are not used** (`constructor(readonly db)`): Node's strip-only TypeScript mode rejects them, so `node src/cli.ts` could not import the module. Vitest's esbuild transform hides this; the import check in §4 catches it.
 
 ## 4. How to test
