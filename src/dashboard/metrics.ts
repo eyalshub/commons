@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { UNASSIGNED } from "../memory/store.ts";
 import { addDays } from "./spend.ts";
 import { todayIn } from "../time.ts";
-import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
+import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, promptSize, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
 export type Range = { from: string; to: string; tz: string }; // local dates (YYYY-MM-DD, inclusive) in tz
 export type Group = "version" | "profile" | "model" | "project";
@@ -65,6 +65,7 @@ export const DEFAULT_THRESHOLDS: Record<string, number> = {
   conversation_splits: 0,
   dashboard_api_ms_p95: 150,
   promote_failures: 0, // §5 Maintenance
+  requests_per_turn_p95: 10, // M10.6 §4: agent rows per turn
 };
 
 // ---- row sources -----------------------------------------------------------------------------------------
@@ -96,6 +97,66 @@ const runRows = (db: DatabaseSync, w: Window) =>
 const turnRows = (db: DatabaseSync, w: Window) =>
   db.prepare(`select t.status, r.at, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
       from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
+
+// ---- M10.6 §4 sources: whole turns and whole conversations, read by conversation (requests_conversation covers every column priced) ----
+
+/** r2's columns as costLookup prices them (PRICED_COLUMNS of the joined row), with its turn and ok. */
+const UNIT_COLUMNS = `r2.id, r2.conversation_id, r2.seq, r2.at, r2.endpoint, r2.origin, r2.purpose, r2.served_model, r2.usage_input, r2.usage_output,
+  r2.cache_read, r2.cache_write, r2.cost_usd, r2.turn_id, m2.provider_kind, e2.price_json, m2.ok`;
+const UNIT_JOINS = "left join request_meta m2 on m2.request_id = r2.id left join engine_runs e2 on e2.id = m2.run_id";
+
+/**
+ * Every request from a turn's start (in the window) up to the next turn's start in its conversation, as `unit` = the turn id; grouping keys are the
+ * start request's, so a group holds whole turns. A turn's rows are its agent rows (`turn_id`) and the side rows in that span (side calls get no turn id).
+ */
+const turnUnits = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select t.id as unit, ${UNIT_COLUMNS}, r.served_model as model, e.version, ${PROFILE_SQL} as profile, c.project
+      from requests r ${TURN_START_JOIN} ${ROW_JOINS}
+      join requests r2 indexed by requests_conversation on r2.conversation_id = r.conversation_id and r2.seq >= r.seq
+        and r2.seq < coalesce((select min(t2.started_seq) from turns t2 where t2.conversation_id = t.conversation_id and t2.started_seq > t.started_seq), 9e18)
+      ${UNIT_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
+
+/** Own and side conversations are not a question someone asked. */
+const SYNTHETIC = ["cv_side", "cv_commons", "cv_dashboard"];
+/** Every request of each conversation started in the window, as `unit` = the conversation id; grouping keys per row. */
+const conversationUnits = (db: DatabaseSync, w: Window) =>
+  db.prepare(`select c0.id as unit, ${UNIT_COLUMNS}, r2.served_model as model, e2.version, coalesce(m2.profile, cm.profile, 'agent') as profile, c0.project
+      from conversations c0 indexed by conversations_first_at join requests r2 indexed by requests_conversation on r2.conversation_id = c0.id ${UNIT_JOINS}
+      left join conversation_meta cm on cm.conversation_id = c0.id
+      where c0.first_at >= ? and c0.first_at < ? and c0.id not in (select value from json_each(?))`).all(w.fromIso, w.toIso, JSON.stringify(SYNTHETIC)) as Row[];
+
+const turnRowsOf = (rows: Row[]) => rows.filter((r) => (r.origin === "client" && r.purpose === "side") || (agentRows([r]).length && r.turn_id === r.unit));
+const byUnit = (rows: Row[]) => {
+  const out = new Map<string, Row[]>();
+  for (const r of rows) (out.get(r.unit) ?? out.set(r.unit, []).get(r.unit)!).push(r);
+  return out;
+};
+/**
+ * Σ known cost per unit; a unit with a row of unknown cost (no price, NULL usage) is left out and counted, never priced as 0 (Review Focus 5).
+ * An error row's usage is dropped by design: it counts 0, as `unknown_cost_rows` lists it apart.
+ */
+function unitCosts(rows: Row[]): { costs: number[]; unknown: number } {
+  const cost = costLookup(rows as CostedRow[]);
+  const costs: number[] = [];
+  let unknown = 0;
+  for (const unit of byUnit(rows).values()) {
+    const priced = unit.filter((r) => r.endpoint !== "count_tokens").map((r) => cost(r as CostedRow)!);
+    if (priced.some((c) => c.reason === "no_price" || c.reason === "null_usage")) unknown++;
+    else costs.push(round(sum(priced.map((c) => c.cost ?? 0))));
+  }
+  return { costs, unknown };
+}
+const unitCostP = (rows: Row[], q: number, what: string): Out => {
+  if (!rows.length) return na(`no ${what}s started in range`);
+  const { costs, unknown } = unitCosts(rows);
+  const reason = unknown ? `${unknown} ${what}${unknown === 1 ? "" : "s"} left out: a row with unknown cost` : undefined;
+  if (!costs.length) return na(reason!);
+  return { value: percentile(costs, q), ...(reason ? { reason } : {}) };
+};
+const agentPerTurn = (rows: Row[]) => [...byUnit(agentRows(rows).filter((r) => r.turn_id === r.unit)).values()].map((u) => u.length);
+/** Input tokens of the first agent row (by seq) of each conversation, when it has usage. */
+const firstAgentInput = (rows: Row[]) =>
+  [...byUnit(agentRows(rows)).values()].map((u) => u.reduce((a, b) => (b.seq < a.seq ? b : a))).filter((r) => r.usage_input !== null).map((r) => promptSize(r as never));
 
 /** §8 error_rate: request-path codes logged by the server and context with owner commons (worker and CLI errors are not the request path). */
 export const REQUEST_PATH_CODES = ["context.failed", "route.binding_failed", "record.write_failed", "record.turn_failed", "record.context_items_failed", "record.price_failed", "server.internal"];
@@ -478,6 +539,41 @@ const DEFS: Record<string, Def> = {
       if (!rows.length) return na("no maintenance pass recorded in range");
       const value = count(rows, (r) => r.code === "memory.promote_failed");
       return { value, check: value };
+    },
+  },
+  cost_per_turn_usd_p50: { rows: turnUnits, reduce: (rows) => unitCostP(turnRowsOf(rows), 0.5, "turn") },
+  cost_per_turn_usd_p95: { rows: turnUnits, reduce: (rows) => unitCostP(turnRowsOf(rows), 0.95, "turn") },
+  cost_per_conversation_usd_p50: { rows: conversationUnits, reduce: (rows) => unitCostP(rows.filter((r) => r.origin === "client"), 0.5, "conversation") },
+  cost_per_conversation_usd_p95: { rows: conversationUnits, reduce: (rows) => unitCostP(rows.filter((r) => r.origin === "client"), 0.95, "conversation") },
+  agent_input_tokens_p50: { rows: requestRows, reduce: (rows) => p(agentRows(rows), (r) => (r.usage_input === null ? null : promptSize(r as never)), 0.5, "no agent rows with usage in range") },
+  agent_input_tokens_p95: { rows: requestRows, reduce: (rows) => p(agentRows(rows), (r) => (r.usage_input === null ? null : promptSize(r as never)), 0.95, "no agent rows with usage in range") },
+  base_overhead_tokens_p50: {
+    rows: conversationUnits,
+    reduce: (rows) => {
+      const values = firstAgentInput(rows);
+      return values.length ? { value: percentile(values, 0.5) } : na("no conversation started in range whose first agent row has usage");
+    },
+  },
+  requests_per_turn_p50: { rows: turnUnits, reduce: (rows) => p(agentPerTurn(rows).map((n) => ({ n })), (r) => r.n, 0.5, "no turns started in range") },
+  requests_per_turn_p95: {
+    rows: turnUnits,
+    reduce: (rows) => {
+      const out = p(agentPerTurn(rows).map((n) => ({ n })), (r) => r.n, 0.95, "no turns started in range");
+      return { ...out, check: out.value };
+    },
+  },
+  model_spend_share: {
+    // value: the largest model's share (how concentrated agent spend is); groups: every served model's share of the known agent spend
+    rows: requestRows,
+    reduce: (rows) => {
+      const mine = agentRows(rows);
+      const cost = costLookup(mine as CostedRow[]);
+      const by: Record<string, number> = {};
+      for (const r of mine) by[r.model] = (by[r.model] ?? 0) + (cost(r as CostedRow)!.cost ?? 0);
+      const total = sum(Object.values(by));
+      if (!total) return na("no known agent spend in range");
+      const groups = Object.fromEntries(Object.keys(by).sort().map((k) => [k, round(by[k]! / total)]));
+      return { value: Math.max(...Object.values(groups)), groups };
     },
   },
   dashboard_api_ms_p95: {

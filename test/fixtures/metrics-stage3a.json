@@ -1300,6 +1300,398 @@
     },
     "warn": true
    }
+  },
+  "cost_per_turn_usd_p50": {
+   "none": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.00284,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.016425,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "mystery": null,
+     "sonnet": 0.016425
+    }
+   },
+   "project": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.016425,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_turn_usd_p95": {
+   "none": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.016425,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.016425,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "mystery": null,
+     "sonnet": 0.016425
+    }
+   },
+   "project": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.016425,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_conversation_usd_p50": {
+   "none": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.00284,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "agent": null,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "alpha": null,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_conversation_usd_p95": {
+   "none": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.012,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "agent": null,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": null
+    }
+   },
+   "project": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "alpha": null,
+     "personal": 0.00284
+    }
+   }
+  },
+  "agent_input_tokens_p50": {
+   "none": {
+    "value": 2500
+   },
+   "version": {
+    "value": 2500,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 2500
+    }
+   },
+   "profile": {
+    "value": 2500,
+    "groups": {
+     "agent": 2900,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 2500,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 2900
+    }
+   },
+   "project": {
+    "value": 2500,
+    "groups": {
+     "(none)": null,
+     "alpha": 2900,
+     "personal": 10
+    }
+   }
+  },
+  "agent_input_tokens_p95": {
+   "none": {
+    "value": 3000
+   },
+   "version": {
+    "value": 3000,
+    "groups": {
+     "1.0": 3000,
+     "2.0": 2900
+    }
+   },
+   "profile": {
+    "value": 3000,
+    "groups": {
+     "agent": 3000,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 3000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 3000
+    }
+   },
+   "project": {
+    "value": 3000,
+    "groups": {
+     "(none)": null,
+     "alpha": 3000,
+     "personal": 1000
+    }
+   }
+  },
+  "base_overhead_tokens_p50": {
+   "none": {
+    "value": 1000
+   },
+   "version": {
+    "value": 1000,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 10
+    }
+   },
+   "profile": {
+    "value": 1000,
+    "groups": {
+     "agent": 3000,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 1000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 3000
+    }
+   },
+   "project": {
+    "value": 1000,
+    "groups": {
+     "alpha": 3000,
+     "personal": 10
+    }
+   }
+  },
+  "requests_per_turn_p50": {
+   "none": {
+    "value": 1
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 1
+    }
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 2,
+     "librechat": 1,
+     "openwebui": 1
+    }
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 1,
+     "mystery": 1,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "requests_per_turn_p95": {
+   "none": {
+    "value": 3,
+    "warn": false
+   },
+   "version": {
+    "value": 3,
+    "groups": {
+     "1.0": 2,
+     "2.0": 3
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 3,
+    "groups": {
+     "agent": 3,
+     "librechat": 1,
+     "openwebui": 1
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 3,
+    "groups": {
+     "gpt": 1,
+     "mystery": 1,
+     "sonnet": 3
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 3,
+    "groups": {
+     "alpha": 3,
+     "personal": 1
+    },
+    "warn": false
+   }
+  },
+  "model_spend_share": {
+   "none": {
+    "value": 0.914893617,
+    "groups": {
+     "gpt": 0.085106383,
+     "mystery": 0,
+     "sonnet": 0.914893617
+    }
+   },
+   "version": {
+    "value": 0.914893617,
+    "groups": {
+     "1.0": 0.819672131,
+     "2.0": 1
+    }
+   },
+   "profile": {
+    "value": 0.914893617,
+    "groups": {
+     "agent": 1,
+     "commons": null,
+     "librechat": 1,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.914893617,
+    "groups": {
+     "gpt": 1,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 1
+    }
+   },
+   "project": {
+    "value": 0.914893617,
+    "groups": {
+     "(none)": null,
+     "alpha": 1,
+     "personal": 1
+    }
+   }
   }
  },
  "r30": {
@@ -2603,6 +2995,398 @@
      "(none)": 400
     },
     "warn": true
+   }
+  },
+  "cost_per_turn_usd_p50": {
+   "none": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.00284,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.016425,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "mystery": null,
+     "sonnet": 0.016425
+    }
+   },
+   "project": {
+    "value": 0.00284,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.016425,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_turn_usd_p95": {
+   "none": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.016425,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.016425,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "mystery": null,
+     "sonnet": 0.016425
+    }
+   },
+   "project": {
+    "value": 0.016425,
+    "reason": "2 turns left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.016425,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_conversation_usd_p50": {
+   "none": {
+    "value": 0.00072,
+    "reason": "2 conversations left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00072,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.00284,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00072,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.00072,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00072,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.00072
+    }
+   },
+   "project": {
+    "value": 0.00072,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.00072,
+     "personal": 0.00284
+    }
+   }
+  },
+  "cost_per_conversation_usd_p95": {
+   "none": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost"
+   },
+   "version": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "1.0": 0.012,
+     "2.0": null
+    }
+   },
+   "profile": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "agent": 0.00072,
+     "librechat": 0.00284,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "gpt": 0.00284,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 0.00072
+    }
+   },
+   "project": {
+    "value": 0.00284,
+    "reason": "2 conversations left out: a row with unknown cost",
+    "groups": {
+     "alpha": 0.00072,
+     "personal": 0.00284
+    }
+   }
+  },
+  "agent_input_tokens_p50": {
+   "none": {
+    "value": 1000
+   },
+   "version": {
+    "value": 1000,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 2500
+    }
+   },
+   "profile": {
+    "value": 1000,
+    "groups": {
+     "agent": 2500,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 1000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 2500
+    }
+   },
+   "project": {
+    "value": 1000,
+    "groups": {
+     "(none)": null,
+     "alpha": 2500,
+     "personal": 10
+    }
+   }
+  },
+  "agent_input_tokens_p95": {
+   "none": {
+    "value": 3000
+   },
+   "version": {
+    "value": 3000,
+    "groups": {
+     "1.0": 3000,
+     "2.0": 2900
+    }
+   },
+   "profile": {
+    "value": 3000,
+    "groups": {
+     "agent": 3000,
+     "commons": null,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 3000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 3000
+    }
+   },
+   "project": {
+    "value": 3000,
+    "groups": {
+     "(none)": null,
+     "alpha": 3000,
+     "personal": 1000
+    }
+   }
+  },
+  "base_overhead_tokens_p50": {
+   "none": {
+    "value": 1000
+   },
+   "version": {
+    "value": 1000,
+    "groups": {
+     "1.0": 1000,
+     "2.0": 10
+    }
+   },
+   "profile": {
+    "value": 1000,
+    "groups": {
+     "agent": 1000,
+     "librechat": 1000,
+     "openwebui": 10
+    }
+   },
+   "model": {
+    "value": 1000,
+    "groups": {
+     "gpt": 1000,
+     "haiku": null,
+     "mystery": 10,
+     "sonnet": 1000
+    }
+   },
+   "project": {
+    "value": 1000,
+    "groups": {
+     "alpha": 1000,
+     "personal": 10
+    }
+   }
+  },
+  "requests_per_turn_p50": {
+   "none": {
+    "value": 1
+   },
+   "version": {
+    "value": 1,
+    "groups": {
+     "1.0": 1,
+     "2.0": 1
+    }
+   },
+   "profile": {
+    "value": 1,
+    "groups": {
+     "agent": 2,
+     "librechat": 1,
+     "openwebui": 1
+    }
+   },
+   "model": {
+    "value": 1,
+    "groups": {
+     "gpt": 1,
+     "mystery": 1,
+     "sonnet": 2
+    }
+   },
+   "project": {
+    "value": 1,
+    "groups": {
+     "alpha": 2,
+     "personal": 1
+    }
+   }
+  },
+  "requests_per_turn_p95": {
+   "none": {
+    "value": 3,
+    "warn": false
+   },
+   "version": {
+    "value": 3,
+    "groups": {
+     "1.0": 2,
+     "2.0": 3
+    },
+    "warn": false
+   },
+   "profile": {
+    "value": 3,
+    "groups": {
+     "agent": 3,
+     "librechat": 1,
+     "openwebui": 1
+    },
+    "warn": false
+   },
+   "model": {
+    "value": 3,
+    "groups": {
+     "gpt": 1,
+     "mystery": 1,
+     "sonnet": 3
+    },
+    "warn": false
+   },
+   "project": {
+    "value": 3,
+    "groups": {
+     "alpha": 3,
+     "personal": 1
+    },
+    "warn": false
+   }
+  },
+  "model_spend_share": {
+   "none": {
+    "value": 0.916824197,
+    "groups": {
+     "gpt": 0.083175803,
+     "mystery": 0,
+     "sonnet": 0.916824197
+    }
+   },
+   "version": {
+    "value": 0.916824197,
+    "groups": {
+     "1.0": 0.828125,
+     "2.0": 1
+    }
+   },
+   "profile": {
+    "value": 0.916824197,
+    "groups": {
+     "agent": 1,
+     "commons": null,
+     "librechat": 1,
+     "openwebui": null
+    }
+   },
+   "model": {
+    "value": 0.916824197,
+    "groups": {
+     "gpt": 1,
+     "haiku": null,
+     "mystery": null,
+     "sonnet": 1
+    }
+   },
+   "project": {
+    "value": 0.916824197,
+    "groups": {
+     "(none)": null,
+     "alpha": 1,
+     "personal": 1
+    }
    }
   }
  }

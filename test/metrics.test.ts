@@ -11,6 +11,7 @@ import * as q from "../src/dashboard/queries.ts";
 import { windowOf } from "../src/dashboard/queries.ts";
 import { MemoryStore, type MemoryInput } from "../src/memory/store.ts";
 
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const R: Range = { from: "2026-10-01", to: "2026-10-07", tz: "UTC" }; // 7 days
 const SONNET = { in: 3, out: 15, cache_read: 0.3, cache_write: 3.75 };
@@ -96,6 +97,8 @@ function build(): DatabaseSync {
   turn.run("t7", "cv_lc3", 1, 99, "good morning again", "completed");
   turn.run("t8", "cv_ow2", 1, 99, "hi", "completed");
   turn.run("t9", "cv_ow3", 1, 99, "hi", "completed");
+  // M10.6: the turn each agent row belongs to (TurnTracker writes it; side and own rows have none)
+  db.exec("update requests set turn_id = case when id in ('a1', 'a2') then 't1' when id in ('a3', 'a4', 'a5') then 't2' when id = 'lc1' then 't3' when id = 'ow1' then 't4' end where origin = 'client' and purpose is null");
   const item = db.prepare("insert into context_items(request_id, memory_id, rank, score, cosine, keyword, injected) values (?, ?, ?, 1, 0.5, 0, ?)");
   item.run("a1", "mem_x1", 1, 1);
   item.run("a1", "mem_x2", 2, 1);
@@ -322,14 +325,41 @@ test("conversation_splits: trimmed history and date-variable system prompt; firs
   expect(m(db, "first_message_collisions", "profile")).toEqual({ value: 4, groups: { librechat: 2, openwebui: 2 } });
 });
 
+test("M10.6 §4: cost per turn and conversation, input tokens, base overhead, requests per turn, model spend share", () => {
+  const db = build();
+  // turns started in range: t1 = a1 + a2 = 0.012 + 0.004425; t3 = lc1 + the side call lc2 in its span = 0.00264 + 0.0002;
+  // t2 holds a4 (NULL usage) and t4 ow1 (no price): left out and counted, never priced as 0
+  expect(m(db, "cost_per_turn_usd_p50")).toEqual({ value: expect.closeTo(0.00284, 12), reason: "2 turns left out: a row with unknown cost" });
+  expect(m(db, "cost_per_turn_usd_p95").value).toBeCloseTo(0.016425, 12);
+  // conversations started in range with rows: cv_a (a4 unknown), cv_ow (unknown), cv_lc = lc1 + lc2 (own calls c2, c3 are not client rows)
+  expect(m(db, "cost_per_conversation_usd_p95")).toEqual({ value: expect.closeTo(0.00284, 12), reason: "2 conversations left out: a row with unknown cost" });
+  // agent rows with usage: a1 3000, a2 2500, a3 2900, lc1 1000 (openai: prompt tokens hold the cached part), ow1 10
+  expect(m(db, "agent_input_tokens_p50").value).toBe(2500);
+  expect(m(db, "agent_input_tokens_p95").value).toBe(3000);
+  // first agent row per conversation: a1 3000, lc1 1000, ow1 10
+  expect(m(db, "base_overhead_tokens_p50").value).toBe(1000);
+  // agent rows per turn: t1 2, t2 3, t3 1, t4 1
+  expect(m(db, "requests_per_turn_p50").value).toBe(1);
+  expect(m(db, "requests_per_turn_p95")).toEqual({ value: 3, warn: false });
+  expect(metric(db, "requests_per_turn_p95", R, undefined, { requests_per_turn_p95: 2 }).warn).toBe(true);
+  // known agent spend 0.03102: sonnet 0.02838, gpt 0.00264, mystery unpriced 0
+  const share = m(db, "model_spend_share");
+  expect(share.groups).toEqual({ gpt: expect.closeTo(0.00264 / 0.03102, 8), mystery: 0, sonnet: expect.closeTo(0.02838 / 0.03102, 8) });
+  expect(sum(Object.values(share.groups!) as number[])).toBeCloseTo(1, 8);
+  expect(share.value).toBe(share.groups!.sonnet);
+  // grouped by the turn's start: whole turns per key
+  expect(m(db, "requests_per_turn_p95", "profile").groups).toEqual({ agent: 3, librechat: 1, openwebui: 1 });
+});
+
 test("every metric: n/a with a reason on an empty db; group=version splits by engine run version", () => {
   const empty = openDb(":memory:");
   expect(Object.keys(METRICS).sort()).toEqual([
-    "abandoned_turn_share", "agent_spend_usd", "below_floor_share", "cache_breaks", "cache_read_share", "client_ttfb_ms_p95", "commons_added_ms_p95", "context_ms_p95",
-    "context_status_split", "conversation_splits", "dashboard_api_ms_p95", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
-    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "overhead_spend_usd", "promote_failures", "redactions_per_day", "reflection_failure_rate",
-    "save_outcome_mix", "side_spend_usd", "stale_open_turns", "switch_rate", "translation_fault_rate", "unassigned_queue", "unjoined_tool_call_share",
-    "unknown_cost_rows", "upstream_ttfb_ms_p50", "upstream_ttfb_ms_p95",
+    "abandoned_turn_share", "agent_input_tokens_p50", "agent_input_tokens_p95", "agent_spend_usd", "base_overhead_tokens_p50", "below_floor_share", "cache_breaks", "cache_read_share",
+    "client_ttfb_ms_p95", "commons_added_ms_p95", "context_ms_p95", "context_status_split", "conversation_splits", "cost_per_conversation_usd_p50", "cost_per_conversation_usd_p95",
+    "cost_per_turn_usd_p50", "cost_per_turn_usd_p95", "dashboard_api_ms_p95", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
+    "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "model_spend_share", "overhead_spend_usd", "promote_failures", "redactions_per_day",
+    "reflection_failure_rate", "requests_per_turn_p50", "requests_per_turn_p95", "save_outcome_mix", "side_spend_usd", "stale_open_turns", "switch_rate", "translation_fault_rate",
+    "unassigned_queue", "unjoined_tool_call_share", "unknown_cost_rows", "upstream_ttfb_ms_p50", "upstream_ttfb_ms_p95",
   ]);
   for (const [name, f] of Object.entries(METRICS)) {
     const v = f(empty, R);
