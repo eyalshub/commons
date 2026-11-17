@@ -2,7 +2,8 @@ import { test, expect } from "vitest";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../src/db.ts";
+import { DatabaseSync } from "node:sqlite";
+import { migrateTo, openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
 import { LEGACY_RUN } from "../src/runs.ts";
 import type { Identity } from "../src/identity.ts";
@@ -300,4 +301,43 @@ test("write inserts conversation_meta once per conversation with project_source 
     { conversation_id: "cv_none0000000000000000", project_source: "none", profile: null, first_text_hash: null },
     { conversation_id: identity.conversationId, project_source: "header", profile: "chat", first_text_hash: null },
   ]);
+});
+
+const columns = (db: DatabaseSync, table: string) => (db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+
+test("schema 4: fresh database has the new columns and schema_version 4; reopening applies nothing", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v4-")), "commons.db");
+  const db = openDb(path);
+  expect(columns(db, "request_meta")).toEqual(expect.arrayContaining(["tools_offered", "tools_bytes", "system_bytes", "tools_names"]));
+  expect(columns(db, "tool_calls")).toEqual(expect.arrayContaining(["result_chars", "result_error"]));
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 4 });
+  db.close();
+  const again = openDb(path);
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 4 });
+  again.close();
+});
+
+test("a v3 file gains the columns and keeps every annotation", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v3-")), "commons.db");
+  const v3 = new DatabaseSync(path);
+  migrateTo(v3, 3);
+  const labels = ["bad_answer", "wrong_memory_injected", "missed_memory", "memory_wrong", "memory_should_not_exist", "slow", "too_expensive", "wrong_model", "good_example", "memory_baseline", "other"];
+  const insert = v3.prepare("insert into annotations(id, target_kind, target_id, label, ref_id, note, compare_group, status, resolution, created_at, resolved_at) values (?, 'request', ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  labels.forEach((l, i) => insert.run(`an${i}`, `rq${i}`, l, i % 2 ? `ref${i}` : null, `note ${i}`, i % 3 ? null : "cmp_1", ["open", "resolved", "wont_fix"][i % 3]!, i % 3 === 1 ? "fixed" : null, `2026-10-0${(i % 9) + 1}T00:00:00Z`, null));
+  const before = v3.prepare("select * from annotations order by id").all();
+  expect(columns(v3, "request_meta")).not.toContain("tools_offered");
+  v3.close();
+  const db = openDb(path);
+  expect(db.prepare("select * from annotations order by id").all()).toEqual(before);
+  expect(columns(db, "request_meta")).toEqual(expect.arrayContaining(["tools_offered", "tools_bytes", "system_bytes", "tools_names"]));
+  expect(columns(db, "tool_calls")).toEqual(expect.arrayContaining(["result_chars", "result_error"]));
+  expect(db.prepare("select name from sqlite_master where type = 'index' and name = 'annotations_target'").all()).toHaveLength(1);
+  db.close();
+});
+
+test("an annotation with label benchmark can be inserted after migration 4", () => {
+  const db = openDb(":memory:");
+  db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an1', 'request', 'rq1', 'benchmark', '2026-11-17T00:00:00Z')").run();
+  expect(db.prepare("select label from annotations").get()).toEqual({ label: "benchmark" });
+  expect(() => db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an2', 'request', 'rq1', 'nonsense', 't')").run()).toThrow(/CHECK/);
 });

@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -149,6 +149,29 @@ alter table annotations_v3 rename to annotations;
 create index if not exists annotations_target on annotations(target_kind, target_id);
 `;
 
+// M10.6 §3: request shape and full tool-result columns (NULL on older rows), and the annotation label check gains benchmark (rebuilt as in MIGRATION_3)
+const MIGRATION_4 = `
+alter table request_meta add column tools_offered integer;
+alter table request_meta add column tools_bytes integer;
+alter table request_meta add column system_bytes integer;
+alter table request_meta add column tools_names text;
+alter table tool_calls add column result_chars integer;
+alter table tool_calls add column result_error integer check (result_error in (0, 1));
+drop table if exists annotations_v4;
+create table annotations_v4(id text primary key, target_kind text not null
+    check (target_kind in ('request','turn','conversation','memory','reflection_run')),
+  target_id text not null,
+  label text not null check (label in ('bad_answer','wrong_memory_injected','missed_memory','memory_wrong',
+    'memory_should_not_exist','slow','too_expensive','wrong_model','good_example','memory_baseline','benchmark','other')),
+  ref_id text, note text, compare_group text,
+  status text not null default 'open' check (status in ('open','resolved','wont_fix')),
+  resolution text, created_at text not null, resolved_at text);
+insert into annotations_v4 select * from annotations;
+drop table annotations;
+alter table annotations_v4 rename to annotations;
+create index if not exists annotations_target on annotations(target_kind, target_id);
+`;
+
 // Stage 3c: the dashboard's scans that are not by request time, bounded (conversation_splits, stale_open_turns, the baseline pool, compare groups,
 // a conversation's or a request's events, first_message_collisions). Indexes only,
 // so no schema version: created on every open when missing (a first open of a large database builds them once)
@@ -165,24 +188,22 @@ create index if not exists events_request on events(request_id);
 create index if not exists conversation_meta_first_text on conversation_meta(profile, first_text_hash);
 `;
 
-/** Migrations up to SCHEMA_VERSION, each once: the version is re-read under the write lock, so a second process opening the file skips it. */
-function migrate(db: DatabaseSync): void {
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+
+/**
+ * The base schema and the migrations up to `version`, each once: the version is re-read under the write lock, so a second process opening the file skips it.
+ * Exported so a test can build an older file (`migrateTo(db, 3)`).
+ */
+export function migrateTo(db: DatabaseSync, version: number): void {
+  db.exec(SCHEMA);
   db.exec("create table if not exists schema_version(version integer primary key, applied_at text not null)");
   const current = () => (db.prepare("select coalesce(max(version), 0) as v from schema_version").get() as { v: number }).v;
-  if (current() >= SCHEMA_VERSION) return;
+  if (current() >= version) return;
   db.exec("begin immediate");
   try {
-    if (current() < 1) {
-      db.exec(MIGRATION_1);
-      db.prepare("insert into schema_version(version, applied_at) values (1, ?)").run(new Date().toISOString());
-    }
-    if (current() < 2) {
-      db.exec(MIGRATION_2);
-      db.prepare("insert into schema_version(version, applied_at) values (2, ?)").run(new Date().toISOString());
-    }
-    if (current() < 3) {
-      db.exec(MIGRATION_3);
-      db.prepare("insert into schema_version(version, applied_at) values (3, ?)").run(new Date().toISOString());
+    for (let v = current() + 1; v <= version; v++) {
+      db.exec(MIGRATIONS[v - 1]!);
+      db.prepare("insert into schema_version(version, applied_at) values (?, ?)").run(v, new Date().toISOString());
     }
     db.exec("commit");
   } catch (e) {
@@ -196,8 +217,7 @@ export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("pragma busy_timeout = 5000"); // a concurrent writer (serve, cost, the cli) waits instead of failing at once
   if (path !== ":memory:") db.exec("pragma journal_mode = wal"); // dashboard reads do not wait for the worker's writes (§11.2)
-  db.exec(SCHEMA);
-  migrate(db);
+  migrateTo(db, SCHEMA_VERSION);
   db.exec(DASHBOARD_INDEXES);
   return db;
 }
