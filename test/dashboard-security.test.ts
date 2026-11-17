@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readRoutes } from "../src/dashboard/api.ts";
+import { buildBaseline, writeBaseline } from "../src/baseline.ts";
 import { checkSpend, spentToday } from "../src/dashboard/spend.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
@@ -116,13 +117,13 @@ test("POST without application/json or with another Origin → 403; GET routes n
   const before = counts(c.db);
   const ids: Record<string, string> = {
     "/conversations/:id": "cv_seed_1", "/requests/:id": "rq_seed_5", "/requests/:id/forwarded": "rq_seed_5", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0",
-    "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed",
+    "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed", "/baselines/:name": withBaseline(c),
   };
   const gets = readRoutes({} as never).filter((r) => r.method === "GET");
   expect(gets.length).toBeGreaterThan(15);
   for (const r of gets) {
     const query = r.path === "/memories/preview" ? "?q=deploy" : ""; // keyword search: no embedder configured, so no own call is recorded
-    const res = await call(c.port, `/_commons/api/v1${r.path.replace(/:id/, ids[r.path] ?? "")}${query}`, { headers: { cookie } });
+    const res = await call(c.port, `/_commons/api/v1${r.path.replace(/:id|:name/, ids[r.path] ?? "")}${query}`, { headers: { cookie } });
     expect(res.status, r.path).toBe(200);
   }
   for (const p of ["/_commons/", "/_commons/app.js", "/_commons/missing.js", "/_commons"]) await call(c.port, p, { headers: { cookie } });
@@ -213,3 +214,11 @@ test("the model API paths are unaffected by the dashboard mount (a /v1/messages 
   expect((await fetch(`${c.base}/_commonsx`)).status).toBe(404); // not under /_commons/: the gateway's 404
   expect((c.db.prepare("select count(*) as n from requests").get() as { n: number }).n).toBe(1);
 });
+
+/** One baseline file in a fresh measure.baselines_dir of this server (the config object is the routes' own); returns its name. */
+function withBaseline(c: { db: DatabaseSync; config: { measure: { baselines_dir: string } } }): string {
+  const dir = mkdtempSync(join(tmpdir(), "commons-baselines-"));
+  c.config.measure.baselines_dir = dir;
+  const path = writeBaseline(dir, buildBaseline(c.db, { from: "2026-01-01", to: "2026-12-31", tz: "UTC" }, "one", { now: new Date("2026-11-17T10:00:00Z") }));
+  return path.split(/[\\/]/).pop()!;
+}

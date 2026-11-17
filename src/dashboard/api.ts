@@ -1,8 +1,10 @@
+import { resolve } from "node:path";
 import { z } from "zod";
+import { BASELINE_NAME, listBaselines, readBaseline } from "../baseline.ts";
 import { previewSearch } from "../context.ts";
 import { exportAnnotations } from "../eval.ts";
 import type { DashboardDeps } from "./http.ts";
-import { metric, METRICS, share, splitPairs } from "./metrics.ts";
+import { metric, METRICS, share, splitPairs, toolsReport } from "./metrics.ts";
 import { contextDeps, embedParts, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
@@ -174,6 +176,17 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const { sizes } = parse(z.object({ sizes: flag }), query);
       const w = q.rangeWindow("30d", deps.config.timezone);
       return { ...q.settings(db(), deps.config, sizes), dashboard_api_ms_p95: metric(db(), "dashboard_api_ms_p95", { from: w.from, to: w.to, tz: w.tz }) };
+    }),
+    // M10.6 §7: baseline files from measure.baselines_dir, by name only (no path from the client)
+    get("/baselines", () => ({ items: listBaselines(resolve(deps.config.measure.baselines_dir)) })),
+    get("/baselines/:name", ({ name }) => {
+      if (!BASELINE_NAME.test(name!)) throw new ApiError(400, "name: not a baseline file name (YYYY-MM-DD-<label>.json)");
+      return found(readBaseline(resolve(deps.config.measure.baselines_dir), name!), `baseline ${name}`);
+    }),
+    get("/tools", (_, query) => {
+      const p = parse(z.object({ range, tz }), query);
+      const w = q.rangeWindow(p.range, p.tz);
+      return toolsReport(db(), { from: w.from, to: w.to, tz: w.tz }, deps.config.measure);
     }),
     get("/metrics", (_, query) => {
       const p = parse(

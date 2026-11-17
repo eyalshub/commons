@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { MEASURE_DEFAULTS, metric, share, type Measure, type MetricValue, type Range } from "./dashboard/metrics.ts";
@@ -106,4 +106,31 @@ export function renderDiff(rows: DiffRow[]): string {
   const lines = [["metric", "a", "b", "change", "verdict"], ...rows.map((r) => [r.metric, cell(r.a), cell(r.b), r.change === null ? "n/a" : (r.change > 0 ? "+" : "") + cell(r.change), r.verdict])];
   const widths = lines[0]!.map((_, i) => Math.max(...lines.map((l) => l[i]!.length)));
   return lines.map((l) => l.map((c, i) => c.padEnd(widths[i]!)).join("  ").trimEnd()).join("\n") + "\n";
+}
+
+/** A baseline file name as writeBaseline makes it; the dashboard reads nothing else from the folder, and never a path. */
+export const BASELINE_NAME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]{1,40}\.json$/;
+
+/** The folder's baselines, newest name first; a missing folder is none, an unreadable file is left out. */
+export function listBaselines(dir: string): { name: string; label: string; created_at: string; range: Baseline["range"] }[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => BASELINE_NAME.test(n));
+  } catch {
+    return [];
+  }
+  return names.sort().reverse().flatMap((name) => {
+    const b = readBaseline(dir, name);
+    return b ? [{ name, label: b.label, created_at: b.created_at, range: b.range }] : [];
+  });
+}
+
+/** One baseline by file name (BASELINE_NAME, checked by the caller and again here); null when missing or not JSON. */
+export function readBaseline(dir: string, name: string): Baseline | null {
+  if (!BASELINE_NAME.test(name)) return null;
+  try {
+    return JSON.parse(readFileSync(join(dir, name), "utf8")) as Baseline;
+  } catch {
+    return null;
+  }
 }

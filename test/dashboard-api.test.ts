@@ -13,6 +13,8 @@ import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 import { capture, planViolations } from "./helpers/plans.ts";
 import { seed } from "./helpers/seed.ts";
 import { readRoutes } from "../src/dashboard/api.ts";
+import { buildBaseline, writeBaseline } from "../src/baseline.ts";
+import type { DatabaseSync } from "node:sqlite";
 
 const fixture = readFileSync("fixtures/claude-code-loop.jsonl", "utf8").trim().split("\n").map((l) => JSON.parse(l) as FixtureLine);
 const SMALL = { requests: 600, bigBodies: 3, conversations: 40, memories: 60, audits: 120, contextItems: 300, events: 200 };
@@ -372,13 +374,14 @@ test("overview: every configured profile and agent side by side, empty ones too;
 test("every metric and list query plan uses an index and no body column (small seed)", async () => {
   const c = await start();
   const ids: Record<string, string> = {
+    "/baselines/:name": withBaseline(c),
     "/conversations/:id": "cv_seed_1", "/memories/:id": "mem_seed_1", "/reflection/runs/:id": "ref_seed_0", "/compare/groups/:id": "cg_seed_0", "/eval/runs/:id": "ev_run_seed",
   };
   // every GET route but the three that read bodies by design (requests/:id, its rebuilt body, the export's delta), and every metric
   const gets = readRoutes({} as never).filter((r) => r.method === "GET" && !r.path.startsWith("/requests/") && !r.path.startsWith("/annotations/export"));
   const sqls = await capture(c.db, async () => {
     for (const r of gets) {
-      const path = `${r.path.replace(/:id/, ids[r.path] ?? "")}${r.path === "/memories/preview" ? "?q=memory" : r.path === "/settings" ? "?sizes=1" : ""}`;
+      const path = `${r.path.replace(/:id|:name/, ids[r.path] ?? "")}${r.path === "/memories/preview" ? "?q=memory" : r.path === "/settings" ? "?sizes=1" : ""}`;
       expect((await c.api(path)).status, path).toBe(200);
     }
     for (const f of Object.values(METRICS)) f(c.db, { from: "2026-01-01", to: "2026-12-31", tz: "UTC" });
@@ -491,4 +494,43 @@ test("errors and inbox list the M7 kinds: one fallback, hook and reflection even
   expect(added.map(([, code]) => groups.find((g) => g.code === code)?.kind)).toEqual(["fallback", "hook", "reflection"]);
   const codes = (await c.api("/inbox")).body.new_error_codes as Obj[];
   expect(added.map(([, code]) => codes.find((g) => g.code === code)?.kind)).toEqual(["fallback", "hook", "reflection"]);
+});
+
+/** One baseline file in a fresh measure.baselines_dir of this server (the config object is the routes' own); returns its name. */
+function withBaseline(c: { db: DatabaseSync; config: { measure: { baselines_dir: string } } }): string {
+  const dir = mkdtempSync(join(tmpdir(), "commons-baselines-"));
+  c.config.measure.baselines_dir = dir;
+  const path = writeBaseline(dir, buildBaseline(c.db, { from: "2026-01-01", to: "2026-12-31", tz: "UTC" }, "one", { now: new Date("2026-11-17T10:00:00Z") }));
+  return path.split(/[\\/]/).pop()!;
+}
+
+test("GET baselines lists and reads files from measure.baselines_dir; a path or a bad name is 400, a missing file 404", async () => {
+  const c = await start();
+  const name = withBaseline(c);
+  expect(name).toBe("2026-11-17-one.json");
+  const list = await c.api("/baselines");
+  expect(list.body).toEqual({ items: [{ name, label: "one", created_at: "2026-11-17T10:00:00.000Z", range: { from: "2026-01-01", to: "2026-12-31" } }] });
+  const one = await c.api(`/baselines/${name}`);
+  expect(one.status).toBe(200);
+  expect(one.body).toEqual(JSON.parse(readFileSync(join(c.config.measure.baselines_dir, name), "utf8")));
+  for (const bad of ["../x.json", join(c.config.measure.baselines_dir, name), "2026-11-17-ONE.json", "notes.txt"]) expect((await c.api(`/baselines/${encodeURIComponent(bad)}`)).status, bad).toBe(400);
+  expect((await c.api("/baselines/2026-11-18-none.json")).status).toBe(404);
+  c.config.measure.baselines_dir = join(c.config.measure.baselines_dir, "missing");
+  expect((await c.api("/baselines")).body).toEqual({ items: [] });
+});
+
+test("GET tools on the seeded database: per tool, unused names, oversized results by id", async () => {
+  const c = await start();
+  // one answered call with an oversized result, and the names offered in its conversation (the seed predates M10.6: its columns are NULL)
+  const call = c.db.prepare("select tc.request_id, tc.tool_use_id, tc.name, r.conversation_id from tool_calls tc join requests r on r.id = tc.request_id order by r.at desc limit 1").get() as Obj;
+  c.db.prepare("update tool_calls set result_request_id = request_id, result_chars = 50000, result_error = 0 where request_id = ? and tool_use_id = ?").run(call.request_id, call.tool_use_id);
+  c.db.prepare("update request_meta set tools_offered = 2, tools_bytes = 900, tools_names = ? where request_id = ?").run(`${call.name},never_called_tool`, call.request_id);
+  const r = await c.api("/tools?range=30d");
+  expect(r.status).toBe(200);
+  const t = r.body;
+  expect(Object.keys(t).sort()).toEqual(["def_share", "offered_mean", "oversized", "per_tool", "unused"]);
+  expect(t.offered_mean).toBe(2);
+  for (const row of t.per_tool) expect(row).toEqual({ name: expect.any(String), calls: expect.any(Number), result_chars_p95: row.name === call.name ? 50000 : null, error_rate: row.name === call.name ? 0 : null, oversized: row.name === call.name ? 1 : 0 });
+  expect(t.unused).toEqual(["never_called_tool"]);
+  expect(t.oversized).toEqual([{ conversation_id: call.conversation_id, request_id: call.request_id, name: call.name, chars: 50000 }]);
 });

@@ -750,3 +750,33 @@ export function metric(db: DatabaseSync, name: string, r: Range, group?: Group, 
   byDb.set(key, { at: Date.now(), value });
   return value;
 }
+
+/**
+ * M10.6 §7 Tools page: tools offered per agent request and their estimated share of input, a row per tool name (calls, p95 result size,
+ * error rate, oversized count), the names offered and never called, and the oversized results (ids and numbers only; `request_id` is the
+ * request that carried the result). Read from the same sources as the tool metrics.
+ */
+export function toolsReport(db: DatabaseSync, r: Range, measure: Measure = MEASURE_DEFAULTS, read: Read = share(db)) {
+  const w = windowOf(r.from, r.to, r.tz);
+  const calls = read(toolRows, w);
+  const answered = (rs: Row[], col: string) => rs.filter((x) => x.result_request_id !== null && x[col] !== null);
+  const over = (x: Row) => x.result_chars !== null && x.result_chars > measure.tool_result_warn_chars;
+  const names = [...new Set(calls.map((x) => String(x.name)))];
+  const per_tool = names
+    .map((name) => {
+      const mine = calls.filter((x) => x.name === name);
+      const sized = answered(mine, "result_chars");
+      const flagged = answered(mine, "result_error");
+      return { name, calls: mine.length, result_chars_p95: sized.length ? p95Chars(sized) : null, error_rate: flagged.length ? errorRate(flagged) : null, oversized: count(mine, over) };
+    })
+    .sort((a, b) => b.calls - a.calls || (a.name < b.name ? -1 : 1));
+  const offered = new Set((read(offeredRows, w) as Row[]).filter((x) => x.src === "offered").map((x) => x.name as string));
+  const called = new Set(names);
+  return {
+    offered_mean: metric(db, "tools_offered_mean", r, undefined, undefined, read, measure).value,
+    def_share: metric(db, "tool_def_share", r, undefined, undefined, read, measure).value,
+    per_tool,
+    unused: [...offered].filter((n) => !called.has(n)).sort(),
+    oversized: calls.filter(over).map((x) => ({ conversation_id: x.conversation_id as string, request_id: x.result_request_id as string, name: x.name as string, chars: x.result_chars as number })),
+  };
+}
