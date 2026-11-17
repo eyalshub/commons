@@ -14,11 +14,20 @@ const CATEGORIES: [string, Page["kind"]][] = [["Category:Cooking techniques", "t
 const HEADERS = { "user-agent": "commons-cookbook-import (personal, one-time)" };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** One request every 2 s; a 429, 5xx or maxlag error waits Retry-After (or 10, 20, 40, 80, 160 s) and tries again, 5 times at most. */
 async function api(params: Record<string, string>): Promise<any> {
-  await sleep(1000);
-  const r = await fetch(`${API}?${new URLSearchParams({ format: "json", ...params })}`, { headers: HEADERS });
-  if (!r.ok) throw new Error(`${r.status} from the Wikibooks API`);
-  return r.json();
+  for (let attempt = 0; ; attempt++) {
+    await sleep(2000);
+    const r = await fetch(`${API}?${new URLSearchParams({ format: "json", maxlag: "5", ...params })}`, { headers: HEADERS });
+    // MediaWiki can answer an error, maxlag included, inside a 200 body
+    const j = r.ok ? await r.json() : (await r.body?.cancel(), undefined);
+    if (j && !j.error) return j;
+    const retry = j ? j.error.code === "maxlag" : r.status === 429 || r.status >= 500;
+    if (!retry || attempt >= 5) throw new Error(j ? `${j.error.code} from the Wikibooks API: ${j.error.info}` : `${r.status} from the Wikibooks API`);
+    const wait = Number(r.headers.get("retry-after")) || 10 * 2 ** attempt;
+    console.log(`${j ? j.error.code : r.status}: waiting ${wait} s`);
+    await sleep(wait * 1000);
+  }
 }
 
 async function members(category: string): Promise<string[]> {

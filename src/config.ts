@@ -42,6 +42,9 @@ export type Config = {
   spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
   measure: MeasureConfig; // M10.6 §3.3
 };
+/** Classifier defaults, shared by the schema and classify() for hand-built configs. Timeout: live 2026-11-17, deepseek-v4-flash via OpenRouter, short calls p50 2.3 s, p90 4.9 s. */
+export const CLASSIFIER_DEFAULTS = { timeout_ms: 6000, max_chars: 4000 } as const;
+
 /**
  * M7 D2: `fallback` (default true) tries one other model of a `pick` alias's tier. M11: smart routing of `commons-auto` chats.
  * The M11 fields are always set by loadConfig; optional so a hand-built config (tests) keeps today's routing (smart off).
@@ -164,8 +167,8 @@ const schema = z
         fallback: z.boolean().default(true),
         smart: z.boolean().default(true),
         classifier: z.string().min(1).default("deepseek/deepseek-v4-flash"),
-        classifier_timeout_ms: z.number().int().min(100).default(6000), // live 2026-11-17: deepseek-v4-flash via OpenRouter, short calls p50 2.3 s, p90 4.9 s
-        classifier_max_chars: z.number().int().min(200).default(4000),
+        classifier_timeout_ms: z.number().int().min(100).default(CLASSIFIER_DEFAULTS.timeout_ms),
+        classifier_max_chars: z.number().int().min(200).default(CLASSIFIER_DEFAULTS.max_chars),
         baseline: z.string().min(1).optional(),
         daily_cap_usd: z.number().nonnegative().nullable().default(null),
         min_confidence: z.number().min(0).max(1).default(0.7),

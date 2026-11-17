@@ -1,4 +1,4 @@
-# LibreChat through Commons. The project name stays `lcspike`: the volumes `lcspike_lc-mongo` (accounts, chats) and `lcspike_lc-meili` are reused.
+# LibreChat + Open WebUI through Commons. The project name stays `lcspike`: the volumes `lcspike_lc-mongo` (accounts, chats) and `lcspike_lc-meili` are reused.
 name: lcspike
 services:
   api:
@@ -17,11 +17,16 @@ services:
     env_file: .env
     environment: ["MEILI_NO_ANALYTICS=true"]
     volumes: ["lc-meili:/meili_data"]
-  # Local metasearch for both UIs, no API key. LibreChat reaches it as searxng:8080; Open WebUI (own container) as host.docker.internal:8888.
+  # Local metasearch for both UIs, no API key. LibreChat reaches it as searxng:8080; Open WebUI as host.docker.internal:8888.
   searxng:
     image: searxng/searxng
+    restart: unless-stopped # exited 137 on 2026-11-15 and stayed down: Open WebUI web search broke silently
     ports: ["127.0.0.1:8888:8080"]
-    environment: ["SEARXNG_SECRET=${SEARXNG_SECRET}", "SEARXNG_BASE_URL=http://127.0.0.1:8888/"]
+    environment:
+      [
+        "SEARXNG_SECRET=${SEARXNG_SECRET}",
+        "SEARXNG_BASE_URL=http://127.0.0.1:8888/",
+      ]
     volumes: ["./searxng:/etc/searxng"]
   # Main-article extraction for Open WebUI's fetch_url (web.loader.engine = external, URL http://host.docker.internal:8889). Free, local, no browser.
   extract:
@@ -33,4 +38,17 @@ services:
     build: ./reach
     restart: unless-stopped
     ports: ["127.0.0.1:8890:8080"]
-volumes: { lc-mongo: {}, lc-meili: {} }
+  # Open WebUI, pinned version. Data lives in the pre-existing volume owui-data (external: never let compose create a new one).
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.13.3
+    container_name: owui
+    restart: unless-stopped
+    ports: ["127.0.0.1:3000:8080"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    env_file: .env.owui
+    environment:
+      - WEBUI_AUTH=False
+      - ENABLE_OLLAMA_API=False
+      - ENABLE_FORWARD_USER_INFO_HEADERS=true
+    volumes: ["owui-data:/app/backend/data"]
+volumes: { lc-mongo: {}, lc-meili: {}, owui-data: { external: true } }

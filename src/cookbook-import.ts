@@ -141,7 +141,7 @@ const SCHEMA = `
 create table recipes(id integer primary key, name text not null, minutes integer, tags_json text, ingredients_json text, steps_json text, n_ratings integer not null, avg_rating real);
 create table recipe_ingredients(recipe_id integer not null, key text not null, name text not null);
 create index recipe_ingredients_key on recipe_ingredients(key, recipe_id);
-create index recipe_ingredients_recipe on recipe_ingredients(recipe_id);
+create index recipe_ingredients_recipe on recipe_ingredients(recipe_id, key); -- covering: pantry reads every key of 10k+ recipes
 create virtual table recipes_fts using fts5(name, content='recipes', content_rowid='id', tokenize='porter unicode61');
 create table pages(title text primary key, kind text not null, url text not null, revid integer not null, text text not null);
 create virtual table pages_fts using fts5(title, text, content='pages', content_rowid='rowid', tokenize='porter unicode61');

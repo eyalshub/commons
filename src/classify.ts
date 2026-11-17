@@ -1,4 +1,4 @@
-import type { RoutingConfig } from "./config.ts";
+import { CLASSIFIER_DEFAULTS, type RoutingConfig } from "./config.ts";
 import { complete, type OwnCallDeps } from "./llm.ts";
 import type { RouteTier } from "./route-rules.ts";
 import { personText } from "./turns.ts";
@@ -56,10 +56,10 @@ export async function classify(own: OwnCallDeps, routing: RoutingConfig, text: s
     const out = await complete(own, {
       model: routing.classifier ?? "deepseek/deepseek-v4-flash",
       system: CLASSIFIER_SYSTEM,
-      user: text.slice(0, routing.classifier_max_chars ?? 4000),
+      user: text.slice(0, routing.classifier_max_chars ?? CLASSIFIER_DEFAULTS.max_chars),
       maxTokens: 100,
       purpose: "route",
-      timeoutMs: routing.classifier_timeout_ms ?? 6000,
+      timeoutMs: routing.classifier_timeout_ms ?? CLASSIFIER_DEFAULTS.timeout_ms,
     });
     const parsed = parseTier(out.text);
     return parsed && { ...parsed, ...(out.requestId ? { requestId: out.requestId } : {}) };
