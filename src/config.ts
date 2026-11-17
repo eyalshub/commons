@@ -36,11 +36,26 @@ export type Config = {
   listen_extra: string[]; // always []: a non-empty list is refused (Stage 0: a container reaches 127.0.0.1)
   dashboard: { thresholds: Record<string, number>; daily_spend_cap_usd: number; storage_warn_gb: number };
   discovery: { refresh_hours: number }; // default 6 (M6.5)
-  routing: { fallback: boolean }; // default true (M7 D2): one fallback on the tier of an alias with `pick`
+  routing: RoutingConfig;
   tools: ToolsConfig; // default enabled false (M7.5 D2)
   backup?: BackupConfig; // M10.5: always set by loadConfig; absent means off
   spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
   measure: MeasureConfig; // M10.6 §3.3
+};
+/**
+ * M7 D2: `fallback` (default true) tries one other model of a `pick` alias's tier. M11: smart routing of `commons-auto` chats.
+ * The M11 fields are always set by loadConfig; optional so a hand-built config (tests) keeps today's routing (smart off).
+ */
+export type RoutingConfig = {
+  fallback: boolean;
+  smart?: boolean; // M11 §5.1: default true in loadConfig
+  classifier?: string; // catalog model that sizes the first message
+  classifier_timeout_ms?: number;
+  classifier_max_chars?: number;
+  baseline?: string; // savings are measured against this model; default: the model commons-auto's pick resolves to
+  daily_cap_usd?: number | null; // over it, new routed chats bind fast
+  min_confidence?: number; // M11 Amendment A §10.1: a `fast` answer below it binds balanced
+  signals?: boolean; // M11 Amendment A §10.2: regenerate / correction turns trigger the one upgrade
 };
 /** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
 export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
@@ -142,7 +157,19 @@ const schema = z
       })
       .default({}),
     discovery: z.object({ refresh_hours: z.number().min(0.1).default(6) }).default({}),
-    routing: z.object({ fallback: z.boolean().default(true) }).default({}),
+    routing: z
+      .object({
+        fallback: z.boolean().default(true),
+        smart: z.boolean().default(true),
+        classifier: z.string().min(1).default("deepseek/deepseek-v4-flash"),
+        classifier_timeout_ms: z.number().int().min(100).default(2000),
+        classifier_max_chars: z.number().int().min(200).default(4000),
+        baseline: z.string().min(1).optional(),
+        daily_cap_usd: z.number().nonnegative().nullable().default(null),
+        min_confidence: z.number().min(0).max(1).default(0.7),
+        signals: z.boolean().default(true),
+      })
+      .default({}),
     tools: z
       .object({
         reach: z
@@ -306,6 +333,14 @@ trajectory:
 
 routing:
   fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
+  smart: true             # commons-auto chats (mode: chat) pick a tier from the first message; false = always the alias's pick
+  classifier: deepseek/deepseek-v4-flash   # small model that sizes the first message; rules decide when it fails
+  classifier_timeout_ms: 2000
+  classifier_max_chars: 4000
+  # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
+  daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
+  min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
+  signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
 
 tools:
   reach:
