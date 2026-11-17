@@ -1,0 +1,49 @@
+# Module notes: smart-route
+
+Files: `src/smart-route.ts` (the state machine), `src/classify.ts` (classifier prompt, answer parsing, route text), `src/route-rules.ts` (free rules, tier order, correction phrases); changes in `src/server.ts` (step 3, the fallback tier), `src/router.ts` (`recordDecision`, `latestDecision`), `src/db.ts` (schema 5), `src/llm.ts` (`complete` purpose `route`, returns `requestId`), `src/config.ts` (`RoutingConfig`), `src/events.ts` (`"route"`), `test/helpers/mock-upstream.ts` (`reply`). Fixtures: `fixtures/route-cases.json` (31 cases), `fixtures/route-signals.json` (20 + 20). Tests: `test/route-rules.test.ts` (3), `test/smart-route.test.ts` (13), schema 5 in `test/record.test.ts` and `test/runs.test.ts`. Spec `docs/superpowers/specs/2026-11-15-cost-router-design.md` §5, §6.1, §6.4, §7a, Amendment A §10.1–§10.2; plan Tasks 1–6.
+
+## 1. What it does
+
+A `commons-auto` request from a `mode: chat` profile, with `routing.smart: true`, is routed by one state machine per conversation:
+
+```
+UNBOUND ──first message──▶ BOUND(tier)          cap ? fast : classifier (fast below min_confidence → balanced) ?? rules
+BOUND ──new person turn──▶ UPGRADED(tier')      once, only upward: signal (regenerate / correction) → next tier, else rules when stronger
+UPGRADED ────────────────▶ UPGRADED             never moved again by the router
+BOUND / UPGRADED ──24 h idle or model gone──▶ UNBOUND
+```
+
+The bound model is the first catalog model of the tier for the client's format. Every bind or upgrade is one `route_decisions` row (tier, model, decided by, reason, confidence), written in the same transaction as the compare-and-set bind. Side calls (title, tags, follow-ups) follow a live binding and never classify or bind. Agent mode, named models and `routing.smart: false` take today's `route()`. Any throw logs `route.smart_failed` and `route()` serves (fail open).
+
+## 2. What it exports, and who uses it
+
+- `route-rules.ts`: `RouteTier`; `rulesTier(text, hasDocument)` → `{ tier, reason: "rule:<name>" }` (document / over 2,000 chars / deep keyword → deep; code fence / stack trace / code keyword → code; under 120 chars → fast; empty or else → balanced); `stronger(a, b)` (fast < balanced < code = deep); `nextStronger(t)` (fast → balanced → deep, top → undefined); `correctionOf(text)` (the matched phrase, whole words, text under 200 chars).
+- `classify.ts`: `CLASSIFIER_SYSTEM`; `parseTier(text)` → `{ tier, confidence | null, reason }` or null; `routeText(body)` → newest person text and `hasDocument` (`<source`, `<context>`, `[document]`, `<file`, or a `document`/`file` part); `classify(own, routing, text)` → one `complete()` with purpose `route` (recorded in the routed conversation), null on timeout, error or bad answer.
+- `smart-route.ts`: `smartOn(config, chat, model)`, `smartRoute(deps, req)` → `Routed & { tier? }`, `SmartState` (`lastText` per conversation, `capDay`).
+- `router.ts`: `RouteDecision`, `recordDecision(db, d)`, `latestDecision(db, conversationId)`.
+- `server.ts`: step 3 calls `smartRoute` when `smartOn`; the fallback tier is the decided tier (`smartTier ?? aliasPick`, §7a.5). `ServerDeps.smart?: SmartState`.
+- Events: `route.signal` (kind `route`, `{ kind: regenerate|correction, bound_tier, upgraded }`, every signal even after the upgrade), `route.cap_reached` (kind `route`, once per local day per process); logs `route.classifier_failed`, `route.smart_failed`.
+
+## 3. Decisions not in the plan, and why
+
+- **Task 0 dropped.** The live database (2026-11-17, read-only) has no `<user_query>` template: Open WebUI now searches through native tools inside the main request, so web-search turns are ordinary `user_text` requests and §7a.2 has nothing to extract. `### Task:` requests are only title/tags/follow-ups and stay side calls.
+- **Smart is off unless `routing.smart === true`.** `loadConfig` defaults it to true; hand-built configs (tests) keep today's routing, so no existing test changed behaviour.
+- **Short threshold 120, not 200**: a 168-char Hebrew request for detail is `balanced` in the fixture.
+- **Regenerate** = the same newest person text as this conversation's previous person turn, kept in memory per process (`SmartState.lastText`). Tool-loop requests (`tool_results`) are not person turns and never signal.
+- **Amendment A landed with the build** (user approved in chat 2026-11-17): confidence column, `signal` decider, signal events. The regret metric is Stage 3.
+- **Bind and decision in one transaction** (`commit`), so a failed insert leaves no binding without its decision.
+
+## 4. How to test
+
+`npx vitest run test/route-rules.test.ts test/smart-route.test.ts`. The mock upstream's `reply(body)` answers the classifier (system prompt = `CLASSIFIER_SYSTEM`) by the user text prefix: `DEEP`, `CODE`, `SHY` (fast at 0.4), `SLOW` (past the timeout), else fast 0.9.
+
+## 5. Known limits
+
+- One model per chat: sub-tasks inside a chat (tool steps vs the final answer) are not split, on purpose (the prompt cache; user decision 2026-11-17).
+- A restart forgets `lastText`, so one regenerate right after a restart is not a signal; `capDay` likewise allows one more `route.cap_reached`.
+- `hasDocument` markers are guessed from Open WebUI's prompts; no file chat was captured.
+- No parallel-first-request test: the compare-and-set plus the transaction cover it by construction (the loser reads the winner's decision).
+
+## 6. What the next stage needs to know
+
+Stage 3 reads `route_decisions` (first decision per conversation = start of counted rows), `requests` with purpose `route` (overhead), and `route.signal` events (regret). The baseline price must enter the run snapshot at serve start (§7a.1).
