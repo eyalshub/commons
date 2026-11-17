@@ -877,3 +877,18 @@ test("cli: eval-retrieval prints the summary and one line per missed case from a
   memoryConfig(empty);
   expect(run(empty, "eval-retrieval")).toMatchObject({ status: 1, stderr: expect.stringMatching(/^no recordings yet/) });
 });
+
+test("cli: baseline writes the snapshot file under measure.baselines_dir and prints its path; a bad range is usage", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const r = run(dir, "baseline", "--range", "2026-10-19..2026-10-20", "--label", "before", "--tz", "UTC");
+  expect(r.stderr).toBe("");
+  expect(r.status).toBe(0);
+  const path = r.stdout.trim();
+  expect(path).toBe(join(dir, "docs", "notes", "baselines", `${new Date().toISOString().slice(0, 10)}-before.json`));
+  const b = JSON.parse(readFileSync(path, "utf8"));
+  expect(b).toMatchObject({ label: "before", range: { from: "2026-10-19", to: "2026-10-20" }, tz: "UTC", counts: { requests: 4, conversations: 2 } });
+  expect(run(dir, "baseline", "--range", "2026-10-19..2026-10-20", "--label", "before", "--tz", "UTC")).toMatchObject({ status: 1, stderr: expect.stringContaining("exists") });
+  expect(run(dir, "baseline", "--range", "last-week", "--label", "x").status).toBe(2);
+});

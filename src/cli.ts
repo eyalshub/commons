@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
+import { buildBaseline, writeBaseline } from "./baseline.ts";
 import { Catalog, type Format } from "./catalog.ts";
 import { Discovery } from "./discovery.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
@@ -13,6 +14,8 @@ import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf, type ContextDeps } from "./context.ts";
 import { createDashboard } from "./dashboard/http.ts";
 import { startReader, warmUp } from "./dashboard/reader.ts";
+import type { Range } from "./dashboard/metrics.ts";
+import { rangeWindow } from "./dashboard/queries.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
 import { retrievalEval, runEval } from "./eval.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
@@ -41,7 +44,8 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons reflect [--now <conversation>]
        commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
-       commons eval-retrieval [--set path] [--config path]`;
+       commons eval-retrieval [--set path] [--config path]
+       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path]`;
 
 function parse() {
   try {
@@ -70,6 +74,9 @@ function parse() {
       status: { type: "string" },
       ids: { type: "string" },
       set: { type: "string" },
+      range: { type: "string" },
+      label: { type: "string" },
+      tz: { type: "string" },
     },
   });
   } catch {
@@ -527,5 +534,38 @@ async function evalRetrieval(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval };
+/** --range 7d | 30d (ending today in tz) | <from>..<to> (local dates, both included). */
+function rangeOf(text: string, tz: string): Range {
+  if (text === "7d" || text === "30d") {
+    const w = rangeWindow(text, tz);
+    return { from: w.from, to: w.to, tz };
+  }
+  const m = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(text);
+  if (!m || Number.isNaN(Date.parse(m[1]!)) || Number.isNaN(Date.parse(m[2]!)) || m[1]! > m[2]!) return fail(`--range: ${text} is not 7d, 30d or <from>..<to> (YYYY-MM-DD, from ≤ to)`, 2);
+  return { from: m[1]!, to: m[2]!, tz };
+}
+
+/** `commons baseline`: every BASELINE_METRICS value over the range, written to measure.baselines_dir; prints the file's path (M10.6 §5). */
+function baseline(): void {
+  if (arg !== undefined || !flags.range || !flags.label) return fail(USAGE, 2);
+  const config = load({ allowMissingKeys: true }); // a report: no provider is called
+  const tz = flags.tz ?? config.timezone;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+  } catch {
+    return fail(`--tz: ${tz} is not an IANA time zone`, 2);
+  }
+  const range = rangeOf(flags.range, tz);
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
+  try {
+    const { db } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const b = buildBaseline(db, range, flags.label, { thresholds: config.dashboard.thresholds, measure: config.measure });
+    console.log(writeBaseline(resolve(config.measure.baselines_dir), b));
+  } catch (e) {
+    fail((e as Error).message); // a bad label, an existing file
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();
