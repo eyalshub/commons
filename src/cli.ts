@@ -9,6 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { type Baseline, buildBaseline, diffBaselines, renderDiff, writeBaseline } from "./baseline.ts";
 import { Catalog, type Format } from "./catalog.ts";
 import { Discovery } from "./discovery.ts";
+import { baselineModel, snapshotRoutingPrices } from "./dashboard/routing.ts";
 import { type CompareSource, renderCompareTable, runCompare } from "./compare.ts";
 import { type Config, defaultConfigText, loadConfig } from "./config.ts";
 import { requestEmbedOf, type ContextDeps } from "./context.ts";
@@ -156,6 +157,9 @@ function serve(): void {
   discovery.load();
   const catalog = new Catalog(config, discovery);
   const log = sink.log;
+  // M11 §7a.1: the baseline's and the classifier's prices in this run's snapshot, so routing savings stay snapshot-priced
+  if (config.routing.smart && !snapshotRoutingPrices(db, runId, config, catalog))
+    sink.event({ kind: "route", code: "route.baseline_unpriced", owner: "commons", message: `routing baseline ${baselineModel(config, catalog) ?? "(none)"} has no price; savings read n/a` }); // an event, not stderr: serve's start output stays one line
   // each request-path embedding is recorded in the conversation it served (context passes the id); cv_commons only without one
   const own = { catalog, store, conversationId: COMMONS_CONVERSATION, log };
   const embedding = config.memory.embedding;

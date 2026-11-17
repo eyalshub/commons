@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
 import type { Catalog, Format, Resolved } from "./catalog.ts";
+import type { RouteTier } from "./route-rules.ts";
 
 export const AUTO_ALIAS = "commons-auto";
 export const BINDING_TTL_MS = 86_400_000;
@@ -42,4 +44,25 @@ export function route(db: DatabaseSync, catalog: Catalog, req: { name: string; f
     bound = won;
     at = now;
   }
+}
+
+/** M11 §6.4: one smart-routing bind or upgrade. No message text: `reason` is the classifier's sentence or a rule's name. */
+export type RouteDecision = {
+  conversationId: string; at: string; tier: RouteTier; model: string;
+  decidedBy: "model" | "rules" | "cap" | "upgrade" | "signal"; reason: string; confidence?: number | null; classifierRequestId?: string;
+};
+
+export function recordDecision(db: DatabaseSync, d: RouteDecision): string {
+  const id = `rd_${randomBytes(8).toString("hex")}`;
+  db.prepare("insert into route_decisions(id, conversation_id, at, tier, model, decided_by, reason, confidence, classifier_request_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, d.conversationId, d.at, d.tier, d.model, d.decidedBy, d.reason, d.confidence ?? null, d.classifierRequestId ?? null);
+  return id;
+}
+
+/** The conversation's latest decision (by `at`, then insertion order), or undefined. */
+export function latestDecision(db: DatabaseSync, conversationId: string): (RouteDecision & { id: string }) | undefined {
+  const r = db
+    .prepare("select id, at, tier, model, decided_by, reason, confidence, classifier_request_id from route_decisions where conversation_id = ? order by at desc, rowid desc limit 1")
+    .get(conversationId) as { id: string; at: string; tier: RouteTier; model: string; decided_by: RouteDecision["decidedBy"]; reason: string; confidence: number | null; classifier_request_id: string | null } | undefined;
+  return r && { id: r.id, conversationId, at: r.at, tier: r.tier, model: r.model, decidedBy: r.decided_by, reason: r.reason, confidence: r.confidence, ...(r.classifier_request_id ? { classifierRequestId: r.classifier_request_id } : {}) };
 }

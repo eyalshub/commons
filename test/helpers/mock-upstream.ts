@@ -30,6 +30,7 @@ export type MockOptions = {
   onRequest?: ServerDeps["onRequest"];
   frames?: (frames: string[]) => string[]; // rewrites a streamed answer's frames (M6: a frame Commons cannot parse)
   statusByModel?: Record<string, { status: number; headers?: Record<string, string> }>; // M7: this model answers that status instead of the line's; read per call
+  reply?: (body: Obj) => { content?: unknown[]; delayMs?: number } | undefined; // M11: answers chosen by the request body (the classifier), after an optional delay
 };
 
 const JSON_HDR = { "content-type": "application/json" };
@@ -101,7 +102,9 @@ export async function startMockUpstream(fixture: FixtureLine[], opts: MockOption
         send(JSON.stringify({ input_tokens: cache.input + cache.cache_read + cache.cache_write }));
         return res.end();
       }
-      const { content } = line.response;
+      const own = opts.reply?.(body);
+      if (own?.delayMs) await new Promise((r) => setTimeout(r, own.delayMs));
+      const content = own?.content ?? line.response.content;
       const blocks = openai && (content[0] as Obj | undefined)?.type !== undefined; // an Anthropic fixture line asked in OpenAI format
       const message: Obj = blocks ? messageOf(content as Obj[]) : ((content[0] as Obj) ?? {});
       const stopReason = blocks ? (FINISH[line.response.stopReason ?? ""] ?? line.response.stopReason) : line.response.stopReason;

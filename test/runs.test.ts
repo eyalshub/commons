@@ -45,8 +45,8 @@ function m5(): string {
 
 test("fresh db: schema_version has 1; every §9.1 table and index exists; journal_mode is wal on a file db", () => {
   const db = openDb(file());
-  expect(SCHEMA_VERSION).toBe(4); // stage 3a review: version 2 adds request_meta.context_status and the dashboard's covering indexes; stage 3b: 3 widens the annotation label; M10.6: 4
-  expect(db.prepare("select version from schema_version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+  expect(SCHEMA_VERSION).toBe(5); // stage 3a review: version 2 adds request_meta.context_status and the dashboard's covering indexes; stage 3b: 3 widens the annotation label; M10.6: 4; M11: 5 route_decisions
+  expect(db.prepare("select version from schema_version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
   const names = (type: string) => (db.prepare("select name from sqlite_master where type = ?").all(type) as Obj[]).map((r) => r.name);
   expect(names("table")).toEqual(expect.arrayContaining(TABLES));
   expect(names("index")).toEqual(expect.arrayContaining(INDEXES));
@@ -60,7 +60,7 @@ test("openDb twice on one file: the migration runs once (schema_version one row,
   const path = file();
   openDb(path).close();
   const db = openDb(path);
-  expect(db.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 4 }); // one row per version
+  expect(db.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 5 }); // one row per version
   expect(db.prepare("select count(*) as n from engine_runs").get()).toEqual({ n: 1 });
 });
 
@@ -175,15 +175,15 @@ test("schema version 2: a version-1 database gains request_meta.context_status (
     insert into request_meta(request_id, run_id, ok, provider_kind) values ('rq1', 'run_legacy', 1, 'unknown'), ('rq2', 'run_legacy', 1, 'unknown');`);
   v1.close();
   const db = openDb(path);
-  expect(db.prepare("select version from schema_version order by version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+  expect(db.prepare("select version from schema_version order by version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
   expect(db.prepare("select request_id, context_status from request_meta order by request_id").all()).toEqual([{ request_id: "rq1", context_status: "timeout" }, { request_id: "rq2", context_status: null }]);
   const indexes = (db.prepare("select name from sqlite_master where type = 'index'").all() as Obj[]).map((r) => r.name);
   expect(indexes).toEqual(expect.arrayContaining(["requests_window", "requests_conversation", "turns_start", "request_meta_reflection"]));
   db.close();
   const again = openDb(path); // a rerun is a no-op
-  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 4 });
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 5 });
   const m5db = openDb(m5());
-  expect(m5db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 4 });
+  expect(m5db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 5 });
   expect((m5db.prepare("select count(*) as n from request_meta where context_status is null").get() as Obj).n).toBe((m5db.prepare("select count(*) as n from request_meta").get() as Obj).n);
 });
 
@@ -208,7 +208,7 @@ test("schema version 3: a version-2 database rebuilds annotations with the widen
   expect(() => v2.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('x', 'request', 'r', 'memory_baseline', 't')").run()).toThrow(/CHECK/);
   v2.close();
   const db = openDb(path);
-  expect(db.prepare("select version from schema_version order by version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+  expect(db.prepare("select version from schema_version order by version").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
   expect(db.prepare("select * from annotations order by id").all()).toEqual(before);
   expect(db.prepare("select name from sqlite_master where type = 'index' and tbl_name = 'annotations' and name = 'annotations_target'").all()).toHaveLength(1);
   db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values ('an3', 'request', 'rq1', 'memory_baseline', '2026-10-04T00:00:00Z')").run();
@@ -216,7 +216,7 @@ test("schema version 3: a version-2 database rebuilds annotations with the widen
   const sql = (db.prepare("select sql from sqlite_master where name = 'annotations'").get() as Obj).sql;
   db.close();
   const again = openDb(path); // a rerun is a no-op: same table, same rows
-  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 4 });
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 5 });
   expect((again.prepare("select sql from sqlite_master where name = 'annotations'").get() as Obj).sql).toBe(sql);
   expect(again.prepare("select count(*) as n from annotations").get()).toEqual({ n: 3 });
 });

@@ -8,7 +8,8 @@ import { metric, METRICS, share, splitPairs, toolsReport } from "./metrics.ts";
 import { contextDeps, embedParts, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
-import { addDays, dayStart } from "./spend.ts";
+import { baselineModel, routeSavings } from "./routing.ts";
+import { addDays, dayStart, spentTodayAll } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
 
@@ -108,7 +109,9 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     get("/conversations/:id", ({ id }, query) => {
       const p = parse(z.object({ cursor, limit }), query);
       if (p.cursor && !/^\d+$/.test(p.cursor.at)) throw new ApiError(400, "cursor: not a cursor this API returned");
-      return found(q.conversationDetail(db(), id!, { ...(p.cursor ? { after: Number(p.cursor.at) } : {}), limit: p.limit }), `conversation ${id}`);
+      const detail = found(q.conversationDetail(db(), id!, { ...(p.cursor ? { after: Number(p.cursor.at) } : {}), limit: p.limit }), `conversation ${id}`);
+      const route_decisions = db().prepare("select at, tier, model, decided_by, reason, confidence from route_decisions where conversation_id = ? order by at, rowid").all(id!); // M11 §6.5
+      return { ...detail, route_decisions };
     }),
     get("/requests/:id", ({ id }, query) => {
       const { full } = parse(z.object({ full: flag }), query);
@@ -152,7 +155,12 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     get("/reflection/status", () => q.reflectionStatus(db())),
     get("/cost", (_, query) => {
       const p = parse(z.object({ range, tz, group: z.enum(["day", "model", "provider", "profile", "project", "purpose"]).default("day") }), query);
-      return q.cost(db(), q.rangeWindow(p.range, p.tz), p.group);
+      const w = q.rangeWindow(p.range, p.tz);
+      const cap = deps.config.routing.daily_cap_usd ?? null;
+      const spent = cap === null ? 0 : spentTodayAll(db(), deps.config.timezone);
+      // M11 §6.5: savings against the baseline, regret, the routing cap
+      const routing = { ...routeSavings(db(), w, baselineModel(deps.config, deps.catalog)), cap: { cap_usd: cap, spent_today_usd: spent, over: cap !== null && spent >= cap } };
+      return { ...q.cost(db(), w, p.group), routing };
     }),
     get("/models", (_, query) => {
       const p = parse(z.object({ range: z.enum(["1d", "7d", "30d"]).default("30d"), tz }), query);

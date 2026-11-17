@@ -57,7 +57,7 @@ test("schema creates the M1 and M2 tables", () => {
   // M6 Task 1 adds the §9.1 tables (annotations … schema_version) to the M1 and M2 ones
   expect(names).toEqual([
     "annotations", "context_blocks", "context_items", "conversation_meta", "conversations", "engine_runs", "eval_results", "eval_runs", "events",
-    "memories", "memories_fts", "memory_audit", "memory_audit_meta", "memory_saves", "reflection_run_meta", "reflection_runs", "request_meta", "requests",
+    "memories", "memories_fts", "memory_audit", "memory_audit_meta", "memory_saves", "reflection_run_meta", "reflection_runs", "request_meta", "requests", "route_decisions",
     "save_decisions", "schema_version", "tool_calls", "turns",
   ]);
   openDb(":memory:"); // idempotent: `if not exists`
@@ -306,16 +306,29 @@ test("write inserts conversation_meta once per conversation with project_source 
 
 const columns = (db: DatabaseSync, table: string) => (db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
 
-test("schema 4: fresh database has the new columns and schema_version 4; reopening applies nothing", () => {
+test("schema 4: fresh database has the new columns (schema_version now 5); reopening applies nothing", () => {
   const path = join(mkdtempSync(join(tmpdir(), "commons-v4-")), "commons.db");
   const db = openDb(path);
   expect(columns(db, "request_meta")).toEqual(expect.arrayContaining(["tools_offered", "tools_bytes", "system_bytes", "tools_names"]));
   expect(columns(db, "tool_calls")).toEqual(expect.arrayContaining(["result_chars", "result_error"]));
-  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 4 });
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 5 });
   db.close();
   const again = openDb(path);
-  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 4 });
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 5 });
   again.close();
+});
+
+test("schema 5: a database at schema 4 gains route_decisions, rows kept; a fresh one has it", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v5-")), "commons.db");
+  const v4 = new DatabaseSync(path);
+  migrateTo(v4, 4);
+  v4.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')");
+  v4.close();
+  const db = openDb(path);
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 5 });
+  expect(columns(db, "route_decisions")).toEqual(["id", "conversation_id", "at", "tier", "model", "decided_by", "reason", "confidence", "classifier_request_id"]);
+  expect(db.prepare("select count(*) as n from conversations").get()).toEqual({ n: 1 });
+  db.close();
 });
 
 test("a v3 file gains the columns and keeps every annotation", () => {

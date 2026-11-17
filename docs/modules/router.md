@@ -58,3 +58,7 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 - `Catalog.has(name)` is the exact-entry check; `resolve` of a `pick` alias depends on `format` (native first), so a caller resolving `commons-auto` for compare gets the format's preferred pick.
 - `route.binding_failed` is the log code to grep for when a `commons-auto` conversation looks unbound.
 - `startCommons(fixture, { aliases, models, db })`: extra aliases are merged over `sonnet`, extra models are appended after the three base models (none is `balanced`), and `db` reuses a database across a "restart".
+
+## M11 additions
+
+`recordDecision(db, d)` and `latestDecision(db, conversationId)` over `route_decisions` (schema 5). `route()` is unchanged; for `commons-auto` chats with `routing.smart` the server calls `smartRoute` (smart-route.md), which decides the tier and binds through the same `bind()` compare-and-set, falling back to `route()` on any error.
