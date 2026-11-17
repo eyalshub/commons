@@ -59,7 +59,7 @@ export async function classify(own: OwnCallDeps, routing: RoutingConfig, text: s
       user: text.slice(0, routing.classifier_max_chars ?? 4000),
       maxTokens: 100,
       purpose: "route",
-      timeoutMs: routing.classifier_timeout_ms ?? 2000,
+      timeoutMs: routing.classifier_timeout_ms ?? 6000,
     });
     const parsed = parseTier(out.text);
     return parsed && { ...parsed, ...(out.requestId ? { requestId: out.requestId } : {}) };

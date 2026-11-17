@@ -56,7 +56,7 @@ routing:
   fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
   smart: true             # commons-auto chats (mode: chat) pick a tier from the first message; false = always the alias's pick
   classifier: deepseek/deepseek-v4-flash   # small model that sizes the first message; rules decide when it fails
-  classifier_timeout_ms: 2000
+  classifier_timeout_ms: 6000   # the first message of a chat waits at most this long for the classifier
   classifier_max_chars: 4000
   # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)

@@ -164,7 +164,7 @@ const schema = z
         fallback: z.boolean().default(true),
         smart: z.boolean().default(true),
         classifier: z.string().min(1).default("deepseek/deepseek-v4-flash"),
-        classifier_timeout_ms: z.number().int().min(100).default(2000),
+        classifier_timeout_ms: z.number().int().min(100).default(6000), // live 2026-11-17: deepseek-v4-flash via OpenRouter, short calls p50 2.3 s, p90 4.9 s
         classifier_max_chars: z.number().int().min(200).default(4000),
         baseline: z.string().min(1).optional(),
         daily_cap_usd: z.number().nonnegative().nullable().default(null),
@@ -349,7 +349,7 @@ routing:
   fallback: true          # a tier alias (pick:) tries one other model of the tier on 429, 5xx or no connection
   smart: true             # commons-auto chats (mode: chat) pick a tier from the first message; false = always the alias's pick
   classifier: deepseek/deepseek-v4-flash   # small model that sizes the first message; rules decide when it fails
-  classifier_timeout_ms: 2000
+  classifier_timeout_ms: 6000   # the first message of a chat waits at most this long for the classifier
   classifier_max_chars: 4000
   # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)

@@ -62,3 +62,5 @@ Stage 3 reads `route_decisions` (first decision per conversation = start of coun
 - `routeSavings` adds `regret.by_model` (by the chat's first decided model) and `models[]` (`model, tier, conversations, explored, actual_usd`); the Cost page shows them as the "First model" table.
 - Why: before this, only the first model of each tier ever served, so no data existed on the others. Explicit ratings (Open WebUI thumbs) are not read yet: they stay in Open WebUI's database.
 - Tests: two in `test/smart-route.test.ts` (explore 1 skips a model over the 5x ratio; explore 0 keeps the first), `by_model` and `models` in `test/route-savings.test.ts`.
+
+- **Classifier timeout 6000 ms (2026-11-17, live):** the first live chat after the restart timed out at the planned 2000 ms (deepseek-v4-flash via OpenRouter took 22 s); history of short calls on that model: p50 2.3 s, p90 4.9 s. Default raised to 6000; only a chat's first message waits.
