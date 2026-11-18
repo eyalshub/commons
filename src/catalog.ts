@@ -129,6 +129,18 @@ export class Catalog {
     return undefined;
   }
 
+  /** The model takes image input, per a discovering provider's list; unknown (no discovery, not listed) → false. */
+  sees(model: string): boolean {
+    const { providers } = this.config;
+    return Object.keys(providers).some((p) => providers[p]!.discover && this.discovered?.find(p, model)?.vision === true);
+  }
+
+  /** The yaml models that take image input, for this format: those of `tier` first, then the rest, each in file order. */
+  seeing(format: Format, tier?: Tier): Resolved[] {
+    const all = this.candidates((m) => this.sees(m.name), format);
+    return [...all.filter((r) => r.entry?.tier === tier), ...all.filter((r) => r.entry?.tier !== tier)];
+  }
+
   /** A configured provider by name (the embedding provider is named, not resolved through a model). */
   provider(name: string): Provider | undefined {
     return this.config.providers[name];

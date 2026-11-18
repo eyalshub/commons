@@ -17,6 +17,7 @@ import { TOOLS_PREFIX, type Tools } from "./tools.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import type { RouteTier } from "./route-rules.ts";
 import { smartOn, smartRoute, type SmartState } from "./smart-route.ts";
+import { hasImage } from "./classify.ts";
 import { addRunPrice } from "./runs.ts";
 import { requestShape } from "./shape.ts";
 import { deltaOf, type TurnTracker } from "./turns.ts";
@@ -240,6 +241,11 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
           ({ resolved, switchedFrom } = smart);
           smartTier = smart.tier;
         } else ({ resolved, switchedFrom } = routeModel(deps.store.db, deps.catalog, { name: body.model, format, conversationId: identity.conversationId, now: at }));
+        // an image for a text-only pick (any router): this request goes to a vision model of the same tier; the binding stays
+        if (resolved && hasImage(body) && !deps.catalog.sees(resolved.model)) {
+          const sees = deps.catalog.seeing(format, smartTier ?? deps.catalog.aliasPick(AUTO_ALIAS))[0];
+          if (sees) [switchedFrom, resolved] = [resolved.model, { ...sees, requested: AUTO_ALIAS }];
+        }
       } catch (e) {
         if (e instanceof CatalogError) throw e;
         // fail open: a busy database must not cost the client its request; the stateless pick serves it

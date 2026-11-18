@@ -77,7 +77,7 @@ test("parseOpenRouter: the fixture gives 5 models (non-text output dropped); per
     "anthropic/claude-haiku-5.5:batch",
   ]);
   const [argon, free, summarize, minimax, batch] = models;
-  expect(argon).toEqual({ id: "google/gemini-4-argon", price: { in: 2, out: 10, cache_read: 0.1, cache_write: 0.1875 }, context: 1048576, tools: true });
+  expect(argon).toEqual({ id: "google/gemini-4-argon", price: { in: 2, out: 10, cache_read: 0.1, cache_write: 0.1875 }, context: 1048576, tools: true, vision: true });
   expect(free!.price).toEqual({ in: 0, out: 0 });
   expect(summarize).toMatchObject({ price: { in: 0.04, out: 0 }, tools: false });
   expect(minimax!.price).toEqual({ in: 0.15, cache_read: 0.015 });
@@ -221,4 +221,9 @@ test("refresh of a provider not in the config or without discover: true fetches 
   await d.refresh("nope");
   expect(calls).toEqual([]);
   expect(events).toEqual([]);
+});
+
+test("parseOpenRouter: input_modalities with image → vision: true; without it the key is absent", () => {
+  const models = parseOpenRouter({ data: [{ id: "a/sees", architecture: { input_modalities: ["text", "image"] } }, { id: "a/text", architecture: { input_modalities: ["text"] } }] });
+  expect(models.map((m) => m.vision)).toEqual([true, undefined]);
 });

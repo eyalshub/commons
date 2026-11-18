@@ -1260,3 +1260,21 @@ test("a fallback on a chat-profile request with a memory block: both upstream bo
   const [l] = cost.lines; // B's $1 per million on every token, not A's $1000
   expect(l).toMatchObject({ model: "gpt-b", computed: expect.closeTo((l!.usage.input! + l!.usage.output!) / 1e6, 12) });
 });
+
+test("commons-auto with an image part bound to a text-only model: that request goes to the tier's vision model (switched_from the bound one); a text request keeps the binding; a named model is never swapped", async () => {
+  await c.close();
+  const list = [{ id: "or-text", price: {}, context: null, tools: true }, { id: "or-sees", price: {}, context: null, tools: true, vision: true }];
+  c = await startOr({
+    models: [{ name: "or-text", provider: "openrouter", tier: "balanced" }, { name: "or-sees", provider: "openrouter", tier: "balanced" }],
+    aliases: { "commons-auto": { pick: "balanced" } },
+    discovered: { models: () => list, find: (_p, id) => list.find((m) => m.id === id) },
+  });
+  const image = [{ type: "text", text: "what is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }];
+  const send = (model: string, ...messages: Obj[]) => post("/v1/chat/completions", JSON.stringify({ model, stream: false, messages })).then((r) => r.text());
+  const hi = { role: "user", content: "hi" };
+  await send("commons-auto", hi);
+  await send("commons-auto", hi, { role: "assistant", content: "hello" }, { role: "user", content: image }); // the UI resends the history: same chat
+  await send("or-text", { role: "user", content: image });
+  expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-text", "or-sees", "or-text"]);
+  expect(rows().map((r) => r.switched_from)).toEqual([null, "or-text", null]);
+});

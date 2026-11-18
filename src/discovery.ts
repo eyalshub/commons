@@ -5,7 +5,7 @@ import type { Config, Price } from "./config.ts";
 import type { EventInput } from "./events.ts";
 
 /** One model of a provider's published list; `price` in USD per million tokens, a field absent when the provider gives none. */
-export type DiscoveredModel = { id: string; price: Price; context: number | null; tools: boolean };
+export type DiscoveredModel = { id: string; price: Price; context: number | null; tools: boolean; vision?: boolean }; // vision: takes image input
 export const FETCH_TIMEOUT_MS = 10_000;
 const MAX_TIMER_MS = 2 ** 31 - 1; // setInterval treats a larger delay as 1 ms
 
@@ -25,8 +25,10 @@ export function parseOpenRouter(json: unknown): DiscoveredModel[] {
   const out: DiscoveredModel[] = [];
   for (const m of data as Obj[]) {
     if (typeof m?.id !== "string" || !m.id) continue;
-    const modalities = (m.architecture as Obj | undefined)?.output_modalities;
+    const arch = m.architecture as Obj | undefined;
+    const modalities = arch?.output_modalities;
     if (Array.isArray(modalities) && !modalities.includes("text")) continue;
+    const inputs = arch?.input_modalities;
     const pricing = (m.pricing ?? {}) as Obj;
     const price: Price = {};
     for (const [from, to] of PRICE_FIELDS) {
@@ -40,6 +42,7 @@ export function parseOpenRouter(json: unknown): DiscoveredModel[] {
       price,
       context: typeof m.context_length === "number" ? m.context_length : null,
       tools: Array.isArray(params) && params.includes("tools"),
+      ...(Array.isArray(inputs) && inputs.includes("image") ? { vision: true } : {}),
     });
   }
   return out;
@@ -59,6 +62,7 @@ const cacheSchema = z.object({
       price: z.object({ in: z.number(), out: z.number(), cache_read: z.number(), cache_write: z.number() }).partial(),
       context: z.number().nullable(),
       tools: z.boolean(),
+      vision: z.boolean().optional(), // absent in caches written before it: read as no image input until the next refresh
     }),
   ),
 });

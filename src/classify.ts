@@ -91,6 +91,12 @@ export function routeText(body: Record<string, unknown>): { text: string; hasDoc
   return { text, hasDocument };
 }
 
+/** Any message carries an image part (OpenAI `image_url`, Anthropic `image`): a chat UI resends the history, so the whole request needs image input. */
+export function hasImage(body: Record<string, unknown>): boolean {
+  const msgs = (body.messages as Msg[] | undefined) ?? [];
+  return msgs.some((m) => Array.isArray(m?.content) && (m.content as { type?: string }[]).some((p) => p?.type === "image_url" || p?.type === "image"));
+}
+
 /** The previous person text (the user message before the newest one), for the regenerate check. */
 export function previousText(body: Record<string, unknown>): string | undefined {
   const users = ((body.messages as Msg[] | undefined) ?? []).filter((m) => m?.role === "user");
