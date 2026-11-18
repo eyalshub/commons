@@ -1,5 +1,6 @@
-import { expect, test } from "vitest";
-import { CLASSIFIER_SYSTEM, classifyLadder, LADDER_PROMPT_VERSION, parseLadder, parseTier, routeText } from "../src/classify.ts";
+import { expect, test, vi } from "vitest";
+import { CLASSIFIER_SYSTEM, classifyLadder, LADDER_PROMPT_VERSION, LADDER_SYSTEM, parseLadder, parseTier, routeText } from "../src/classify.ts";
+import { rungOf } from "../src/smart-route.ts";
 import type { OwnCallDeps } from "../src/llm.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
@@ -253,6 +254,172 @@ test("a resend while the first answer is still running (a client retry) is not a
     await Promise.all([first, chat([u("LAGANS hello")])]);
     expect(decisions().map((d) => d.decided_by)).toEqual(["model"]);
     expect(c.events().filter((e) => e.code === "route.signal")).toEqual([]);
+  } finally {
+    await c.close();
+  }
+});
+
+// Routing ladder (Task 5). The ladder classifier answers "@family/score/confidence …" literally; any other text is unreadable (rules decide).
+// Math.random is spied: the server passes no deps.random, and decideLadder draws with `deps.random ?? Math.random` at call time.
+const LADDER: Config["routing"] = { ...SMART, classifier: "cls", ladder: true };
+const L = (name: string, family: ModelEntry["family"], rung: ModelEntry["rung"], provider = "openai"): ModelEntry => ({ name, provider, tier: "deep", family, rung });
+const LADDER_MODELS: ModelEntry[] = [
+  { name: "cls", provider: "openai", tier: "fast" }, { name: "m-bal", provider: "openai", tier: "balanced" },
+  L("a1", "chat", 1), L("a2", "chat", 1), L("s1", "chat", 3), L("c1", "code", 1), L("d1", "deep", 3),
+];
+const ladderReply = (b: Obj) => {
+  if (b.messages?.[0]?.content !== LADDER_SYSTEM) return String(b.messages?.at(-1)?.content ?? "").startsWith("LAGANS") ? { delayMs: 600 } : undefined;
+  const m = /^@(\w+)\/(\d)\/([\d.]+)/.exec(b.messages[1].content);
+  return { content: [{ role: "assistant", content: m ? `{"family":"${m[1]}","complexity":${m[2]},"confidence":${m[3]},"reason":"test"}` : "no idea" }] };
+};
+async function ladder(draw: number, routing: Config["routing"] = LADDER, models: ModelEntry[] = LADDER_MODELS) {
+  const spy = vi.spyOn(Math, "random").mockReturnValue(draw);
+  const c = await startCommons([ANSWER], { clients: CLIENTS, models, aliases: { "commons-auto": { pick: "balanced" } }, routing, reply: ladderReply });
+  const chat = async (messages: Obj[]) => {
+    const r = await fetch(`${c.base}/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ model: "commons-auto", messages, stream: false }) });
+    await r.text();
+    return r.status;
+  };
+  const served = () => (c.db.prepare("select served_model from requests where origin = 'client' order by rowid").all() as Obj[]).map((r) => r.served_model);
+  const rows = () => c.db.prepare("select tier, model, decided_by, family, score, rung, pool, pick, classifier_model, classifier_prompt from route_decisions order by rowid").all() as Obj[];
+  const classifierCalls = () => c.mock.calls.filter((x) => (x.body as Obj).messages?.[0]?.content === LADDER_SYSTEM).length;
+  const signals = () => c.events().filter((e) => e.code === "route.signal").map((e) => JSON.parse(e.json));
+  return { c, chat, served, rows, classifierCalls, signals, close: async () => { spy.mockRestore(); await c.close(); } };
+}
+
+test("rungOf: 1-2 → 1, 3-4 → 2, 5 → 3; deep → 3; low or missing confidence → +1, capped at 3", () => {
+  expect([1, 2, 3, 4, 5].map((s) => rungOf("chat", s, 0.9, 0.7))).toEqual([1, 1, 2, 2, 3]);
+  expect([1, 5].map((s) => rungOf("deep", s, 0.9, 0.7))).toEqual([3, 3]);
+  expect([1, 3, 5].map((s) => rungOf("code", s, 0.5, 0.7))).toEqual([2, 3, 3]);
+  expect(rungOf("chat", 1, null, 0.7)).toBe(2);
+  expect(rungOf("chat", 1, 0.7, 0.7)).toBe(1);
+});
+
+test("ladder: score 1 picks randomly in chat rung 1", async () => {
+  const t = await ladder(0.6);
+  try {
+    expect(await t.chat([u("@chat/1/0.9 hi")])).toBe(200);
+    expect(t.served()).toEqual(["a2"]);
+    expect(t.rows()).toEqual([{ tier: "fast", model: "a2", decided_by: "model", family: "chat", score: 1, rung: 1, pool: '["a1","a2"]', pick: "random", classifier_model: "cls", classifier_prompt: LADDER_PROMPT_VERSION }]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: empty rung steps up", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@chat/3/0.9 explain this")]);
+    expect(t.rows().map((r) => [r.model, r.rung, r.pick, r.tier])).toEqual([["s1", 3, "stepped_up", "deep"]]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: low confidence adds a rung", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@chat/2/0.5 unsure")]);
+    expect(t.rows().map((r) => [r.model, r.score, r.rung, r.pick])).toEqual([["s1", 2, 3, "stepped_up"]]); // rung 1 + 1 = 2, empty → 3
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: deep always rung 3", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@deep/1/0.9 think")]);
+    expect(t.rows().map((r) => [r.model, r.family, r.score, r.rung, r.pick, r.tier])).toEqual([["d1", "deep", 1, 3, "only", "deep"]]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: classifier null → rules mapping; code rungs 2 and 3 empty → today's M11 pick, no ladder row", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("fix this bug")]);
+    expect(t.classifierCalls()).toBe(1);
+    expect(t.c.logs.map((l) => l.code)).toContain("route.classifier_failed");
+    expect(t.served()).toEqual(["m-bal"]);
+    expect(t.rows()).toEqual([]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: no candidate for the format falls back to M11 (Review Focus 1)", async () => {
+  const anthropicOnly = LADDER_MODELS.map((m) => (m.family ? { ...m, provider: "anthropic" } : m));
+  const t = await ladder(0, LADDER, anthropicOnly);
+  try {
+    await t.chat([u("@chat/1/0.9 hi")]);
+    expect(t.served()).toEqual(["m-bal"]); // route(): the alias pick for an openai client
+    expect(t.rows()).toEqual([]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: correction upgrades one rung", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@chat/1/0.9 hello")]);
+    await t.chat([u("@chat/1/0.9 hello"), a("hi"), u("wrong")]);
+    await t.chat([u("@chat/1/0.9 hello"), a("hi"), u("wrong"), a("sorry"), u("wrong")]);
+    expect(t.served()).toEqual(["a1", "s1", "s1"]);
+    expect(t.rows().map((r) => [r.model, r.decided_by, r.family, r.rung, r.pick, r.score])).toEqual([["a1", "model", "chat", 1, "random", 1], ["s1", "signal", "chat", 3, "stepped_up", null]]);
+    expect(t.signals().map((s) => s.upgraded)).toEqual([true, false]);
+    expect(t.classifierCalls()).toBe(1);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: cap binds chat rung 1 even for deep text", async () => {
+  const t = await ladder(0.6, { ...LADDER, daily_cap_usd: 0 });
+  try {
+    await t.chat([u("analyze and compare these designs")]);
+    expect(t.classifierCalls()).toBe(0);
+    expect(t.rows().map((r) => [r.model, r.decided_by, r.family, r.rung, r.score])).toEqual([["a2", "cap", "chat", 1, null]]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: rules upgrade only upward", async () => {
+  const t = await ladder(0, LADDER, [...LADDER_MODELS, L("c2", "code", 2)]);
+  try {
+    await t.chat([u("@chat/1/0.9 hi there")]);
+    await t.chat([u("@chat/1/0.9 hi there"), a("hello"), u("fix this bug")]); // rules: code → code/2, 2 > 1
+    await t.chat([u("@chat/5/0.9 big question")]);
+    await t.chat([u("@chat/5/0.9 big question"), a("answer"), u("hi")]); // rules: fast → chat/1, not above 3
+    expect(t.served()).toEqual(["a1", "c2", "s1", "s1"]);
+    expect(t.rows().map((r) => [r.model, r.decided_by, r.family, r.rung, r.tier])).toEqual([["a1", "model", "chat", 1, "fast"], ["c2", "upgrade", "code", 2, "code"], ["s1", "model", "chat", 3, "deep"]]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder: upgrade with no model above stays", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@code/1/0.9 rename a var")]);
+    await t.chat([u("@code/1/0.9 rename a var"), a("done"), u("wrong")]);
+    expect(t.served()).toEqual(["c1", "c1"]);
+    expect(t.rows().map((r) => r.model)).toEqual(["c1"]);
+    expect(t.signals()).toEqual([{ kind: "correction", bound_tier: "fast", upgraded: false }]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("ladder off: M11 unchanged", async () => {
+  const { c, chat, served } = await setup({ ...SMART, ladder: false });
+  try {
+    await chat([u("DEEP plan my move abroad")]);
+    expect(served()).toEqual(["m-deep"]);
+    expect(c.db.prepare("select tier, family, rung, pick from route_decisions").all()).toEqual([{ tier: "deep", family: null, rung: null, pick: null }]);
   } finally {
     await c.close();
   }

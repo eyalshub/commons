@@ -62,3 +62,8 @@ Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 recor
 ## M11 additions
 
 `recordDecision(db, d)` and `latestDecision(db, conversationId)` over `route_decisions` (schema 5). `route()` is unchanged; for `commons-auto` chats with `routing.smart` the server calls `smartRoute` (smart-route.md), which decides the tier and binds through the same `bind()` compare-and-set, falling back to `route()` on any error.
+
+## Routing ladder additions (Task 5, 2026-11-18)
+
+- `RouteDecision` gains optional `family?: Family; score?: number | null; rung?: Rung; pool?: string[]; pick?: "random" | "only" | "stepped_up"; classifierModel?: string; classifierPrompt?: string` (§6.2). `recordDecision` writes them into the schema 6 columns (`pool` as a JSON array, every absent field NULL, so an M11 decision writes exactly what it did before). `latestDecision` reads them back: a row with `rung` NULL (M11) returns the M11 shape with no ladder keys; a ladder row returns all of them (`classifierModel` / `classifierPrompt` only when set; `score` null on cap, rules and upgrade rows). Test: `test/router.test.ts` "recordDecision round-trips ladder fields".
+- Smart-route reads `latestDecision(...).rung` to tell a ladder binding from an M11 one (smart-route.md).

@@ -2,7 +2,7 @@ import { test, expect } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { AUTO_ALIAS, BINDING_TTL_MS, bind, route } from "../src/router.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, recordDecision, route } from "../src/router.ts";
 
 const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
 const OPUS: ModelEntry = { name: "claude-opus-5", provider: "anthropic", tier: "balanced" };
@@ -101,4 +101,15 @@ test("an anthropic client on a conversation bound to an openai-kind model keeps 
   const r = route(db, cat, auto(later(1000)));
   expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "gpt-5", providerName: "openai", source: "alias" }, switchedFrom: null });
   expect(binding()).toEqual({ bound_model: "gpt-5", bound_at: later(1000) });
+});
+
+test("recordDecision round-trips ladder fields; an M11 decision reads back without them", () => {
+  const { db } = setup();
+  recordDecision(db, { conversationId: "cv_1", at: T0, tier: "fast", model: "m11", decidedBy: "model", reason: "r", confidence: 0.9 });
+  expect(latestDecision(db, "cv_1")).toEqual({ id: expect.any(String), conversationId: "cv_1", at: T0, tier: "fast", model: "m11", decidedBy: "model", reason: "r", confidence: 0.9 });
+  const d = { conversationId: "cv_1", at: later(1), tier: "balanced" as const, model: "a2", decidedBy: "model" as const, reason: "r", confidence: 0.8, classifierRequestId: "rq_1",
+    family: "chat" as const, score: 3, rung: 2 as const, pool: ["a1", "a2"], pick: "random" as const, classifierModel: "cls", classifierPrompt: "0cd38e39" };
+  recordDecision(db, d);
+  expect(latestDecision(db, "cv_1")).toEqual({ id: expect.any(String), ...d });
+  expect(db.prepare("select pool from route_decisions where model = 'a2'").get()).toEqual({ pool: '["a1","a2"]' });
 });

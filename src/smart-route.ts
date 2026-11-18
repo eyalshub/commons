@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Catalog, Format, Resolved } from "./catalog.ts";
-import { classify, routeText } from "./classify.ts";
-import type { Config } from "./config.ts";
+import { classify, classifyLadder, LADDER_PROMPT_VERSION, routeText } from "./classify.ts";
+import type { Config, Family, Rung } from "./config.ts";
 import { spentTodayAll } from "./dashboard/spend.ts";
 import type { EventInput } from "./events.ts";
 import type { OwnCallDeps } from "./llm.ts";
 import type { TypedError } from "./record.ts";
-import { correctionOf, nextStronger, rulesTier, stronger, type RouteTier } from "./route-rules.ts";
+import { correctionOf, ladderOfTier, nextStronger, rulesTier, stronger, type RouteTier } from "./route-rules.ts";
 import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, recordDecision, route, type RouteDecision, type Routed } from "./router.ts";
 import { todayIn } from "./time.ts";
 import type { Delta } from "./turns.ts";
@@ -24,8 +24,16 @@ import type { Delta } from "./turns.ts";
  *
  * Side calls (title, tags, follow-ups) never decide and never bind. Over `daily_cap_usd`: new chats bind fast, no upgrades.
  * Any throw → `route.smart_failed` and today's `route()` (fail open, §5.6).
+ *
+ * Routing ladder (`routing.ladder: true`, §5.3–§5.4), same states, a (family, rung) instead of a tier:
+ *
+ *   UNBOUND ──first message──▶ BOUND(family, rung)    cap ? chat/1 : classifier family + rungOf(score, confidence) ?? ladderOfTier(rules);
+ *                                                      an empty rung steps up to 3; a uniform random model of that pool; all empty → today's route(), no row
+ *   BOUND ──new person turn──▶ UPGRADED               once: a signal → rung + 1 in the family, else the rules' (family, rung) when its rung is higher;
+ *                                                      no model at or above the target → stays (the signal event says upgraded: false)
+ *   A live binding whose latest decision has no rung (an M11 row) keeps the M11 logic above.
  */
-export type SmartRouted = Routed & { tier?: RouteTier };
+export type SmartRouted = Routed & { tier?: RouteTier; rung?: Rung; family?: Family };
 export type SmartState = { lastText: Map<string, string>; capDay?: string }; // shortcut: regenerate detection is per process; a restart misses one signal
 export type SmartDeps = {
   db: DatabaseSync; catalog: Catalog; config: Config; own: OwnCallDeps; state: SmartState;
@@ -64,6 +72,11 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
   const prevHash = seen.get(conversationId);
   const hash = text === undefined ? undefined : createHash("sha256").update(text.trim()).digest("hex");
   if (hash) seen.set(conversationId, hash);
+
+  if (routing.ladder) {
+    const laddered = await decideLadder(deps, req, row, live, { text, repeat: !!hash && prevHash === hash, capped });
+    if (laddered) return laddered; // undefined: a chat bound by M11 or by the alias pick keeps the M11 logic below
+  }
 
   if (live) {
     const last = latestDecision(db, conversationId);
@@ -122,6 +135,107 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
     return { resolved: { ...catalog.resolve(won, format), requested: AUTO_ALIAS, source: "alias" }, switchedFrom: null, ...(winner ? { tier: winner.tier } : {}) };
   }
   return { resolved: target, switchedFrom: row.bound_model && row.bound_model !== target.model ? row.bound_model : null, tier: d.tier };
+}
+
+/** Routing ladder §5.3.2: deep → 3; else 1–2 → 1, 3–4 → 2, 5 → 3; then +1 (capped at 3) when confidence is missing or below `min`. */
+export function rungOf(family: Family, score: number, confidence: number | null, min: number): Rung {
+  if (family === "deep") return 3;
+  const rung = score <= 2 ? 1 : score <= 4 ? 2 : 3;
+  return (confidence === null || confidence < min ? Math.min(rung + 1, 3) : rung) as Rung;
+}
+
+/** Routing ladder §5.3.3: the family's models on the first non-empty rung from `rung` up to 3, for this format; an empty pool when none. */
+export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format: Format): { pool: Resolved[]; rung: Rung; stepped: boolean } {
+  for (let r = rung; r <= 3; r++) {
+    const pool = catalog.onRung(family, r as Rung, format);
+    if (pool.length) return { pool, rung: r as Rung, stepped: r !== rung };
+  }
+  return { pool: [], rung, stepped: false };
+}
+
+/** §6.2: the nearest M11 tier, still written so the M11 tables and the fallback tier keep working. */
+const tierOf = (family: Family, rung: Rung): RouteTier => (rung === 1 ? "fast" : rung === 2 ? (family === "code" ? "code" : "balanced") : "deep");
+
+type Ladder = { family: Family; rung: Rung };
+type Turn = { text: string | undefined; repeat: boolean; capped: () => boolean };
+
+/**
+ * The ladder's decision for a new or live chat (§5.3–§5.4). Undefined hands the request back to the M11 path: a live binding whose latest decision
+ * is not a ladder one (bound by M11, or by the alias pick). An empty pool on a first message → today's route() and no decision row.
+ */
+async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: string | null }, live: boolean, turn: Turn): Promise<SmartRouted | undefined> {
+  const { db, catalog, config } = deps;
+  const { format, conversationId, now } = req;
+  const routing = config.routing;
+  const draw = deps.random ?? Math.random;
+  const pickIn = (to: Ladder) => {
+    const p = ladderPool(catalog, to.family, to.rung, format);
+    if (!p.pool.length) return undefined;
+    const model = p.pool[Math.floor(draw() * p.pool.length)]!;
+    return { model, rung: p.rung, names: p.pool.map((r) => r.model), how: p.stepped ? ("stepped_up" as const) : p.pool.length === 1 ? ("only" as const) : ("random" as const) };
+  };
+
+  if (live) {
+    const last = latestDecision(db, conversationId);
+    if (!last || last.model !== row.bound_model || last.rung === undefined || !last.family) return undefined;
+    const kept = route(db, catalog, { name: AUTO_ALIAS, format, conversationId, now }); // slides the binding
+    const here = { tier: last.tier, family: last.family, rung: last.rung };
+    const text = turn.text;
+    if (text === undefined) return { ...kept, ...here }; // a tool loop or continuation: not a new person turn
+    const signal = routing.signals !== false ? (turn.repeat && answered(db, conversationId, now) ? "regenerate" : (correctionOf(text) && `correction: ${correctionOf(text)}`)) : undefined;
+    const upgraded = last.decidedBy === "upgrade" || last.decidedBy === "signal";
+    // BOUND → UPGRADED, once and only upward: a signal → rung + 1 in the family; else the rules' (family, rung) when that rung is higher
+    let to: (Ladder & { by: "signal" | "upgrade"; reason: string }) | undefined;
+    if (!upgraded && signal) {
+      if (last.rung < 3) to = { family: last.family, rung: (last.rung + 1) as Rung, by: "signal", reason: signal };
+    } else if (!upgraded) {
+      const r = rulesTier(text, routeText(req.body).hasDocument);
+      const l = ladderOfTier(r.tier);
+      if (l.rung > last.rung) to = { ...l, by: "upgrade", reason: r.reason };
+    }
+    const target = to && pickIn(to);
+    const d: RouteDecision | undefined = to && target && !turn.capped()
+      ? { conversationId, at: now, tier: tierOf(to.family, target.rung), model: target.model.model, decidedBy: to.by, reason: to.reason, family: to.family, score: null, rung: target.rung, pool: target.names, pick: target.how }
+      : undefined;
+    const moved = !!d && commit(db, row.bound_model, d) === d.model;
+    // every signal is an event, upgraded or not (Amendment A §10.3), same shape as M11
+    if (signal) deps.event?.({ kind: "route", code: "route.signal", conversationId, json: { kind: signal.startsWith("correction") ? "correction" : "regenerate", bound_tier: last.tier, upgraded: moved } });
+    return moved ? { resolved: target!.model, switchedFrom: row.bound_model, tier: d!.tier, family: d!.family, rung: d!.rung } : { ...kept, ...here };
+  }
+
+  // UNBOUND → BOUND
+  const { text: newest, hasDocument } = routeText(req.body);
+  let at: Ladder & Pick<RouteDecision, "decidedBy" | "reason" | "confidence" | "classifierRequestId" | "classifierModel" | "classifierPrompt" | "score">;
+  if (turn.capped()) {
+    at = { family: "chat", rung: 1, decidedBy: "cap", reason: `over daily_cap_usd ${routing.daily_cap_usd}`, score: null }; // never the rules' family: deep is rung 3 only
+    const day = todayIn(config.timezone, new Date(now));
+    if (deps.state.capDay !== day) {
+      deps.state.capDay = day;
+      deps.event?.({ kind: "route", code: "route.cap_reached", conversationId, json: { cap_usd: routing.daily_cap_usd } });
+    }
+  } else {
+    const c = await classifyLadder(deps.own, routing, newest);
+    if (c) {
+      const min = routing.min_confidence ?? 0.7;
+      const low = c.family !== "deep" && (c.confidence === null || c.confidence < min);
+      at = { family: c.family, rung: rungOf(c.family, c.score, c.confidence, min), decidedBy: "model", reason: low ? `low confidence (${c.confidence ?? "none"}): ${c.reason}` : c.reason,
+        confidence: c.confidence, score: c.score, classifierRequestId: c.requestId, classifierModel: routing.classifier ?? "deepseek/deepseek-v4-flash", classifierPrompt: LADDER_PROMPT_VERSION };
+    } else {
+      deps.log({ code: "route.classifier_failed", owner: "commons", retry: "never", message: `classifier ${routing.classifier} gave no family or score; rules decided` });
+      const r = rulesTier(newest, hasDocument);
+      at = { ...ladderOfTier(r.tier), decidedBy: "rules", reason: r.reason, score: null };
+    }
+  }
+  const target = pickIn(at);
+  if (!target) return today(deps, req); // no model of the family on or above that rung for this format: today's pick, no decision row (Review Focus 1)
+  const d: RouteDecision = { ...at, conversationId, at: now, tier: tierOf(at.family, target.rung), model: target.model.model, rung: target.rung, pool: target.names, pick: target.how };
+  const won = commit(db, row.bound_model, d);
+  if (won !== d.model) {
+    // a parallel first request bound first: keep its model and its decision
+    const winner = latestDecision(db, conversationId);
+    return { resolved: { ...catalog.resolve(won, format), requested: AUTO_ALIAS, source: "alias" }, switchedFrom: null, ...(winner ? { tier: winner.tier, ...(winner.rung ? { rung: winner.rung, family: winner.family } : {}) } : {}) };
+  }
+  return { resolved: target.model, switchedFrom: row.bound_model && row.bound_model !== d.model ? row.bound_model : null, tier: d.tier, family: at.family, rung: target.rung };
 }
 
 /**
