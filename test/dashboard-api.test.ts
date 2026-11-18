@@ -545,3 +545,27 @@ test("inbox: oversized_tool_results and searches_per_turn_p95 breaches are liste
   const names = ((await c.api("/inbox")).body.threshold_breaches as Obj[]).map((b) => b.name);
   expect(names).toEqual(expect.arrayContaining(["oversized_tool_results", "searches_per_turn_p95"]));
 });
+
+test("GET /routing returns all sections", async () => {
+  const c = await start();
+  const empty = (await c.api("/routing?range=7d")).body;
+  expect(empty).toMatchObject({ savings: expect.objectContaining({ tiers: expect.any(Object) }), cap: expect.objectContaining({ cap_usd: null }), ladder: [], classifier: [], agreement: null, recent: [] });
+  const at = new Date().toISOString();
+  c.db.prepare("insert into route_decisions(id, conversation_id, at, tier, model, decided_by, reason, family, score, rung, pool, pick, classifier_model, classifier_prompt) values ('rd_l', 'cv_seed_1', ?, 'fast', 'a1', 'model', 'r', 'chat', 1, 1, ?, 'random', 'cls', 'v1')").run(at, JSON.stringify(["a1", "a2"]));
+  const outcome = c.db.prepare("insert into route_outcomes(id, conversation_id, decision_id, at, source, model_graded, task, label_ok) values (?, 'cv_seed_1', 'rd_l', ?, ?, 'a1', 'done', 1)");
+  outcome.run("ro_r", at, "reflection");
+  outcome.run("ro_j", at, "judge");
+  const r = await c.api("/routing?range=7d");
+  expect(r.status).toBe(200);
+  expect(r.body.ladder).toEqual([expect.objectContaining({ family: "chat", rung: 1, model: "a1", conversations: 1 })]);
+  expect(r.body.classifier).toEqual([expect.objectContaining({ classifierModel: "cls", classifierPrompt: "v1", decisions: 1 })]);
+  expect(r.body.agreement).toEqual({ conversations: 1, agreeTask: 1, agreeLabel: 1 });
+  expect(r.body.recent).toEqual([{ at, conversationId: "cv_seed_1", family: "chat", score: 1, rung: 1, poolSize: 2, model: "a1", pick: "random", decidedBy: "model", latestTask: "done" }]);
+});
+
+test("GET /cost has saved_usd and no routing object", async () => {
+  const c = await start();
+  const body = (await c.api("/cost?range=7d")).body;
+  expect(body).toHaveProperty("saved_usd");
+  expect(body).not.toHaveProperty("routing");
+});

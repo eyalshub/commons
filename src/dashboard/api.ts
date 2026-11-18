@@ -8,7 +8,7 @@ import { metric, METRICS, share, splitPairs, toolsReport } from "./metrics.ts";
 import { contextDeps, embedParts, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
-import { baselineModel, routeSavings } from "./routing.ts";
+import { baselineModel, classifierTable, graderAgreement, hasLadder, ladderTable, recentDecisions, routeSavings } from "./routing.ts";
 import { addDays, dayStart, spentTodayAll } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
@@ -156,11 +156,24 @@ export function readRoutes(deps: DashboardDeps): Route[] {
     get("/cost", (_, query) => {
       const p = parse(z.object({ range, tz, group: z.enum(["day", "model", "provider", "profile", "project", "purpose"]).default("day") }), query);
       const w = q.rangeWindow(p.range, p.tz);
+      // routing ladder §6.6: the routing detail lives on /routing; Cost keeps one linked line
+      return { ...q.cost(db(), w, p.group), saved_usd: routeSavings(db(), w, baselineModel(deps.config, deps.catalog)).saved_usd };
+    }),
+    get("/routing", (_, query) => {
+      const p = parse(z.object({ range, tz }), query);
+      const w = q.rangeWindow(p.range, p.tz);
       const cap = deps.config.routing.daily_cap_usd ?? null;
       const spent = cap === null ? 0 : spentTodayAll(db(), deps.config.timezone);
-      // M11 §6.5: savings against the baseline, regret, the routing cap
-      const routing = { ...routeSavings(db(), w, baselineModel(deps.config, deps.catalog)), cap: { cap_usd: cap, spent_today_usd: spent, over: cap !== null && spent >= cap } };
-      return { ...q.cost(db(), w, p.group), routing };
+      const ladder = hasLadder(db());
+      return {
+        // M11 §6.5 savings and cap; once ladder rows exist its tier/regret groups leave ladder chats to the ladder table
+        savings: routeSavings(db(), w, baselineModel(deps.config, deps.catalog), ladder),
+        cap: { cap_usd: cap, spent_today_usd: spent, over: cap !== null && spent >= cap },
+        ladder: ladder ? ladderTable(db(), w, deps.config.routing.lambda ?? 10) : [],
+        classifier: ladder ? classifierTable(db(), w) : [],
+        agreement: ladder ? graderAgreement(db(), w) : null,
+        recent: ladder ? recentDecisions(db()) : [],
+      };
     }),
     get("/models", (_, query) => {
       const p = parse(z.object({ range: z.enum(["1d", "7d", "30d"]).default("30d"), tz }), query);

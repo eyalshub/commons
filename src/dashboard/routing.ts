@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Catalog } from "../catalog.ts";
-import type { Config } from "../config.ts";
+import type { Config, Family, Rung } from "../config.ts";
 import { priceRequests, type PricedRow } from "../cost.ts";
 import type { RouteTier } from "../route-rules.ts";
 import { AUTO_ALIAS } from "../router.ts";
@@ -39,16 +39,18 @@ export function snapshotRoutingPrices(db: DatabaseSync, runId: string, config: C
  * saved = baseline − actual − overhead (the classifier calls); baseline = the same usage at the baseline's snapshot price (provider-reported cost ignored).
  * Regret per first tier: the share of conversations that later had a route.signal event or an upgrade/signal decision.
  */
-export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefined) {
+export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefined, excludeLadder = false) {
   const decisions = db
-    .prepare("select conversation_id, at, tier, model, decided_by, reason from route_decisions where at < ? order by at, rowid")
-    .all(w.toIso) as { conversation_id: string; at: string; tier: RouteTier; model: string; decided_by: Decider; reason: string }[];
-  const firstOf = new Map<string, { at: string; tier: RouteTier; model: string; by: Decider; explored: boolean; later: boolean }>();
+    .prepare("select conversation_id, at, tier, model, decided_by, reason, rung from route_decisions where at < ? order by at, rowid")
+    .all(w.toIso) as { conversation_id: string; at: string; tier: RouteTier; model: string; decided_by: Decider; reason: string; rung: number | null }[];
+  const firstOf = new Map<string, { at: string; tier: RouteTier; model: string; by: Decider; explored: boolean; later: boolean; ladder: boolean }>();
   for (const d of decisions) {
     const f = firstOf.get(d.conversation_id);
-    if (!f) firstOf.set(d.conversation_id, { at: d.at, tier: d.tier, model: d.model, by: d.decided_by, explored: d.reason.startsWith("explore;"), later: false });
+    if (!f) firstOf.set(d.conversation_id, { at: d.at, tier: d.tier, model: d.model, by: d.decided_by, explored: d.reason.startsWith("explore;"), later: false, ladder: d.rung !== null });
     else if (d.decided_by === "upgrade" || d.decided_by === "signal") f.later = true;
   }
+  // routing ladder §6.6: with excludeLadder the M11 tier, decider, regret and model groups leave out chats a ladder decision started (they are in ladderTable)
+  const m11 = (conversationId: string) => !excludeLadder || !firstOf.get(conversationId)!.ladder;
   const signalled = new Set((db.prepare("select distinct conversation_id from events where code = 'route.signal' and at < ?").all(w.toIso) as { conversation_id: string }[]).map((r) => r.conversation_id));
 
   const rows = (db.prepare(`select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS} where r.at >= ? and r.at < ? and r.conversation_id in (select conversation_id from route_decisions)`).all(w.fromIso, w.toIso) as PricedRow[])
@@ -73,12 +75,12 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
     if (d.baseline_usd !== null) { const b = cost([asBaseline[i]!]); d.baseline_usd += b.agent + b.side; }
   });
 
-  const inWindow = [...firstOf].filter(([, f]) => f.at >= w.fromIso);
+  const inWindow = [...firstOf].filter(([id, f]) => f.at >= w.fromIso && m11(id));
   const tiers = Object.fromEntries(TIERS.map((t) => [t, { conversations: 0, actual_usd: 0 }])) as Record<RouteTier, { conversations: number; actual_usd: number }>;
   for (const [, f] of inWindow) tiers[f.tier].conversations++;
-  for (const r of client) tiers[firstOf.get(r.conversation_id)!.tier].actual_usd += actualOf([r]);
+  for (const r of client) if (m11(r.conversation_id)) tiers[firstOf.get(r.conversation_id)!.tier].actual_usd += actualOf([r]);
   const deciders = { model: 0, rules: 0, cap: 0, upgrade: 0, signal: 0 } as Record<Decider, number>;
-  for (const d of decisions) if (d.at >= w.fromIso) deciders[d.decided_by]++;
+  for (const d of decisions) if (d.at >= w.fromIso && m11(d.conversation_id)) deciders[d.decided_by]++;
   const regretOf = (pick: (f: { tier: RouteTier; model: string; by: Decider }) => string) => {
     const g = new Map<string, { n: number; regret: number }>();
     for (const [id, f] of inWindow) {
@@ -96,7 +98,7 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
     m.conversations++;
     if (f.explored) m.explored++;
   }
-  for (const r of client) { const m = models.get(firstOf.get(r.conversation_id)!.model); if (m) m.actual_usd += actualOf([r]); }
+  for (const r of client) { const m = m11(r.conversation_id) && models.get(firstOf.get(r.conversation_id)!.model); if (m) m.actual_usd += actualOf([r]); }
   const classifier_failures = (db.prepare("select count(*) as n from events where code = 'route.classifier_failed' and at >= ? and at < ?").get(w.fromIso, w.toIso) as { n: number }).n;
 
   return {
@@ -109,3 +111,123 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
     models: [...models.values()].sort((a, b) => b.conversations - a.conversations),
   };
 }
+
+// ---- Routing ladder §6.6: the Routing page's tables. They read route_decisions and route_outcomes only, never the catalog,
+// so a model removed from commons.yaml keeps its past rows (Review Focus 5).
+
+type LadderFirst = {
+  conversationId: string; at: string; family: Family; rung: Rung; model: string; reason: string;
+  classifierModel: string | null; classifierPrompt: string | null; escalated: boolean;
+};
+/** Each conversation's first decision when it has a rung and falls in the window; escalated = a later upgrade or signal decision. */
+function ladderFirsts(db: DatabaseSync, w: Win): LadderFirst[] {
+  const rows = db
+    .prepare("select conversation_id, at, model, decided_by, reason, family, rung, classifier_model, classifier_prompt from route_decisions where at < ? order by at, rowid")
+    .all(w.toIso) as { conversation_id: string; at: string; model: string; decided_by: Decider; reason: string; family: Family | null; rung: Rung | null; classifier_model: string | null; classifier_prompt: string | null }[];
+  const first = new Map<string, LadderFirst & { ladder: boolean }>();
+  for (const d of rows) {
+    const f = first.get(d.conversation_id);
+    if (!f) first.set(d.conversation_id, { conversationId: d.conversation_id, at: d.at, family: d.family!, rung: d.rung!, model: d.model, reason: d.reason, classifierModel: d.classifier_model, classifierPrompt: d.classifier_prompt, escalated: false, ladder: d.rung !== null });
+    else if (d.decided_by === "upgrade" || d.decided_by === "signal") f.escalated = true;
+  }
+  return [...first.values()].filter((f) => f.ladder && f.at >= w.fromIso);
+}
+
+type Graded = { task: string; label_ok: number | null };
+const latestOutcome = (db: DatabaseSync, source: "reflection" | "judge") => {
+  const q = db.prepare("select task, label_ok from route_outcomes where conversation_id = ? and source = ? order by at desc, rowid desc limit 1");
+  return (conversationId: string) => q.get(conversationId, source) as Graded | undefined;
+};
+const SUCCESS: Record<string, number> = { done: 1, partial: 0.5, failed: 0 }; // unclear: left out
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const FAMILIES: Family[] = ["chat", "code", "deep"];
+
+export type LadderRow = {
+  family: Family; rung: Rung; model: string; conversations: number; graded: number; success: number | null; judgeSuccess: number | null;
+  escalatedPct: number | null; costPerConv: number | null; tokensPerConv: number | null; score: number | null;
+};
+
+/**
+ * One row per first ladder decision's family × rung × model. Success: done 1, partial 0.5, failed 0 over the latest reflection row, unclear left out;
+ * an escalated chat is 0 for the model that started it (§5.4); judgeSuccess the same over the chats with a judge row. Cost and tokens: the chat's client rows from
+ * its first decision on; costPerConv null when any row has an unknown price. score = success − lambda × costPerConv. Under REGRET_MIN graded → null.
+ */
+export function ladderTable(db: DatabaseSync, w: Win, lambda: number): LadderRow[] {
+  const reflection = latestOutcome(db, "reflection");
+  const judge = latestOutcome(db, "judge");
+  const rowsOf = db.prepare(`select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS} where r.conversation_id = ? and r.origin = 'client' and r.at >= ? and r.at < ?`);
+  const groups = new Map<string, { first: LadderFirst; n: number; escalated: number; success: number[]; judged: number[]; usd: number; unknown: boolean; tokens: number }>();
+  for (const f of ladderFirsts(db, w)) {
+    const key = `${f.family}|${f.rung}|${f.model}`;
+    const g = groups.get(key) ?? groups.set(key, { first: f, n: 0, escalated: 0, success: [], judged: [], usd: 0, unknown: false, tokens: 0 }).get(key)!;
+    g.n++;
+    if (f.escalated) g.escalated++;
+    const valueOf = (o: Graded | undefined) => (f.escalated ? 0 : o ? SUCCESS[o.task] : undefined);
+    const r = valueOf(reflection(f.conversationId));
+    const jo = judge(f.conversationId);
+    const j = jo && valueOf(jo); // judge: only chats the judge graded, else every escalated chat would count as a judge 0
+    if (r !== undefined) g.success.push(r);
+    if (j !== undefined) g.judged.push(j);
+    const rows = rowsOf.all(f.conversationId, f.at, w.toIso) as PricedRow[];
+    const c = priceRequests(rows, SNAPSHOT_ONLY);
+    g.usd += c.agent + c.side;
+    if (c.lines.some((l) => l.unknown)) g.unknown = true;
+    for (const x of rows) g.tokens += (x.usage_input ?? 0) + (x.usage_output ?? 0) + (x.cache_read ?? 0) + (x.cache_write ?? 0);
+  }
+  return [...groups.values()]
+    .map(({ first, n, escalated, success, judged, usd, unknown, tokens }): LadderRow => {
+      const enough = success.length >= REGRET_MIN;
+      const s = enough ? mean(success) : null;
+      const costPerConv = unknown ? null : usd / n;
+      return {
+        family: first.family, rung: first.rung, model: first.model, conversations: n, graded: success.length, success: s, judgeSuccess: judged.length >= REGRET_MIN ? mean(judged) : null,
+        escalatedPct: escalated / n, costPerConv, tokensPerConv: tokens / n, score: s === null || costPerConv === null ? null : s - lambda * costPerConv,
+      };
+    })
+    .sort((a, b) => FAMILIES.indexOf(a.family) - FAMILIES.indexOf(b.family) || a.rung - b.rung || a.model.localeCompare(b.model));
+}
+
+/** The share of 1s among the non-null values; null when none. */
+const rate = (xs: (number | null | undefined)[]) => mean(xs.filter((x): x is number => x !== null && x !== undefined).map((x) => (x === 1 ? 1 : 0)));
+
+/** One row per classifier model × prompt version over first ladder decisions the classifier made. */
+export function classifierTable(db: DatabaseSync, w: Win) {
+  const reflection = latestOutcome(db, "reflection");
+  const judge = latestOutcome(db, "judge");
+  const groups = new Map<string, LadderFirst[]>();
+  for (const f of ladderFirsts(db, w)) {
+    if (!f.classifierModel) continue; // cap and rules decisions: no classifier to grade
+    const key = `${f.classifierModel}|${f.classifierPrompt ?? ""}`;
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push(f);
+  }
+  return [...groups.values()]
+    .map((fs) => ({
+      classifierModel: fs[0]!.classifierModel!, classifierPrompt: fs[0]!.classifierPrompt, decisions: fs.length,
+      labelOkReflection: rate(fs.map((f) => reflection(f.conversationId)?.label_ok)), labelOkJudge: rate(fs.map((f) => judge(f.conversationId)?.label_ok)),
+      steppedByConfidencePct: fs.filter((f) => f.reason.startsWith("low confidence (")).length / fs.length,
+    }))
+    .sort((a, b) => a.classifierModel.localeCompare(b.classifierModel) || (a.classifierPrompt ?? "").localeCompare(b.classifierPrompt ?? ""));
+}
+
+/** Over ladder chats with both a reflection and a judge row: the share whose latest rows agree on task, and on label_ok. */
+export function graderAgreement(db: DatabaseSync, w: Win): { conversations: number; agreeTask: number | null; agreeLabel: number | null } {
+  const reflection = latestOutcome(db, "reflection");
+  const judge = latestOutcome(db, "judge");
+  const pairs = ladderFirsts(db, w).map((f) => [reflection(f.conversationId), judge(f.conversationId)] as const).filter(([r, j]) => r && j) as [Graded, Graded][];
+  return { conversations: pairs.length, agreeTask: mean(pairs.map(([r, j]) => (r.task === j.task ? 1 : 0))), agreeLabel: mean(pairs.map(([r, j]) => (r.label_ok === j.label_ok ? 1 : 0))) };
+}
+
+/** The latest ladder decisions, newest first, with each conversation's latest outcome task from any grader. */
+export function recentDecisions(db: DatabaseSync, limit = 50) {
+  const task = db.prepare("select task from route_outcomes where conversation_id = ? order by at desc, rowid desc limit 1");
+  const rows = db
+    .prepare("select at, conversation_id, family, score, rung, pool, model, pick, decided_by from route_decisions where rung is not null order by at desc, rowid desc limit ?")
+    .all(limit) as { at: string; conversation_id: string; family: Family; score: number | null; rung: Rung; pool: string | null; model: string; pick: string | null; decided_by: Decider }[];
+  return rows.map((r) => ({
+    at: r.at, conversationId: r.conversation_id, family: r.family, score: r.score, rung: r.rung, poolSize: r.pool ? (JSON.parse(r.pool) as unknown[]).length : 0,
+    model: r.model, pick: r.pick, decidedBy: r.decided_by, latestTask: (task.get(r.conversation_id) as { task: string } | undefined)?.task ?? null,
+  }));
+}
+
+/** True once any decision row has a rung. */
+export const hasLadder = (db: DatabaseSync) => !!db.prepare("select 1 from route_decisions where rung is not null limit 1").get();

@@ -1,5 +1,5 @@
 // @ts-check
-// Models & routing (§7.1): which model serves what? The catalog with tiers and prices, aliases, conversation bindings, latency and error rate
+// Models (§7.1): which model serves what? The catalog with tiers and prices, aliases, conversation bindings, latency and error rate
 // per model and provider with native vs translated, compare groups side by side; action: compare a recorded request (spending).
 import { html, Load, table, figure, empty, whenCell } from "../lib/view.js";
 import { get } from "../lib/api.js";
@@ -116,7 +116,7 @@ export function view(d, tz) {
 
 /** One compare group: the figures side by side, then each answer with its bodies on demand (exported for the XSS test). @param {any} g @param {string} tz */
 export function groupView(g, tz) {
-  return html`<p><a href=${link("models")}>← Models & routing</a></p>
+  return html`<p><a href=${link("models")}>← Models</a></p>
     <h1>${`Compare group ${g.id}`}</h1>
     ${table(compareTable(g.requests))}
     <h2>Flags on this group</h2>
@@ -133,7 +133,7 @@ export function groupView(g, tz) {
 export function Models({ id, state, tz }) {
   if (id !== null) return html`<${Load} load=${() => get(`compare/groups/${encodeURIComponent(id)}`)} view=${(/** @type {any} */ g) => groupView(g, tz)} />`;
   const range = ["1d", "7d", "30d"].includes(state.range ?? "") ? /** @type {string} */ (state.range) : "30d";
-  return html`<h1>Models & routing</h1>
+  return html`<h1>Models</h1>
     <nav class="seg" aria-label="Range">${RANGES.map(([k, label]) => html`<a href=${link("models", null, { range: k })} aria-current=${k === range ? "true" : undefined}>${label}</a>`)}</nav>
     <h2>Compare a recorded request</h2>
     <p class="muted">Sends one recorded request again to the models you name and keeps the answers as a group to read side by side.</p>

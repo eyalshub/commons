@@ -54,37 +54,6 @@ export function costSeries(cost) {
   return { labels, series: ["agent", "side", "overhead"].map((k) => ({ name: k, values: labels.map((l) => /** @type {any} */ (by.get(l))?.[k] ?? 0) })) };
 }
 
-const pct = (/** @type {number | null | undefined} */ p) => (p === null || p === undefined ? "n/a" : `${Math.round(p * 100)}%`);
-
-/** Regret per first tier as "fast 8% (3/37)"; n/a below 5 conversations. @param {Record<string, any>} by */
-export const regretText = (by) =>
-  Object.entries(by ?? {}).map(([k, r]) => `${k} ${pct(r.pct)} (${r.regretted}/${r.conversations})`).join(" · ") || "no routed chats";
-
-/** M11 §6.5 / Amendment A §10.3: saved by routing against the baseline, regret, deciders and tiers, the routing cap. @param {any} r */
-export function routingView(r) {
-  const saved = r.saved_usd === null ? `n/a (${r.reason ?? "unknown"})` : `${money(r.saved_usd)} (${pct(r.saved_pct)})`;
-  return html`<h2>Routing (commons-auto)</h2>
-    ${r.cap.over ? html`<p class="warn">Over routing.daily_cap_usd (${money(r.cap.spent_today_usd)} of ${money(r.cap.cap_usd)} today): new chats bind fast, no upgrades.</p>` : ""}
-    ${facts([
-      ["Saved by routing", saved], ["Baseline", r.baseline ? `${r.baseline}: ${r.baseline_usd === null ? "n/a" : money(r.baseline_usd)}` : "n/a"],
-      ["Actual", money(r.actual_usd)], ["Classifier overhead", money(r.overhead_usd)], ["Regret", regretText(r.regret.by_tier)], ["Classifier failures", num(r.classifier_failures)],
-    ])}
-    ${table({
-      columns: ["Tier", "Chats", "Actual"],
-      rows: Object.entries(r.tiers).map(([t, v]) => ({ key: t, cells: [t, cellNum(num(/** @type {any} */ (v).conversations)), cellNum(money(/** @type {any} */ (v).actual_usd))] })),
-      empty: "No routed chat in this range.",
-    })}
-    ${table({
-      columns: ["First model", "Tier", "Chats", "Explored", "Actual", "Regret"],
-      rows: (r.models ?? []).map((/** @type {any} */ m) => {
-        const g = r.regret.by_model?.[m.model];
-        return { key: m.model, cells: [m.model, m.tier, cellNum(num(m.conversations)), cellNum(num(m.explored)), cellNum(money(m.actual_usd)), g ? `${pct(g.pct)} (${g.regretted}/${g.conversations})` : "n/a"] };
-      }),
-      empty: "No routed chat in this range.",
-    })}
-    <p class="muted">Decided by: ${Object.entries(r.deciders).map(([k, n]) => `${k} ${n}`).join(" · ")}. Regret = share of chats later upgraded or showing a regenerate / correction; high saving with low regret is the goal.</p>`;
-}
-
 /** The page body for one answer (exported for the XSS test). @param {any} cost @param {string} tz */
 export function view(cost, tz) {
   const s = cost.spend;
@@ -96,7 +65,7 @@ export function view(cost, tz) {
     <ul class="legend">${series.map((x, i) => html`<li><span class=${`key s${i}`}></span>${x.name}</li>`)}</ul>
     ${figure(stackedBar({ title: `Known cost by ${cost.group}`, labels, series, format: money }))}
     ${table(costTable(cost.groups, cost.group))}
-    ${cost.routing ? routingView(cost.routing) : ""}
+    <p>Saved by routing ${typeof cost.saved_usd === "number" ? money(cost.saved_usd) : "n/a"} · <a href=${link("routing", null)}>Routing →</a></p>
     <h2>Unknown cost</h2>
     <p class="muted">Rows priced unknown are counted, never as $0. Up to 200 shown; a row opens its conversation.</p>
     ${table(unknownTable(cost.unknown, tz))}

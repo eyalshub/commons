@@ -303,3 +303,25 @@ describe("XSS through the M10.6 pages (Review Focus 4)", () => {
     expectTextOnly(table(compareView(f(PAYLOADS[0]!), f(PAYLOADS[1]!))), [PAYLOADS[0]!, PAYLOADS[1]!, PAYLOADS[3]!]);
   });
 });
+
+import { view as routingView } from "../ui/pages/routing.js";
+
+describe("XSS through the Routing page (routing ladder §6.6)", () => {
+  test("Routing: savings, ladder, classifier, agreement and recent decisions render model names, prompts and outcomes as text", () => {
+    const P = PAYLOADS;
+    const T = "2026-11-18T10:00:00.000Z";
+    expectTextOnly(routingView({
+      savings: {
+        baseline: P[0], baseline_usd: 1, actual_usd: 0.5, overhead_usd: 0, saved_usd: 0.5, saved_pct: 0.5, reason: null, classifier_failures: 0,
+        tiers: { fast: { conversations: 1, actual_usd: 0.5 } }, deciders: { model: 1 },
+        regret: { by_tier: { fast: { pct: null, regretted: 0, conversations: 1 } }, by_model: {} },
+        models: [{ model: P[1], tier: "fast", conversations: 1, explored: 0, actual_usd: 0.5 }],
+      },
+      cap: { cap_usd: null, spent_today_usd: 0, over: false },
+      ladder: [{ family: "chat", rung: 1, model: P[2], conversations: 5, graded: 5, success: 0.9, judgeSuccess: 0.4, escalatedPct: 0.2, costPerConv: 0.001, tokensPerConv: 100, score: 0.89 }],
+      classifier: [{ classifierModel: P[3], classifierPrompt: all, decisions: 1, labelOkReflection: 1, labelOkJudge: null, steppedByConfidencePct: 0 }],
+      agreement: { conversations: 1, agreeTask: 1, agreeLabel: null },
+      recent: [{ at: T, conversationId: all, family: "chat", score: 1, rung: 1, poolSize: 2, model: P[0], pick: "random", decidedBy: "model", latestTask: P[1] }],
+    }, "UTC"));
+  });
+});

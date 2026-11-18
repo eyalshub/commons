@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { openDb } from "../src/db.ts";
-import { routeSavings } from "../src/dashboard/routing.ts";
+import { classifierTable, graderAgreement, ladderTable, recentDecisions, REGRET_MIN, routeSavings } from "../src/dashboard/routing.ts";
 import { recordDecision } from "../src/router.ts";
 
 // prices per million tokens: baseline B in 1 / out 4; fast F in 0.1 / out 0.4; classifier C in 0.1 / out 0.4
@@ -61,4 +61,101 @@ test("regret: per first tier and decider; n/a under 5 chats; a signal event or a
   expect(s.regret.by_decider.rules).toEqual({ conversations: 1, regretted: 0, pct: null });
   expect(s.regret.by_model).toEqual({ F: { conversations: 6, regretted: 2, pct: 2 / 6 }, B: { conversations: 1, regretted: 0, pct: null } });
   expect(s.models.map((m) => [m.model, m.tier, m.conversations, m.explored])).toEqual([["F", "fast", 6, 0], ["B", "deep", 1, 0]]);
+});
+
+// Routing ladder Task 8: the Routing page's tables.
+const LADDER_PRICES = { ...PRICES, a1: { in: 1, out: 4 }, s1: { in: 1, out: 4 } };
+let seq = 0;
+const ladder = (db: ReturnType<typeof seed>["db"], cv: string, at: string, model = "a1", extra: Record<string, unknown> = {}) =>
+  recordDecision(db, { conversationId: cv, at, tier: "fast", model, decidedBy: "model", reason: "r", family: "chat", score: 1, rung: 1, pool: [model], pick: "only", classifierModel: "cls", classifierPrompt: "v1", ...extra });
+const outcome = (db: ReturnType<typeof seed>["db"], cv: string, source: "reflection" | "judge", task: string, labelOk: number | null = 1, at = "2026-11-17T12:00:00Z") =>
+  db.prepare("insert into route_outcomes(id, conversation_id, at, source, model_graded, task, label_ok) values (?, ?, ?, ?, 'a1', ?, ?)").run(`ro${++seq}`, cv, at, source, task, labelOk);
+
+test("ladder table: success, escalation and score", () => {
+  const { db, conv, row } = seed(LADDER_PRICES);
+  ["done", "done", "done", "failed", "done"].forEach((task, i) => {
+    const cv = `cv${i + 1}`;
+    conv(cv);
+    ladder(db, cv, `2026-11-17T10:00:0${i}Z`);
+    row(cv, `2026-11-17T10:00:1${i}Z`, "a1", 1000, 250); // $0.001 + $0.001
+    outcome(db, cv, "reflection", task);
+  });
+  // cv5 escalated: success 0 for a1 whatever reflection said
+  recordDecision(db, { conversationId: "cv5", at: "2026-11-17T11:00:00Z", tier: "deep", model: "s1", decidedBy: "signal", reason: "regenerate", family: "chat", score: null, rung: 3, pool: ["s1"], pick: "stepped_up" });
+  expect(ladderTable(db, W, 10)).toEqual([{ family: "chat", rung: 1, model: "a1", conversations: 5, graded: 5, success: 0.6, judgeSuccess: null, escalatedPct: 0.2, costPerConv: expect.closeTo(0.002, 9), tokensPerConv: 1250, score: expect.closeTo(0.58, 9) }]);
+});
+
+test("ladder table: under REGRET_MIN graded is n/a", () => {
+  const { db, conv } = seed();
+  for (let i = 1; i < REGRET_MIN; i++) {
+    conv(`cv${i}`);
+    ladder(db, `cv${i}`, `2026-11-17T10:00:0${i}Z`);
+    outcome(db, `cv${i}`, "reflection", "done");
+    outcome(db, `cv${i}`, "judge", "done");
+  }
+  expect(ladderTable(db, W, 10)).toEqual([expect.objectContaining({ conversations: REGRET_MIN - 1, graded: REGRET_MIN - 1, success: null, judgeSuccess: null, score: null })]);
+});
+
+test("classifier table groups by model and prompt version", () => {
+  const { db, conv } = seed();
+  for (const i of [1, 2, 3, 4, 5]) conv(`cv${i}`);
+  ladder(db, "cv1", "2026-11-17T10:00:01Z");
+  ladder(db, "cv2", "2026-11-17T10:00:02Z", "a1", { reason: "low confidence (0.5): unsure" });
+  ladder(db, "cv3", "2026-11-17T10:00:03Z");
+  ladder(db, "cv4", "2026-11-17T10:00:04Z", "a1", { classifierPrompt: "v2" });
+  ladder(db, "cv5", "2026-11-17T10:00:05Z", "a1", { decidedBy: "rules", classifierModel: undefined, classifierPrompt: undefined, score: null }); // no classifier: not in the table
+  outcome(db, "cv1", "reflection", "done", 1);
+  outcome(db, "cv2", "reflection", "done", 0);
+  outcome(db, "cv3", "reflection", "done", null);
+  outcome(db, "cv1", "judge", "done", 1);
+  expect(classifierTable(db, W)).toEqual([
+    { classifierModel: "cls", classifierPrompt: "v1", decisions: 3, labelOkReflection: 0.5, labelOkJudge: 1, steppedByConfidencePct: 1 / 3 },
+    { classifierModel: "cls", classifierPrompt: "v2", decisions: 1, labelOkReflection: null, labelOkJudge: null, steppedByConfidencePct: 0 },
+  ]);
+});
+
+test("removed model keeps its rows (Review Focus 5)", () => {
+  const { db, conv } = seed();
+  conv("cv1");
+  ladder(db, "cv1", "2026-11-17T10:00:00Z", "gone-model"); // the tables read no catalog: a model removed from commons.yaml still shows
+  expect(ladderTable(db, W, 10).map((r) => r.model)).toEqual(["gone-model"]);
+  expect(recentDecisions(db).map((r) => r.model)).toEqual(["gone-model"]);
+});
+
+test("no double counting", () => {
+  const { db, conv, row } = seed(LADDER_PRICES);
+  for (const i of [1, 2]) {
+    conv(`m${i}`);
+    recordDecision(db, { conversationId: `m${i}`, at: `2026-11-17T10:00:0${i}Z`, tier: "fast", model: "F", decidedBy: "model", reason: "r" });
+    row(`m${i}`, `2026-11-17T10:00:1${i}Z`, "F", 1_000_000, 0); // $0.10 each
+  }
+  for (const i of [1, 2, 3]) {
+    conv(`l${i}`);
+    ladder(db, `l${i}`, `2026-11-17T10:00:0${i}Z`);
+    row(`l${i}`, `2026-11-17T10:00:2${i}Z`, "a1", 1_000_000, 0); // $1 each
+  }
+  const s = routeSavings(db, W, "B", true);
+  expect(Object.values(s.tiers).reduce((n, t) => n + t.conversations, 0)).toBe(2);
+  expect(Object.values(s.deciders).reduce((n, k) => n + k, 0)).toBe(2);
+  expect(Object.values(s.regret.by_tier).reduce((n, t) => n + t.conversations, 0)).toBe(2);
+  expect(s.models.map((m) => m.model)).toEqual(["F"]);
+  expect(s.actual_usd).toBeCloseTo(3.2, 9); // the savings still cover all five chats
+  expect(s.baseline_usd).toBeCloseTo(5, 9);
+  expect(ladderTable(db, W, 10)[0]!.conversations).toBe(3);
+  expect(Object.values(routeSavings(db, W, "B").tiers).reduce((n, t) => n + t.conversations, 0)).toBe(5); // excludeLadder off: today's counts
+});
+
+test("grader agreement", () => {
+  const { db, conv } = seed();
+  const pairs = [["done", "done"], ["done", "done"], ["failed", "failed"], ["partial", "done"]];
+  pairs.forEach(([r, j], i) => {
+    conv(`cv${i}`);
+    ladder(db, `cv${i}`, `2026-11-17T10:00:0${i}Z`);
+    outcome(db, `cv${i}`, "reflection", r!);
+    outcome(db, `cv${i}`, "judge", j!);
+  });
+  conv("cv9");
+  ladder(db, "cv9", "2026-11-17T10:00:09Z");
+  outcome(db, "cv9", "reflection", "done"); // no judge row: not counted
+  expect(graderAgreement(db, W)).toEqual({ conversations: 4, agreeTask: 0.75, agreeLabel: 1 });
 });

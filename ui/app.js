@@ -12,6 +12,7 @@ import { Memories } from "./pages/memories.js";
 import { Memory } from "./pages/memory.js";
 import { Reflection } from "./pages/reflection.js";
 import { Cost } from "./pages/cost.js";
+import { Routing } from "./pages/routing.js";
 import { Models } from "./pages/models.js";
 import { Errors } from "./pages/errors.js";
 import { Tools } from "./pages/tools.js";
@@ -29,7 +30,8 @@ export const PAGES = [
   { key: "memories", title: "Memory", view: (p) => (p.id === null ? html`<${Memories} ...${p} />` : html`<${Memory} ...${p} id=${p.id} />`) },
   { key: "reflection", title: "Reflection", view: Reflection },
   { key: "cost", title: "Cost", view: Cost },
-  { key: "models", title: "Models & routing", view: Models },
+  { key: "routing", title: "Routing", view: Routing },
+  { key: "models", title: "Models", view: Models },
   { key: "errors", title: "Errors", view: Errors },
   { key: "tools", title: "Tools", view: Tools },
   { key: "compare", title: "Compare", view: Compare },
