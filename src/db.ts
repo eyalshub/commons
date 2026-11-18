@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -205,7 +205,34 @@ create index if not exists route_decisions_conv on route_decisions(conversation_
 create index if not exists route_decisions_at on route_decisions(at);
 `;
 
-const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5];
+// Routing ladder §6.2–§6.4: nullable ladder fields on a decision (M11 rows stay valid), one row per outcome grading, reflection's missing-outcome count
+const MIGRATION_6 = `
+alter table route_decisions add column family text;
+alter table route_decisions add column score integer;
+alter table route_decisions add column rung integer;
+alter table route_decisions add column pool text;
+alter table route_decisions add column pick text check (pick in ('random','only','stepped_up'));
+alter table route_decisions add column classifier_model text;
+alter table route_decisions add column classifier_prompt text;
+alter table reflection_runs add column outcome_missing integer;
+create table if not exists route_outcomes (
+  id text primary key,
+  conversation_id text not null references conversations(id),
+  decision_id text references route_decisions(id),
+  at text not null,
+  source text not null check (source in ('reflection','judge','person')),
+  model_graded text not null,
+  task text not null check (task in ('done','partial','failed','unclear')),
+  label_ok integer check (label_ok in (0,1)),
+  note text,
+  grader_model text,
+  reflection_run_id text,
+  cost_usd real
+);
+create index if not exists route_outcomes_conv on route_outcomes(conversation_id, at);
+`;
+
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6];
 
 /**
  * The base schema and the migrations up to `version`, each once: the version is re-read under the write lock, so a second process opening the file skips it.
