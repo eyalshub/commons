@@ -19,6 +19,7 @@ import type { Range } from "./dashboard/metrics.ts";
 import { rangeWindow } from "./dashboard/queries.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
 import { retrievalEval, runEval } from "./eval.ts";
+import { runJudge } from "./judge.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
 import { eventSink, type EventSink } from "./events.ts";
@@ -56,7 +57,8 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
        commons eval-retrieval [--set path] [--config path]
-       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>`;
+       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>
+       commons judge --model <name> [--sample 20%] [--since 7d] [--max-usd 0.50] [--config path]`;
 
 function parse() {
   try {
@@ -88,6 +90,10 @@ function parse() {
       range: { type: "string" },
       label: { type: "string" },
       tz: { type: "string" },
+      sample: { type: "string" },
+      since: { type: "string" },
+      model: { type: "string" },
+      "max-usd": { type: "string" },
     },
   });
   } catch {
@@ -599,5 +605,35 @@ function baselineDiff(): void {
   process.stdout.write(renderDiff(diffBaselines(read(a), read(b))));
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline };
+/**
+ * `commons judge`: the routing outcome judge (§6.5), not memory.judge_model. Re-grades a sample of ladder chats with `--model` (required: the user
+ * picks the paid model), stopping before a call that would pass `--max-usd`. Prints `key: value` lines.
+ */
+async function judge(): Promise<void> {
+  if (arg !== undefined || !flags.model) return fail(USAGE, 2);
+  const sample = Number((flags.sample ?? "20%").replace(/%$/, ""));
+  if (!(sample > 0 && sample <= 100)) return fail(`--sample: ${flags.sample} is not a percentage between 0 and 100`, 2);
+  const days = /^(\d+)d$/.exec(flags.since ?? "7d");
+  if (!days) return fail(`--since: ${flags.since} is not a number of days like 7d`, 2);
+  const maxUsd = Number(flags["max-usd"] ?? "0.50");
+  if (!(maxUsd >= 0)) return fail(`--max-usd: ${flags["max-usd"]} is not a number`, 2);
+  const config = load({ allowMissingKeys: true });
+  const entry = config.models.find((m) => m.name === flags.model);
+  const keyless = entry && keyMissing(config, entry.provider);
+  if (keyless) return fail(`--model ${flags.model}: ${keyless} is not set`);
+  const { dbPath, opts } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
+  try {
+    const { db, store: records, sink } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
+    const { own } = ownCalls(config, records, sink); // calls recorded on cv_commons with purpose "route_judge"
+    const since = new Date(Date.now() - Number(days[1]) * 86_400_000).toISOString();
+    const r = await runJudge({ db, catalog: own.catalog, config, own }, { samplePct: sample, since, model: flags.model, maxUsd });
+    const share = (n: number | null) => (n === null ? "n/a" : `${Math.round(n * 100)}%`);
+    console.log([`graded: ${r.graded}`, `cost_usd: ${r.costUsd.toFixed(4)}`, `agree_task: ${share(r.agreeTask)}`, `agree_label_ok: ${share(r.agreeLabel)}`, `stopped_at_budget: ${r.stoppedAtBudget}`].join("\n"));
+  } catch (e) {
+    fail((e as Error).message); // a ladder model or an uncatalogued one as --model, a failed call
+  }
+}
+
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline, judge };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();
