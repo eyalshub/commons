@@ -6,11 +6,12 @@ import { openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
 import { TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
 import type { Identity } from "../src/identity.ts";
-import { buildTranscript, parseReflection, PARK_AFTER, promptHash, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
+import { buildTranscript, parseOutcome, parseReflection, PARK_AFTER, promptHash, reflectConversation, type ReflectDeps } from "../src/memory/reflect.ts";
 import { MemoryStore } from "../src/memory/store.ts";
 import type { DecisionRecord } from "../src/memory/save.ts";
 import type { Completion } from "../src/llm.ts";
-import { reflectionPrompt, JSON_ONLY_NUDGE } from "../src/memory/prompts.ts";
+import { reflectionPrompt, JSON_ONLY_NUDGE, OUTCOME_BLOCK } from "../src/memory/prompts.ts";
+import { recordDecision } from "../src/router.ts";
 
 const CV = "cv_reflect000000000000000";
 const identity: Identity = { conversationId: CV, conversationKey: "k".repeat(64), sessionId: "s", client: "claude_code", clientVersion: "2.0.1", project: "shop" };
@@ -687,4 +688,60 @@ test("review: a retryable save failure in chunk 2 then a call failure in chunk 3
   expect(await r.run()).toMatchObject({ from_turn: 3, to_turn: 6, saved: 2, failure: null });
   expect(r.conv()).toEqual({ reflected_through: 6, last_failure: null });
   expect(titles(r)).toEqual(["Chunk 1", "Chunk 2", "Chunk 3"]);
+});
+
+// Routing ladder Task 6: reflection grades the outcome of a ladder chat.
+const ladderDecision = (s: ReturnType<typeof setup>) => recordDecision(s.db, {
+  conversationId: CV, at: "2026-10-21T09:00:00.000Z", tier: "fast", model: "claude-sonnet-4-5", decidedBy: "model", reason: "r",
+  family: "chat", score: 2, rung: 1, pool: ["claude-sonnet-4-5"], pick: "only",
+});
+const outcomes = (s: ReturnType<typeof setup>) => s.db.prepare("select conversation_id, decision_id, at, source, model_graded, task, label_ok, note, grader_model, reflection_run_id, cost_usd from route_outcomes").all();
+
+test("no ladder decision: prompt unchanged", () => {
+  const t = "USER: a<b\nASSISTANT: ok";
+  const p = reflectionPrompt(t, TODAY, 5);
+  expect(reflectionPrompt(t, TODAY, 5, undefined)).toEqual(p);
+  // sha256 of today's system and user text, taken before Task 6 changed prompts.ts
+  expect([promptHash(p.system), promptHash(p.user)]).toEqual(["3e933a220fd748e6d79b609374a6a5097e211fc1ea74f9feab0e5f3b04551784", "0837f412b9752386ee8a25afc7f11ab6a30e286aa0ed9aa582fa818123d05f71"]);
+});
+
+test("outcome block: appended to today's system text; a score gives 'complexity score <n> of 5', a null score the not-scored wording", () => {
+  const plain = reflectionPrompt("x", TODAY, 5).system;
+  expect(reflectionPrompt("x", TODAY, 5, { family: "code", rung: 2, score: 3 }).system).toBe(`${plain}\n${OUTCOME_BLOCK("code", 2, 3)}`);
+  expect(OUTCOME_BLOCK("code", 2, 3)).toContain('as family "code", rung 2 of 3 (1 = cheapest models, 3 = strongest), complexity score 3 of 5.\n');
+  expect(OUTCOME_BLOCK("chat", 1, null)).toContain('as family "chat", rung 1 of 3 (1 = cheapest models, 3 = strongest), complexity not scored (decided by rules or the daily cap).\n');
+});
+
+test("ladder chat writes a reflection outcome", async () => {
+  const s = twoTurns();
+  const decisionId = ladderDecision(s);
+  const r = reflector(s, [JSON.stringify({ memories: [], outcome: { task: "done", label_ok: true, note: "ok" } })]);
+  const run = await r.run();
+  expect(r.asked[0]!.system).toContain(OUTCOME_BLOCK("chat", 1, 2));
+  expect(outcomes(s)).toEqual([{ conversation_id: CV, decision_id: decisionId, at: NOW, source: "reflection", model_graded: "claude-sonnet-4-5", task: "done", label_ok: 1, note: "ok",
+    grader_model: "reflection-model", reflection_run_id: run!.id, cost_usd: null }]);
+  expect(r.runs()[0]!.outcome_missing).toBe(0);
+});
+
+test("broken outcome keeps memories (Review Focus 3)", async () => {
+  const view = (x: ReturnType<typeof reflector>) => x.memStore.list({}).map(({ kind, title, content, project, confidence, valid_from }) => ({ kind, title, content, project, confidence, valid_from }));
+  const plain = reflector(twoTurns(), [reply([m3[0]!])]);
+  const before = await plain.run();
+  const s = twoTurns();
+  ladderDecision(s);
+  const r = reflector(s, [JSON.stringify({ memories: [m3[0]], outcome: { task: "great" } })]);
+  const run = await r.run();
+  expect(view(r)).toEqual(view(plain));
+  expect({ ...run, id: "", ms: 0 }).toEqual({ ...before, id: "", ms: 0 });
+  expect(outcomes(s)).toEqual([]);
+  expect(r.runs()[0]!.outcome_missing).toBe(1);
+});
+
+test("parseOutcome: bare and fenced JSON; label_ok a string → null", () => {
+  const o = '{"memories":[{"kind":"fact","title":"t","content":"c"}],"outcome":{"task":"partial","label_ok":false,"note":"half done"}}';
+  expect(parseOutcome(o)).toEqual({ task: "partial", labelOk: 0, note: "half done" });
+  expect(parseOutcome("Here it is:\n```json\n" + o + "\n```")).toEqual({ task: "partial", labelOk: 0, note: "half done" });
+  expect(parseOutcome('{"memories":[],"outcome":{"task":"done","label_ok":"yes","note":"ok"}}')).toEqual({ task: "done", labelOk: null, note: "ok" });
+  expect(parseOutcome(`{"outcome":{"task":"done","label_ok":true,"note":"  ${"n".repeat(250)}  "}}`)!.note).toBe("n".repeat(200));
+  expect(parseOutcome('{"memories":[]}')).toBeNull();
 });

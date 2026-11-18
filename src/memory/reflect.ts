@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { EventInput } from "../events.ts";
 import type { Completion } from "../llm.ts";
 import type { TypedError } from "../record.ts";
+import { latestDecision } from "../router.ts";
 import { JSON_ONLY_NUDGE, reflectionPrompt } from "./prompts.ts";
 import { idempotencyKey, saveMemory, type SaveDecision, type SaveDeps } from "./save.ts";
 import { UNASSIGNED, type MemoryInput, type MemoryKind } from "./store.ts";
@@ -116,16 +117,18 @@ function objectAt(text: string, start: number): string | null {
   return null;
 }
 
-/** The `memories` value of a JSON object text, trailing commas outside strings removed; undefined when it does not parse. */
-function memoriesOf(json: string | null): unknown {
+/** A JSON object text, trailing commas outside strings removed; undefined when it does not parse. */
+function looseJson(json: string | null): unknown {
   if (json === null) return undefined;
   try {
-    const clean = json.replace(/("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])/g, (_, s: string | undefined) => s ?? "");
-    return (JSON.parse(clean) as { memories?: unknown } | null)?.memories;
+    return JSON.parse(json.replace(/("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])/g, (_, s: string | undefined) => s ?? ""));
   } catch {
     return undefined;
   }
 }
+
+/** The `memories` value of a JSON object text; undefined when it does not parse. */
+const memoriesOf = (json: string | null): unknown => (looseJson(json) as { memories?: unknown } | null | undefined)?.memories;
 
 /** Tolerant reading of a reflection reply (spec §10.5 step 4): ok:false only when no `memories` array can be read at all. */
 export function parseReflection(text: string, max: number): Parsed {
@@ -151,6 +154,21 @@ export function parseReflection(text: string, max: number): Parsed {
     }
   }
   return Object.defineProperty({ ok: true as const, memories, invalid: invalidItems.length }, "invalidItems", { value: invalidItems }) as Parsed;
+}
+
+export type Outcome = { task: "done" | "partial" | "failed" | "unclear"; labelOk: 0 | 1 | null; note: string };
+const OutcomeShape = z.object({ task: z.enum(["done", "partial", "failed", "unclear"]), label_ok: z.unknown(), note: z.unknown() });
+
+/**
+ * Routing ladder §6.4: the reply's `outcome` object, read on its own so it never touches the memories. null when there is none or its task
+ * is not one of the four; a label_ok that is not a boolean is null, a note that is not a string is "", a note is cut at 200 characters (as the classifier's reason).
+ */
+export function parseOutcome(text: string): Outcome | null {
+  for (const m of text.matchAll(/"outcome"\s*:\s*\{/g)) {
+    const r = OutcomeShape.safeParse(looseJson(objectAt(text, m.index + m[0].length - 1)));
+    if (r.success) return { task: r.data.task, labelOk: typeof r.data.label_ok === "boolean" ? (r.data.label_ok ? 1 : 0) : null, note: typeof r.data.note === "string" ? r.data.note.trim().slice(0, 200) : "" };
+  }
+  return null;
 }
 
 export type ReflectionRun = {
@@ -207,13 +225,21 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
   let saveFailed = false;
   // the last chunk handled (parsed, or parse failed) with every save so far good: where a call failure on a later chunk may leave the watermark
   let safeThrough: number | null = null;
+  // routing ladder §6.4: a conversation whose latest decision has a rung is graded, one outcome per parsed chunk
+  const decision = latestDecision(db, conversationId);
+  const ladder = decision?.rung !== undefined && decision.family ? { family: decision.family, rung: decision.rung, score: decision.score ?? null } : undefined;
+  const graded: (Outcome & { model: string })[] = [];
+  let outcomeMissing = false;
+  const lastServed = db.prepare(
+    "select r.served_model from requests r join turns t on t.id = r.turn_id where t.conversation_id = ? and t.idx between ? and ? and r.origin = 'client' and r.served_model is not null order by t.idx desc, r.seq desc limit 1",
+  );
 
   for (const [n, chunk] of chunks.entries()) {
     run.to_turn = chunk.toTurn;
     run.turns += chunk.turns;
     withheld.count += chunk.withheld.count;
     for (const name of chunk.withheld.names) if (!withheld.names.includes(name)) withheld.names.push(name);
-    const prompt = reflectionPrompt(chunk.text, deps.today(), deps.maxMemories);
+    const prompt = reflectionPrompt(chunk.text, deps.today(), deps.maxMemories, ladder);
     system = prompt.system;
     let parsed: Parsed = { ok: false };
     let out: Completion | null = null;
@@ -254,6 +280,12 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
       continue;
     }
     parsedChunks++;
+    if (ladder) {
+      const o = parseOutcome(out!.text);
+      const model = (lastServed.get(conversationId, chunk.fromTurn, chunk.toTurn) as { served_model: string } | undefined)?.served_model;
+      if (o && model) graded.push({ ...o, model });
+      else outcomeMissing = true; // no readable outcome (or no served model to grade): the memories below save as always
+    }
     run.memories_returned += parsed.memories.length + parsed.invalid;
     run.failed += parsed.invalid;
     saveDeps ??= deps.saveDeps(conversationId, run.id);
@@ -286,9 +318,12 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
   db.exec("begin");
   try {
     db.prepare(
-      `insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, usage_input, usage_output, ms)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(run.id, run.conversation_id, run.at, run.from_turn, run.to_turn, run.turns, run.memories_returned, run.saved, run.unchanged, run.failed, run.parse_ok ? 1 : 0, run.attempts, run.failure, run.model, run.usage_input, run.usage_output, run.ms);
+      `insert into reflection_runs(id, conversation_id, at, from_turn, to_turn, turns, memories_returned, saved, unchanged, failed, parse_ok, attempts, failure, model, usage_input, usage_output, ms, outcome_missing)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(run.id, run.conversation_id, run.at, run.from_turn, run.to_turn, run.turns, run.memories_returned, run.saved, run.unchanged, run.failed, run.parse_ok ? 1 : 0, run.attempts, run.failure, run.model, run.usage_input, run.usage_output, run.ms,
+      ladder && parsedChunks ? (outcomeMissing ? 1 : 0) : null); // null: not a ladder chat, or no chunk parsed (nothing to grade)
+    const outcome = db.prepare("insert into route_outcomes(id, conversation_id, decision_id, at, source, model_graded, task, label_ok, note, grader_model, reflection_run_id) values (?, ?, ?, ?, 'reflection', ?, ?, ?, ?, ?, ?)");
+    for (const o of graded) outcome.run(`ro_${randomBytes(8).toString("hex")}`, conversationId, decision!.id, run.at, o.model, o.task, o.labelOk, o.note, deps.model, run.id);
     db.prepare("insert into reflection_run_meta(reflection_run_id, prompt_hash, raw_reply_path) values (?, ?, ?)").run(run.id, promptHash(system), rawReplyPath);
     if (run.failure === null || run.failure === "parse") {
       db.prepare("update conversations set reflected_through = ?, last_failure = ? where id = ?").run(run.to_turn, run.failure, conversationId);
