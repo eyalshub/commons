@@ -202,3 +202,20 @@ test("block: a blocked prefix is refused on that provider (passthrough and /p/<p
   expect(list).not.toContain("claude-sonnet-5");
   expect(list).toContain("deepseek/deepseek-v4-flash");
 });
+
+test("onRung filters by family, rung and format", () => {
+  const rungs = new Catalog({
+    ...config,
+    models: [
+      { name: "a", provider: "openrouter", tier: "fast", family: "chat", rung: 1 },
+      { name: "b", provider: "anthropic", tier: "fast", family: "chat", rung: 1 },
+      { name: "c", provider: "openrouter", tier: "balanced", family: "chat", rung: 2 },
+      { name: "d", provider: "openrouter", tier: "fast" },
+    ],
+  });
+  const names = (r: ReturnType<Catalog["onRung"]>) => r.map((m) => m.model);
+  expect(names(rungs.onRung("chat", 1, "openai"))).toEqual(["a"]);
+  expect(names(rungs.onRung("chat", 1, "anthropic"))).toEqual(["a", "b"]);
+  expect(names(rungs.onRung("code", 1, "openai"))).toEqual([]);
+  expect(rungs.onRung("chat", 1, "openai")[0]).toMatchObject({ source: "alias", providerName: "openrouter" });
+});

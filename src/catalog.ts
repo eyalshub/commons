@@ -1,4 +1,4 @@
-import type { Config, ModelEntry, Price, Provider, Tier } from "./config.ts";
+import type { Config, Family, ModelEntry, Price, Provider, Rung, Tier } from "./config.ts";
 import type { Discovery } from "./discovery.ts";
 
 export type Format = "anthropic" | "openai";
@@ -86,10 +86,19 @@ export class Catalog {
    * with `kind`, that provider kind only (agent mode). Discovered models have no tier and are never candidates.
    */
   ofTier(tier: Tier, format: Format, kind?: Provider["kind"]): Resolved[] {
+    return this.candidates((m) => m.tier === tier, format, kind);
+  }
+
+  /** Routing ladder §5.2: the yaml models with that family and rung in file order, filtered by format exactly as `ofTier`. Discovered models are never on a rung. */
+  onRung(family: Family, rung: Rung, format: Format): Resolved[] {
+    return this.candidates((m) => m.family === family && m.rung === rung, format);
+  }
+
+  private candidates(match: (m: ModelEntry) => boolean, format: Format, kind?: Provider["kind"]): Resolved[] {
     const { models, providers } = this.config;
     const want = kind ?? (format === "openai" ? "openai" : undefined);
     return models
-      .filter((m) => m.tier === tier && (want === undefined || providers[m.provider]?.kind === want))
+      .filter((m) => match(m) && (want === undefined || providers[m.provider]?.kind === want))
       .map((m) => ({ requested: m.name, model: m.name, providerName: m.provider, provider: providers[m.provider]!, entry: m, source: "alias" as const }));
   }
 
