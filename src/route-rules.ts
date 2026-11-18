@@ -2,7 +2,14 @@
  * M11 §5.4: the free tier rules, and the tier order used by the one upgrade. Pure functions, pinned by fixtures/route-cases.json
  * and fixtures/route-signals.json. Hebrew and English (the user writes both).
  */
+import type { Family, Rung } from "./config.ts";
+
 export type RouteTier = "fast" | "balanced" | "code" | "deep";
+
+/** Routing ladder §5.3: where a rules tier lands on the ladder (rules fallback, and the rules upgrade on later messages). */
+export function ladderOfTier(t: RouteTier): { family: Family; rung: Rung } {
+  return t === "fast" ? { family: "chat", rung: 1 } : t === "balanced" ? { family: "chat", rung: 2 } : t === "code" ? { family: "code", rung: 2 } : { family: "deep", rung: 3 };
+}
 
 const RANK: Record<RouteTier, number> = { fast: 0, balanced: 1, code: 2, deep: 2 }; // code = deep: no move between them
 

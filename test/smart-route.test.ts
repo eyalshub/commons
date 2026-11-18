@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { CLASSIFIER_SYSTEM, parseTier, routeText } from "../src/classify.ts";
+import { CLASSIFIER_SYSTEM, classifyLadder, LADDER_PROMPT_VERSION, parseLadder, parseTier, routeText } from "../src/classify.ts";
+import type { OwnCallDeps } from "../src/llm.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
@@ -53,6 +54,26 @@ test("parseTier: bare, fenced, wrapped; unknown tier or no object → null; conf
   expect(parseTier('{"tier":"huge"}')).toBeNull();
   expect(parseTier("deep")).toBeNull();
   expect(parseTier("")).toBeNull();
+});
+
+test("parseLadder: bare and fenced; M11's tier shape, a score outside 1-5 or not an integer, an unknown family → null; confidence out of range → null", () => {
+  const want = { family: "code", score: 3, confidence: 0.8, reason: "fix" };
+  expect(parseLadder('{"family":"code","complexity":3,"confidence":0.8,"reason":"fix"}')).toEqual(want);
+  expect(parseLadder('```json\n{"family":"code","complexity":3,"confidence":0.8,"reason":"fix"}\n```')).toEqual(want);
+  expect(parseLadder('{"tier":"fast"}')).toBeNull();
+  for (const bad of ["6", "0", "2.5"]) expect(parseLadder(`{"family":"chat","complexity":${bad},"confidence":0.9,"reason":"x"}`)).toBeNull();
+  expect(parseLadder('{"family":"writing","complexity":2,"confidence":0.9,"reason":"x"}')).toBeNull();
+  expect(parseLadder('{"family":"chat","complexity":2,"confidence":1.4,"reason":"x"}')).toEqual({ family: "chat", score: 2, confidence: null, reason: "x" });
+});
+
+test("LADDER_PROMPT_VERSION is 8 hex chars, pinned: a wording change is a deliberate new version", () => {
+  expect(LADDER_PROMPT_VERSION).toMatch(/^[0-9a-f]{8}$/);
+  expect(LADDER_PROMPT_VERSION).toBe("0cd38e39");
+});
+
+test("classifyLadder: a failing call → null, never a throw", async () => {
+  const own = { catalog: { resolve: () => { throw new Error("upstream down"); } }, conversationId: "cv_commons", log: () => {} } as unknown as OwnCallDeps;
+  expect(await classifyLadder(own, SMART, "hi")).toBeNull();
 });
 
 test("routeText: newest user text; image-only → empty; a <source> block counts as a document", () => {

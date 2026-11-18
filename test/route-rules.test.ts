@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { correctionOf, nextStronger, rulesTier, stronger, type RouteTier } from "../src/route-rules.ts";
+import { correctionOf, ladderOfTier, nextStronger, rulesTier, stronger, type RouteTier } from "../src/route-rules.ts";
 
 const cases = JSON.parse(readFileSync("fixtures/route-cases.json", "utf8")) as { text: string; hasDocument: boolean; tier: RouteTier }[];
 const signals = JSON.parse(readFileSync("fixtures/route-signals.json", "utf8")) as { positive: string[]; negative: string[] };
@@ -25,4 +25,11 @@ test("correctionOf: every positive signal matches, no negative does (whole words
   expect(signals.negative.length).toBeGreaterThanOrEqual(20);
   for (const p of signals.positive) expect({ p, hit: !!correctionOf(p) }).toEqual({ p, hit: true });
   for (const n of signals.negative) expect({ n, hit: !!correctionOf(n) }).toEqual({ n, hit: false });
+});
+
+test("ladderOfTier: fast → chat/1, balanced → chat/2, code → code/2, deep → deep/3", () => {
+  expect(ladderOfTier("fast")).toEqual({ family: "chat", rung: 1 });
+  expect(ladderOfTier("balanced")).toEqual({ family: "chat", rung: 2 });
+  expect(ladderOfTier("code")).toEqual({ family: "code", rung: 2 });
+  expect(ladderOfTier("deep")).toEqual({ family: "deep", rung: 3 });
 });
