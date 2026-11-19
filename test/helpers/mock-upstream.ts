@@ -19,8 +19,9 @@ import { ownSecrets } from "../../src/profiles.ts";
 import { RecordStore, type TypedError } from "../../src/record.ts";
 import { startRun } from "../../src/runs.ts";
 import { createServer, type ServerDeps } from "../../src/server.ts";
-import { createTools, type Runner } from "../../src/tools.ts";
-import type { Cookbook } from "../../src/cookbook.ts";
+import { createTools } from "../../src/tools/server.ts";
+import type { Runner } from "../../src/tools/reach/reach.ts";
+import type { Cookbook } from "../../src/tools/cookbook/cookbook.ts";
 import { TurnTracker } from "../../src/turns.ts";
 import { simulateCache, type FixtureLine } from "./replay.ts";
 

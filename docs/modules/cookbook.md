@@ -8,7 +8,7 @@ A local SQLite corpus of Food.com recipes and Wikibooks Cookbook pages, built on
 
 ## 2. Exports
 
-`src/cookbook-import.ts`:
+`src/tools/cookbook/import.ts`:
 - `csvRecords(chunks)` / `parseCsv(text)`: RFC 4180, streamed (the real CSVs are ~300 MB each).
 - `parsePyList(s)`: Food.com's Python list literals.
 - `ingredientKey(s)`: lowercase, single spaces, last word singular (`ies`→`y`; `oes`/`ches`/`shes`/`xes`/`sses` lose `es`; else one `s` unless `ss`; a final `ie` becomes `y`, so cookie/cookies and berry/berries meet). Used on both the corpus and the user's words; changing it needs a re-import.
@@ -17,7 +17,7 @@ A local SQLite corpus of Food.com recipes and Wikibooks Cookbook pages, built on
 
 Schema: `recipes(id, name, minutes, tags_json, ingredients_json, steps_json, n_ratings, avg_rating)`, `recipe_ingredients(recipe_id, key, name)` (one row per distinct key per recipe; indexes on `(key, recipe_id)` and `(recipe_id, key)`, both covering), `recipes_fts(name)` and `pages_fts(title, text)` with `tokenize='porter unicode61'`, `pages(title, kind, url, revid, text)`, `meta(imported_at, recipes, pages, sha256_recipes, sha256_interactions)`.
 
-`src/cookbook.ts`: `openCookbook(path, maxChars)` (read-only; a missing file throws `cookbook not found: <path>`; a file without the covering `(recipe_id, key)` index throws `... rebuild it ...`, and serve answers the tools 503 until it is rebuilt) → `dishLookup`, `pantryMatch`, `cookbookRead`, `info`, `close`.
+`src/tools/cookbook/cookbook.ts`: `openCookbook(path, maxChars)` (read-only; a missing file throws `cookbook not found: <path>`; a file without the covering `(recipe_id, key)` index throws `... rebuild it ...`, and serve answers the tools 503 until it is rebuilt) → `dishLookup`, `pantryMatch`, `cookbookRead`, `info`, `close`.
 - `dishLookup { dish, limit }`: FTS AND of the words over recipe names, best 500 by rank then id. `base`: keys in ≥ 0.5 of them, sorted by count then name, shown with the most used spelling. Top-rated: avg ≥ 4.5 and ≥ 3 ratings. `improvements`: keys not in base whose top share − all share ≥ 0.15, sorted by `count_top` then name. `versions`: by rating (unrated last), ratings count, id; kept when the Jaccard of ingredient keys with every kept one is < 0.7. `low_confidence` under 10 matches. Shares rounded to 2 decimals.
 - `pantryMatch { ingredients, max_missing, limit }`: keys the corpus never uses go to `unknown_ingredients` (the user's spelling); `coverage` gives, per known word, how many recipes use its key (exact key: "chicken" does not reach "chicken breasts", and the number shows it); candidates come only from known non-staple keys (staples alone → `found: false`) and must use at least 2 of them (1 when only one is given; when no recipe uses 2, recipes with the rarest of them, by `coverage`), then recipes with ≤ `max_missing` ingredients outside the pantry and the staples (salt, pepper, black pepper, water, oil, vegetable oil, olive oil, butter, sugar, flour, all-purpose flour); ordered by pantry keys used (staples included, as in the returned `used`; most first), missing, rating (unrated last), ratings count, id. No recipe → `{ found: false, unknown_ingredients, coverage?, corpus }` (`coverage` when any word is known).
 - `cookbookRead { topic }`: FTS AND of the words over pages (`match: "all"`); when nothing has every word, OR with `match: "partial"` and `matched_terms` (the words the page has); `bm25` with title weight 10, then title; the best page cut to `maxChars`, up to 3 `other_titles`, `cite { source: "wikibooks", title, url, revid, license: "CC BY-SA 4.0" }`.
@@ -40,3 +40,5 @@ Schema: `recipes(id, name, minutes, tags_json, ingredients_json, steps_json, n_r
 ## 5. The user's one-time steps
 
 See `docs/agents/chef/AGENTS.md`, "Left for the user". `scripts/import-cookbook.ts pages` sends one request every 2 s with `maxlag=5`; a 429, 5xx or `maxlag` error (MediaWiki can send it in a 200 body) waits Retry-After or 10–160 s, 5 retries at most; any other API error stops the import. A rebuild replaces the file by rename: on Windows stop `serve` first (it holds the file open).
+
+Layout (2026-11-19): the files live in `src/tools/cookbook/` (`import.ts`, `cookbook.ts`, and `schema.ts` with the three tools' input schemas, OpenAPI paths, `cookbookCall` and the probe line, moved out of the tool server). `src/tools/cookbook/AGENTS.md` says how to build the corpus and use the tools.

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect } from "vitest";
-import { buildCorpus, ingredientKey, parseCsv, parsePyList, parseWikibooksParse, recipeUrl, wikibooksUrl, type Page } from "../src/cookbook-import.ts";
+import { buildCorpus, ingredientKey, parseCsv, parsePyList, parseWikibooksParse, recipeUrl, wikibooksUrl, type Page } from "../src/tools/cookbook/import.ts";
 
 const FIX = (f: string) => join(import.meta.dirname, "..", "fixtures", "cookbook", f);
 const fixturePages = (): Page[] => JSON.parse(readFileSync(FIX("pages.json"), "utf8"));

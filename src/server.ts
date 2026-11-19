@@ -13,7 +13,7 @@ import { forward } from "./forward.ts";
 import { conversationIdOf, firstPersonText, identify, type Identity } from "./identity.ts";
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
-import { TOOLS_PREFIX, type Tools } from "./tools.ts";
+import { TOOLS_PREFIX, type Tools } from "./tools/server.ts";
 import { AUTO_ALIAS, route as routeModel } from "./router.ts";
 import type { RouteTier } from "./route-rules.ts";
 import { smartOn, smartRoute, type SmartState } from "./smart-route.ts";

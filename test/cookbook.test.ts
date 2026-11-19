@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, test, expect } from "vitest";
-import { buildCorpus, ingredientKey, recipeUrl } from "../src/cookbook-import.ts";
-import { openCookbook, type Cookbook } from "../src/cookbook.ts";
+import { buildCorpus, ingredientKey, recipeUrl } from "../src/tools/cookbook/import.ts";
+import { openCookbook, type Cookbook } from "../src/tools/cookbook/cookbook.ts";
 
 const FIX = (f: string) => join(import.meta.dirname, "..", "fixtures", "cookbook", f);
 let cb: Cookbook & { close(): void };

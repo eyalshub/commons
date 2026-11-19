@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { buildCorpus, parseWikibooksParse, type Page } from "../src/cookbook-import.ts";
+import { buildCorpus, parseWikibooksParse, type Page } from "../src/tools/cookbook/import.ts";
 
 const API = "https://en.wikibooks.org/w/api.php";
 const CATEGORIES: [string, Page["kind"]][] = [["Category:Cooking techniques", "technique"], ["Category:Cuisines", "cuisine"]];

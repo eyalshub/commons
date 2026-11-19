@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "vitest";
 import type { FixtureLine } from "./helpers/replay.ts";
-import { createTools, type RunResult, type Runner } from "../src/tools.ts";
-import { buildCorpus } from "../src/cookbook-import.ts";
-import { openCookbook, type Cookbook } from "../src/cookbook.ts";
+import { createTools } from "../src/tools/server.ts";
+import type { RunResult, Runner } from "../src/tools/reach/reach.ts";
+import { buildCorpus } from "../src/tools/cookbook/import.ts";
+import { openCookbook, type Cookbook } from "../src/tools/cookbook/cookbook.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 
 const TOKEN = "t".repeat(16);

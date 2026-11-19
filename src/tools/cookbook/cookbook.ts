@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { ingredientKey, recipeUrl } from "./cookbook-import.ts";
+import { ingredientKey, recipeUrl } from "./import.ts";
 
 /**
  * The cookbook queries (chef spec §5.2, §5.4): read-only over the corpus `buildCorpus` wrote.

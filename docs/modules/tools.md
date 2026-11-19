@@ -8,7 +8,7 @@ Commons serves three HTTP tools under `/tools` (`reach_read`, `reach_search`, `r
 
 ## 2. What it exports, and who uses it
 
-From `src/tools.ts`:
+From `src/tools/` (`server.ts`: `TOOLS_PREFIX`, `ToolsDeps`, `Tools`, `openapiDocument`, `createTools`; `reach/reach.ts`: everything reach, including `createReach`, the slot and the `doctor` probe; `openapi.ts`: the shared `op` helper):
 
 - `TOOLS_PREFIX = "/tools"`; `REACH_HOSTS` (`github.com`, `youtube.com`, `youtu.be`, `reddit.com`, `redd.it`, `v2ex.com`, `bilibili.com`; a subdomain counts, D4); `SEARCH_CHANNELS` (`github`, `youtube`, `reddit`, `bilibili`, D3).
 - `type RunResult = { stdout, stderr, code: number | null, timedOut }`; `type Runner = (args: string[], timeoutMs: number) => Promise<RunResult>`, rejecting only when the process could not be spawned or `maxBuffer` was exceeded (the message is the stderr head or the spawn error).
@@ -57,7 +57,7 @@ Passing: `Test Files 2 passed (2)`, `Tests 44 passed (44)` (14 in `tools.test.ts
 - After the merge: `tools: { reach: { enabled: true } }` in the live `commons.yaml`, restart `serve`, expect the line `tools: agent-reach 1.6.0`. Register in Open WebUI (admin → settings → integrations → external tool servers) with `http://host.docker.internal:4000/tools/openapi.json` and the Open WebUI token as bearer; in LibreChat an agent Action from the same URL (`actions.allowedDomains` already lists `host.docker.internal` in `deploy/chat-uis/librechat.yaml`).
 - Measures of success §11: one YouTube question yields a `tool_calls` row named `reach_subtitle`; `memory_wrong` dry run shows `TOOL reach_subtitle: [result withheld: web content]`.
 - Capture LibreChat's recorded name and add it to the `withheld_tools` default (a one-line follow-up in `config.ts`, plus the README sentence).
-- Memory tools (`memory_search`, `memory_add`) go on this mount: add an operation to `SCHEMAS`, `openapiDocument` and `handle`'s POST branch; the auth, body limit, headers and 404 come for free.
+- Memory tools (`memory_search`, `memory_add`) go on this mount as a new family folder `src/tools/memory/` (schemas, OpenAPI paths, the call), wired into `SCHEMAS`, `openapiDocument` and `handle`'s POST branch in `src/tools/server.ts`; the auth, body limit, headers and 404 come for free. `src/tools/AGENTS.md` lists the steps.
 - A hand-built `Config` literal now also needs `tools: { reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 } }`.
 
 ## Chef cookbook tools (2026-11-17)
@@ -72,3 +72,14 @@ Spec `docs/superpowers/specs/2026-11-17-chef-agent-design.md` §5.3; the queries
 - The `memory.withheld_tools` default gains `dish_lookup`, `pantry_match`, `cookbook_read`: recipe JSON is not memory, and reflection would pay to read it.
 - `startCommons` takes `cookbook?: Cookbook | Error`; test config literals carry `cookbook: { enabled: false, db: "", max_chars: 20000 }`.
 
+
+## Layout (2026-11-19)
+
+The code moved from `src/tools.ts`, `src/cookbook.ts` and `src/cookbook-import.ts` into `src/tools/`, one folder per tool family, with no change in behaviour (the same tests pass unchanged apart from their import lines):
+
+- `src/tools/server.ts`: `TOOLS_PREFIX`, `ToolsDeps`, `Tools`, `openapiDocument`, `createTools` (routing, the profile token, body parsing, events, the probe).
+- `src/tools/openapi.ts`: `op(...)`, one POST operation of the document.
+- `src/tools/reach/reach.ts`: `REACH_TOOLS`, `REACH_HOSTS`, `SEARCH_CHANNELS`, `RunResult`, `Runner`, `execFileRunner`, `REACH_SCHEMAS`, `reachArgs`, `truncateItems`, `reachPaths`, `createReach(reachConfig, run)` → `{ call, probe }` (the FIFO slot, the deadline, the `doctor` probe).
+- `src/tools/cookbook/`: `cookbook.ts` and `import.ts` (see `cookbook.md`), and `schema.ts`: `COOKBOOK_TOOLS`, `COOKBOOK_SCHEMAS`, `cookbookPaths`, `cookbookCall`, `cookbookProbe`.
+
+Each folder has an `AGENTS.md` with its tools, how to use them and how to test them.

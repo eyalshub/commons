@@ -35,8 +35,9 @@ import { startRun } from "./runs.ts";
 import { Cooldowns } from "./fallback.ts";
 import { backupDb } from "./backup.ts";
 import { createServer, type ServerDeps } from "./server.ts";
-import { createTools, execFileRunner } from "./tools.ts";
-import { openCookbook } from "./cookbook.ts";
+import { createTools } from "./tools/server.ts";
+import { execFileRunner } from "./tools/reach/reach.ts";
+import { openCookbook } from "./tools/cookbook/cookbook.ts";
 import { todayIn } from "./time.ts";
 import { TurnTracker } from "./turns.ts";
 
