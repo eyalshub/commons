@@ -28,14 +28,27 @@ export function trimTranscript(turns: string[], maxChars: number): string {
   const lastStart = at > firstEnd ? at : full.length;
   const first = full.slice(0, firstEnd);
   const last = full.slice(lastStart + 1);
-  let middle = full.slice(firstEnd + 1, lastStart);
-  const room = Math.max(0, maxChars - 2);
-  if (middle.length > room) {
-    const head = Math.floor(Math.max(0, room - 3) / 2);
-    middle = `${middle.slice(0, head)}\n…\n${middle.slice(middle.length - Math.max(0, room - 3 - head))}`;
-  }
-  return [first, middle, last].filter((s) => s).join("\n");
+  const middle = full.slice(firstEnd + 1, lastStart);
+  // the first and last each keep at least a third of the room; whatever fits whole stays whole, the middle takes what is left
+  const room = Math.max(0, maxChars - 2); // the two joining newlines
+  const third = Math.floor(room / 3);
+  const f = cut(first, Math.max(third, room - last.length - middle.length));
+  const l = cut(last, Math.max(third, room - f.length - middle.length));
+  const m = cut(middle, room - f.length - l.length);
+  return [f, m, l].filter((s) => s).join("\n");
 }
+
+/** `s` within `n` characters: head + "\n…\n" + tail when it is longer. */
+const cut = (s: string, n: number) => {
+  if (s.length <= n) return s;
+  if (n < 5) return s.slice(0, Math.max(0, n));
+  const head = Math.floor((n - 3) / 2);
+  return `${s.slice(0, head)}\n…\n${s.slice(s.length - (n - 3 - head))}`;
+};
+
+/** Chars → tokens, on the safe side for a hard budget (Hebrew runs near 2 characters a token). */
+const CHARS_PER_TOKEN = 2;
+const JUDGE_MAX_TOKENS = 150;
 
 export type JudgeOpts = { samplePct: number; since: string; model: string; maxUsd: number };
 export type JudgeDeps = {
@@ -55,6 +68,9 @@ export async function runJudge(deps: JudgeDeps, opts: JudgeOpts): Promise<JudgeR
   const entry = config.models.find((m) => m.name === opts.model);
   if (!entry) throw new Error(`--model ${opts.model} is not a catalog model`);
   if (entry.family || entry.rung) throw new Error(`--model ${opts.model} is a ladder model (family or rung set); the judge never grades its own ladder`);
+  const price = deps.catalog.price(opts.model, entry.provider);
+  if (price?.in === undefined || price.out === undefined) throw new Error(`--model ${opts.model} has no known price (in and out); set price: in commons.yaml so the --max-usd budget can be kept`);
+  const estimate = (user: string) => (Math.ceil((JUDGE_SYSTEM.length + user.length) / CHARS_PER_TOKEN) * price.in! + JUDGE_MAX_TOKENS * price.out!) / 1e6;
   const send = deps.send ?? complete;
   const draw = deps.random ?? Math.random;
 
@@ -82,17 +98,18 @@ export async function runJudge(deps: JudgeDeps, opts: JudgeOpts): Promise<JudgeR
   let sameTask = 0;
   let sameLabel = 0;
   for (const id of sample) {
-    if (result.costUsd + lastCost > opts.maxUsd || opts.maxUsd <= 0) {
-      result.stoppedAtBudget = true;
-      break;
-    }
     const d = latestDecision(db, id);
     const model = (served.get(id) as { served_model: string } | undefined)?.served_model;
     if (!d?.rung || !d.family || !model) continue; // the latest decision is not a ladder one, or nothing was served: nothing to grade
     const transcript = (turns.all(id) as { idx: number }[]).map((t) => buildTranscript(db, id, t.idx - 1, t.idx, config.memory.withheld_tools)[0]?.text ?? "").filter((s) => s);
     const routed = OUTCOME_BLOCK(d.family, d.rung, d.score ?? null).split("\n")[0]; // the same routing sentence reflection sees
-    const user = `${routed}\n\n${trimTranscript(transcript, config.routing.judge_max_chars ?? 6000)}`;
-    const out = await send(deps.own, { model: opts.model, system: JUDGE_SYSTEM, user, maxTokens: 150, purpose: "route_judge", timeoutMs: 60_000 });
+    const user = `${routed}\n\n${trimTranscript(transcript, (config.routing.judge_max_chars ?? 6000) - routed.length - 2)}`; // the whole user text within judge_max_chars
+    // hard budget: priced before the call from its length, never below the last call's actual cost
+    if (result.costUsd + Math.max(estimate(user), lastCost) > opts.maxUsd) {
+      result.stoppedAtBudget = true;
+      break;
+    }
+    const out = await send(deps.own, { model: opts.model, system: JUDGE_SYSTEM, user, maxTokens: JUDGE_MAX_TOKENS, purpose: "route_judge", timeoutMs: 60_000 });
     const row = out.requestId ? (priced.get(out.requestId) as PricedRow | undefined) : undefined;
     const cost = out.costUsd ?? (row ? priceRequests([row], deps.catalog).lines[0]?.computed ?? null : null);
     result.costUsd += cost ?? 0;

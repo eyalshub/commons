@@ -43,3 +43,9 @@ Reports how often the judge agrees with the latest reflection row on `task` and 
 
 - Task 8's ladder table reads `judgeSuccess` from these rows, and grader agreement compares them with the latest reflection row per conversation.
 - `runJudge` never overwrites: a conversation with a judge row is never a candidate again.
+
+## Fix round 1 (2026-11-19): hard budget, capped user text
+
+- Every call is priced **before** it is sent: `(ceil((JUDGE_SYSTEM + user chars) / 2) × price.in + 150 × price.out) / 1e6` from `catalog.price(--model)` (2 characters a token is on the safe side, Hebrew included), never below the last call's actual cost. The run stops when `costUsd + that > --max-usd`, so the first call is checked too. A `--model` with no known `in` and `out` price is refused before any call.
+- `trimTranscript` now keeps the whole text within `maxChars`: the first person message and the last answer stay whole when they fit, else each keeps at least a third of the room (head + `…` + tail), and the middle takes what is left. `runJudge` passes `judge_max_chars` minus the routing line, so the whole user text stays within `judge_max_chars`.
+- Tests (`test/judge.test.ts`): a first call estimated over the budget is never sent; a model without a price is refused; a pasted-document chat stays within `judge_max_chars`; `trimTranscript` stays within `maxChars`.

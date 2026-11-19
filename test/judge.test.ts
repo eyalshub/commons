@@ -9,7 +9,8 @@ import { recordDecision } from "../src/router.ts";
 
 const MODELS: ModelEntry[] = [
   { name: "a1", provider: "p", tier: "fast", family: "chat", rung: 1 },
-  { name: "strong", provider: "p", tier: "deep" },
+  { name: "strong", provider: "p", tier: "deep", price: { in: 1, out: 5 } },
+  { name: "unpriced", provider: "p", tier: "deep" },
 ];
 const CONFIG = {
   port: 0, data_dir: "/tmp/commons", providers: { p: { kind: "openai", key: "k" } }, models: MODELS, aliases: {}, defaults: {},
@@ -86,14 +87,51 @@ test("skips already-judged conversations", async () => {
   expect(judgeRows(db)).toHaveLength(2);
 });
 
-test("trimTranscript keeps the first person message and the last answer whole; the result is within maxChars + their length", () => {
+test("trimTranscript keeps a first person message and a last answer that fit whole, cuts the middle, and stays within maxChars", () => {
   const first = `USER: ${"q".repeat(300)}`;
   const last = `ASSISTANT: ${"z".repeat(400)}`;
   const turns = [`${first}\nASSISTANT: ${"a".repeat(3000)}`, ...Array.from({ length: 5 }, (_, i) => `USER: u${i}\nASSISTANT: ${"m".repeat(2000)}`), `USER: last q\n${last}`];
-  const out = trimTranscript(turns, 1000);
+  const out = trimTranscript(turns, 2000);
   expect(out.startsWith(`${first}\n`)).toBe(true);
   expect(out.endsWith(`\n${last}`)).toBe(true);
-  expect(out.length).toBeLessThanOrEqual(1000 + first.length + last.length);
+  expect(out.length).toBeLessThanOrEqual(2000);
   expect(out).toContain("…");
   expect(trimTranscript(["USER: hi\nASSISTANT: hello"], 1000)).toBe("USER: hi\nASSISTANT: hello");
+});
+
+test("trimTranscript cuts a long pasted document in the first message so the whole text is within maxChars", () => {
+  const doc = `USER: ${"d".repeat(20_000)}`;
+  const last = `ASSISTANT: ${"z".repeat(9_000)}`;
+  const out = trimTranscript([`${doc}
+ASSISTANT: ok`, `USER: and?
+${last}`], 6000);
+  expect(out.length).toBeLessThanOrEqual(6000);
+  expect(out.startsWith("USER: ddd")).toBe(true);
+  expect(out.endsWith("zzz")).toBe(true);
+  expect(out).toContain("…");
+});
+
+test("the judge user text stays within judge_max_chars for a pasted-document chat", async () => {
+  const db = seed(["done"]);
+  db.prepare("update turns set prompt_text = ? where conversation_id = 'cv1'").run("p".repeat(50_000));
+  const f = fake();
+  await runJudge(deps(db, f.send), OPTS);
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]!.user.length).toBeLessThanOrEqual(6000);
+});
+
+test("a first call estimated over the budget is never sent", async () => {
+  const db = seed(["done", "done"]);
+  const f = fake();
+  // strong: $1 in / $5 out per million; 150 output tokens alone are $0.00075
+  const r = await runJudge(deps(db, f.send), { ...OPTS, maxUsd: 0.0005 });
+  expect(r).toEqual({ graded: 0, costUsd: 0, agreeTask: null, agreeLabel: null, stoppedAtBudget: true });
+  expect(f.calls).toHaveLength(0);
+});
+
+test("a judge model with no known price is refused before any call", async () => {
+  const db = seed(["done"]);
+  const f = fake();
+  await expect(runJudge(deps(db, f.send), { ...OPTS, model: "unpriced" })).rejects.toThrow(/price/);
+  expect(f.calls).toHaveLength(0);
 });
