@@ -326,6 +326,18 @@ test("ladder: low confidence adds a rung", async () => {
   }
 });
 
+test("ladder: the low-confidence reason only when the bump raised the rung", async () => {
+  const t = await ladder(0);
+  try {
+    await t.chat([u("@chat/2/0.5 unsure, small")]); // rung 1 → 2
+    await t.chat([u("@chat/5/0.5 unsure, hard")]); // already rung 3: nothing raised
+    const reasons = (t.c.db.prepare("select reason from route_decisions order by rowid").all() as Obj[]).map((r) => r.reason);
+    expect(reasons).toEqual(["low confidence (0.5): test", "test"]);
+  } finally {
+    await t.close();
+  }
+});
+
 test("ladder: deep always rung 3", async () => {
   const t = await ladder(0);
   try {

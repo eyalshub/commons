@@ -217,8 +217,9 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     const c = await classifyLadder(deps.own, routing, newest);
     if (c) {
       const min = routing.min_confidence ?? 0.7;
-      const low = c.family !== "deep" && (c.confidence === null || c.confidence < min);
-      at = { family: c.family, rung: rungOf(c.family, c.score, c.confidence, min), decidedBy: "model", reason: low ? `low confidence (${c.confidence ?? "none"}): ${c.reason}` : c.reason,
+      const rung = rungOf(c.family, c.score, c.confidence, min);
+      const low = rung > rungOf(c.family, c.score, 1, min); // the confidence bump raised the rung (not at rung 3 already, not deep)
+      at = { family: c.family, rung, decidedBy: "model", reason: low ? `low confidence (${c.confidence ?? "none"}): ${c.reason}` : c.reason,
         confidence: c.confidence, score: c.score, classifierRequestId: c.requestId, classifierModel: routing.classifier ?? "deepseek/deepseek-v4-flash", classifierPrompt: LADDER_PROMPT_VERSION };
     } else {
       deps.log({ code: "route.classifier_failed", owner: "commons", retry: "never", message: `classifier ${routing.classifier} gave no family or score; rules decided` });
