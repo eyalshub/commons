@@ -135,10 +135,20 @@ export class Catalog {
     return Object.keys(providers).some((p) => providers[p]!.discover && this.discovered?.find(p, model)?.vision === true);
   }
 
-  /** The yaml models that take image input, for this format: those of `tier` first, then the rest, each in file order. */
-  seeing(format: Format, tier?: Tier): Resolved[] {
+  /**
+   * The yaml models that take image input for this format, best first, each in file order. Ladder off: `tier`'s first, then the rest; over the
+   * cap (`capped`) `tier`'s only. Ladder on: ladder models only (never the judge or another model without family + rung): with `family` and
+   * `rung`, that family's first rung from `rung` up (`rung` only when capped); without them, the ladder models of `tier`.
+   */
+  seeing(format: Format, at: { tier?: Tier; family?: Family; rung?: Rung; capped?: boolean }): Resolved[] {
     const all = this.candidates((m) => this.sees(m.name), format);
-    return [...all.filter((r) => r.entry?.tier === tier), ...all.filter((r) => r.entry?.tier !== tier)];
+    if (!this.config.routing.ladder) return [...all.filter((r) => r.entry?.tier === at.tier), ...(at.capped ? [] : all.filter((r) => r.entry?.tier !== at.tier))];
+    if (!at.family || !at.rung) return all.filter((r) => r.entry?.family && r.entry.rung && r.entry.tier === at.tier);
+    for (let rung = at.rung; rung <= (at.capped ? at.rung : 3); rung++) {
+      const pool = all.filter((r) => r.entry?.family === at.family && r.entry?.rung === rung);
+      if (pool.length) return pool;
+    }
+    return [];
   }
 
   /** A configured provider by name (the embedding provider is named, not resolved through a model). */

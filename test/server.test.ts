@@ -1278,3 +1278,19 @@ test("commons-auto with an image part bound to a text-only model: that request g
   expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-text", "or-sees", "or-text"]);
   expect(rows().map((r) => r.switched_from)).toEqual([null, "or-text", null]);
 });
+
+test("an image over routing.daily_cap_usd is never swapped to a stronger tier's vision model; with the ladder on, a model without family + rung is never the swap", async () => {
+  await c.close();
+  const list = [{ id: "or-text", price: {}, context: null, tools: true }, { id: "or-deep-sees", price: {}, context: null, tools: true, vision: true }];
+  const image = [{ type: "text", text: "what is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }];
+  const send = (...messages: Obj[]) => post("/v1/chat/completions", JSON.stringify({ model: "commons-auto", stream: false, messages })).then((r) => r.text());
+  const models: ModelEntry[] = [{ name: "or-text", provider: "openrouter", tier: "fast" }, { name: "or-deep-sees", provider: "openrouter", tier: "deep" }];
+  const discovered = { models: () => list, find: (_p: string, id: string) => list.find((m) => m.id === id) };
+  c = await startOr({ models, aliases: { "commons-auto": { pick: "fast" } }, discovered, routing: { fallback: true, daily_cap_usd: 0 } }); // spent $0 ≥ $0: over the cap
+  await send({ role: "user", content: image });
+  expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-text"]);
+  await c.close();
+  c = await startOr({ models, aliases: { "commons-auto": { pick: "fast" } }, discovered, routing: { fallback: true, ladder: true } }); // or-deep-sees has no family + rung
+  await send({ role: "user", content: image });
+  expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-text"]);
+});

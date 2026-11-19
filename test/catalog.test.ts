@@ -1,7 +1,7 @@
 import { test, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { Catalog, CatalogError, type DiscoveredSource, type Format } from "../src/catalog.ts";
-import type { Config } from "../src/config.ts";
+import { Catalog, CatalogError, type DiscoveredSource, type Format, type Resolved } from "../src/catalog.ts";
+import type { Config, ModelEntry } from "../src/config.ts";
 import { parseOpenRouter, type DiscoveredModel } from "../src/discovery.ts";
 
 const config: Config = {
@@ -218,4 +218,30 @@ test("onRung filters by family, rung and format", () => {
   expect(names(rungs.onRung("chat", 1, "anthropic"))).toEqual(["a", "b"]);
   expect(names(rungs.onRung("code", 1, "openai"))).toEqual([]);
   expect(rungs.onRung("chat", 1, "openai")[0]).toMatchObject({ source: "alias", providerName: "openrouter" });
+});
+
+test("seeing: vision models for an image request; over the cap only the pick's own tier; with the ladder on only ladder models, same family at the nearest rung up", () => {
+  const seers = ["v-fast", "v-deep", "v-judge", "v-chat2", "v-chat3", "v-code3"];
+  const list: DiscoveredModel[] = seers.map((id) => ({ id, price: {}, context: null, tools: true, vision: true }));
+  const discovered = { models: () => list, find: (_p: string, id: string) => list.find((m) => m.id === id) };
+  const providers = { ...config.providers, openrouter: { ...config.providers.openrouter!, discover: true } };
+  const models: ModelEntry[] = [
+    { name: "v-deep", provider: "openrouter", tier: "deep" },
+    { name: "v-judge", provider: "openrouter", tier: "deep" },
+    { name: "v-fast", provider: "openrouter", tier: "fast" },
+    { name: "v-chat3", provider: "openrouter", tier: "deep", family: "chat", rung: 3 },
+    { name: "v-code3", provider: "openrouter", tier: "deep", family: "code", rung: 3 },
+    { name: "v-chat2", provider: "openrouter", tier: "balanced", family: "chat", rung: 2 },
+  ];
+  const names = (r: Resolved[]) => r.map((m) => m.model);
+  const m11 = new Catalog({ ...config, providers, models }, discovered);
+  expect(names(m11.seeing("openai", { tier: "fast" }))).toEqual(["v-fast", "v-deep", "v-judge", "v-chat3", "v-code3", "v-chat2"]);
+  expect(names(m11.seeing("openai", { tier: "fast", capped: true }))).toEqual(["v-fast"]); // over the cap: never a stronger tier
+  expect(names(m11.seeing("openai", { tier: "balanced", capped: true }))).toEqual(["v-chat2"]);
+
+  const ladder = new Catalog({ ...config, providers, models, routing: { ...config.routing, ladder: true } }, discovered);
+  expect(names(ladder.seeing("openai", { tier: "fast", family: "chat", rung: 1 }))).toEqual(["v-chat2"]); // rung 1 has none: the nearest rung up
+  expect(names(ladder.seeing("openai", { tier: "deep", family: "chat", rung: 3 }))).toEqual(["v-chat3"]);
+  expect(names(ladder.seeing("openai", { tier: "fast", family: "chat", rung: 1, capped: true }))).toEqual([]); // over the cap: the same rung only
+  expect(names(ladder.seeing("openai", { tier: "deep" }))).toEqual(["v-chat3", "v-code3"]); // no rung known (an M11 binding): ladder models of the tier only, never v-deep or the judge
 });

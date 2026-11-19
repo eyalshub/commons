@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { z } from "zod";
 import { CatalogError, type Catalog, type Format, type Resolved } from "./catalog.ts";
-import type { Config } from "./config.ts";
+import type { Config, Family, Rung } from "./config.ts";
 import { applyContext, type ContextDeps, type ContextResult } from "./context.ts";
 import type { Dashboard } from "./dashboard/http.ts";
-import { spendLimit, type SpendLimit } from "./dashboard/spend.ts";
+import { spendLimit, spentTodayAll, type SpendLimit } from "./dashboard/spend.ts";
 import { errorBody } from "./errors.ts";
 import { Cooldowns, pickFallback, type Attempt } from "./fallback.ts";
 import type { EventInput } from "./events.ts";
@@ -226,6 +226,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   let resolved: Resolved | undefined;
   let switchedFrom: string | null = null;
   let smartTier: RouteTier | undefined;
+  let smartLadder: { family: Family; rung: Rung } | undefined;
   try {
     if (body.model === AUTO_ALIAS) {
       try {
@@ -240,10 +241,13 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
           );
           ({ resolved, switchedFrom } = smart);
           smartTier = smart.tier;
+          smartLadder = smart.rung && smart.family ? { family: smart.family, rung: smart.rung } : undefined;
         } else ({ resolved, switchedFrom } = routeModel(deps.store.db, deps.catalog, { name: body.model, format, conversationId: identity.conversationId, now: at }));
         // an image for a text-only pick (any router): this request goes to a vision model of the same tier; the binding stays
         if (resolved && hasImage(body) && !deps.catalog.sees(resolved.model)) {
-          const sees = deps.catalog.seeing(format, smartTier ?? deps.catalog.aliasPick(AUTO_ALIAS))[0];
+          const cap = deps.config.routing.daily_cap_usd;
+          const capped = cap != null && spentTodayAll(deps.store.db, deps.config.timezone, new Date(at)) >= cap; // over the cap: no stronger model than the pick's own tier or rung
+          const sees = deps.catalog.seeing(format, { tier: smartTier ?? deps.catalog.aliasPick(AUTO_ALIAS), family: smartLadder?.family, rung: smartLadder?.rung, capped })[0];
           if (sees) [switchedFrom, resolved] = [resolved.model, { ...sees, requested: AUTO_ALIAS }];
         }
       } catch (e) {
