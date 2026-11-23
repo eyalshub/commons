@@ -161,7 +161,9 @@ test("static: ../ escape refused; unknown file 404; files revalidated (no-cache)
   const c = await start();
   for (const p of ["/_commons/../package.json", "/_commons/..%2f..%2fpackage.json", "/_commons/%2e%2e/%2e%2e/package.json", "/_commons/..%5c..%5cpackage.json"]) {
     const r = await call(c.port, p);
-    expect(r.status, p).toBe(403);
+    // A backslash separates paths on Windows only; on Linux (the agent sandbox) "..\..\package.json" is a missing file name.
+    const refused = p.includes("%5c") && process.platform !== "win32" ? [403, 404] : [403];
+    expect(refused, p).toContain(r.status);
     expect(r.text).not.toContain("vitest");
   }
   expect((await call(c.port, "/_commons/nope.js")).status).toBe(404);

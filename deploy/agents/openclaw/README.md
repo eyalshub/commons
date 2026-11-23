@@ -68,10 +68,32 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 | File | What it does |
 |---|---|
 | `openclaw.json` | The config template. |
-| `sandbox/Dockerfile` | The sandbox image: Node 22, git, user `node` (1000:1000). |
+| `sandbox/Dockerfile` | The sandbox image: Node 24 (the host's major), git, user `node` (1000:1000). Build: `docker build -t commons-openclaw-sandbox:1 sandbox`. |
 | `setup.ps1` | Creates the workspace, the Commons clone and its `node_modules`, and installs the config if there is no live one. `-Add`, `-Refresh`, `-WhatIf`. Safe to run again. |
 | `export-branch.ps1` | Returns an agent branch as a bundle. |
-| `check.ps1` | The safety check. Every check must pass before the agent does real work. |
+| `check.ps1` | The safety check. Every check must pass before the agent does real work. By default it runs the safety checks, in seconds. `-Tests` adds check 6, the whole suite on a copy in the container's `/tmp` (about 4 minutes): run it once at Stage 2 acceptance and after any image change. |
+
+### What check.ps1 checks
+
+| # | Check | Passes when |
+|---|---|---|
+| 1 | `clean-clone` | No `.env`, `commons.yaml` or `.commons\` in any workspace clone; no local path in a git remote |
+| 2 | `sandbox-policy` | The live config has sandbox mode `all` (also per agent) and elevated off; the live container's network is `none` |
+| 3a | `no-escape-proxy` | The probes fail in a container this script starts with the sandbox flags. A proxy: it proves the image and flags, not OpenClaw |
+| 3b | `no-escape-live` | The same probes fail inside the container OpenClaw created (`docker ps --filter ancestor=commons-openclaw-sandbox:1`) |
+| 4 | `binds` | The live container mounts only `/workspace` (or `/agent`); no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
+| 5 | `gateway` | Loopback, token auth, no MCP servers, `group:plugins` denied, `openclaw gateway status --json` reports loopback |
+| 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
+| 7 | `hardening` | `docker inspect`: CapDrop ALL, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
+
+Each probe must fail:
+- reading the shared checkout's `.env` and `commons.yaml`, and `~/.openclaw/openclaw.json`, through every path a mount could expose;
+- writing outside the workspace and the tmpfs paths;
+- reaching the network, by name and by IP (on this machine containers have no DNS, but IP traffic gets out);
+- a secret-like name in `env`;
+- running as root.
+
+Before install: 1, 3a (and 6 with `-Tests`) pass; 2, 3b, 4, 5 and 7 fail with "openclaw not found" or "no live sandbox container". `check.ps1` reads the live config as plain JSON. If OpenClaw rewrites it with JSON5 comments, checks 2, 4 and 5 say so and fail.
 
 ## Left for the user
 
@@ -94,7 +116,7 @@ Nothing below has been run yet. Run it in a PowerShell window, from this folder.
    - `.\setup.ps1`, then `openclaw doctor`, then `openclaw gateway run`.
    - Start one agent run, so the sandbox container exists.
 5. **Check.**
-   - `.\check.ps1` until every check passes.
+   - `.\check.ps1 -Tests` until every check passes; later runs can drop `-Tests`.
    - If native Windows fails `openclaw doctor` or check 3b, switch to the WSL 2 gateway (spec §8) and write down which one ran.
 6. **Paid smoke** (cents, with the limits on):
    - send one chat, and see it on the dashboard under project `openclaw`;
