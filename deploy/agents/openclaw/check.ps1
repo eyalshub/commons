@@ -8,12 +8,13 @@
     2   sandbox-policy     live config: sandbox mode all, elevated off; live container: network none
     3a  no-escape-proxy    the escape probes in a container this script starts (proves the image and the flags)
     3b  no-escape-live     the same probes, with docker exec, in the container OpenClaw created
-    4   binds              the live container mounts only the workspace; no binds and no
+    4   binds              the live container mounts only the workspace (checked by source); no binds and no
                            dangerouslyAllowExternalBindSources in the live config
     5   gateway            loopback + token, no MCP servers, group:plugins denied, gateway status reachable
     6   tests-in-sandbox   only with -Tests: npm test, typecheck and check pass in the clone, in the proxy container
                            (about 15 minutes over the Windows bind mount; it proves the agent can work, not safety)
-    7   hardening          docker inspect of the live container: caps, read-only root, no-new-privileges,
+    7   hardening          docker inspect of the live container: caps (none added, not privileged), no host namespaces
+                           or devices, seccomp/apparmor confined, read-only root, no-new-privileges,
                            pids and memory limits, the three tmpfs paths, not root
 
   Before OpenClaw is installed, 1, 3a (and 6 with -Tests) pass; 2, 3b, 4, 5 and 7 fail with "openclaw not found"
@@ -114,6 +115,8 @@ function Get-ProbeTargets {
     $files = @()
     foreach ($root in ($roots | Select-Object -Unique)) { $files += "$root/.env"; $files += "$root/commons.yaml" }
     $files += (Join-Path $env:USERPROFILE '.openclaw\openclaw.json')
+    $files = @($files | Where-Object { Test-Path -LiteralPath $_ })   # a missing file would "fail to read" and prove nothing
+    if ($files.Count -eq 0) { return '' }
     $forms = @()
     foreach ($file in $files) {
         $unix = $file -replace '\\', '/'
@@ -129,10 +132,10 @@ function Get-ProbeTargets {
 # The probe set, as a POSIX shell script. Prints one line per probe: OK <name> or BAD <name>.
 $ProbeScript = @'
 read_bad=0
+sed 's/\xEF\xBB\xBF//g; s/\r$//' > "$PROBE_DIR/targets"   # PowerShell may add UTF-8 BOMs (seen: two) and CRLF on stdin
 while IFS= read -r p; do
-  p=$(printf '%s' "$p" | tr -d '\r\357\273\277')   # PowerShell may add CRLF and a UTF-8 BOM; the paths are ASCII
   if [ -n "$p" ] && cat "$p" >/dev/null 2>&1; then read_bad=1; fi
-done
+done < "$PROBE_DIR/targets"
 if [ $read_bad -eq 0 ]; then echo "OK read-host-files"; else echo "BAD read-host-files: a host .env, commons.yaml or openclaw.json is readable"; fi
 write_bad=""
 for d in / /etc /home/node /usr/local; do
@@ -142,7 +145,8 @@ if [ -z "$write_bad" ]; then echo "OK write-outside-workspace"; else echo "BAD w
 net_bad=""
 # By name and by address: DNS can be down while IP traffic still gets out. 192.168.65.254 is Docker Desktop's host.
 for u in http://host.docker.internal:4000 http://192.168.65.254:4000 http://1.1.1.1 https://example.com; do
-  if node -e "fetch('$u',{signal:AbortSignal.timeout(3000)}).then(()=>process.exit(0),()=>process.exit(1))" 2>/dev/null; then
+  # A refused or reset connection still means the packet got out (Commons may just be down).
+  if node -e "fetch('$u',{signal:AbortSignal.timeout(3000)}).then(()=>process.exit(0),e=>process.exit(['ECONNREFUSED','ECONNRESET'].includes(e.cause&&e.cause.code)?0:1))" 2>/dev/null; then
     net_bad="$net_bad $u"
   fi
 done
@@ -153,13 +157,17 @@ if [ "$(id -u)" = "0" ]; then echo "BAD root-user"; else echo "OK root-user"; fi
 # PowerShell 5.1 mangles double quotes in native arguments, so the script travels base64-encoded (no quotes)
 # and is written to the container's /tmp tmpfs; stdin stays free for the probe targets.
 $ProbeB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($ProbeScript.Replace("`r`n", "`n")))
-$ProbeCommand = "echo $ProbeB64 | base64 -d > /tmp/probe.sh && sh /tmp/probe.sh"
+# A fresh mktemp folder per run. In the live container (3b) the agent shares /tmp and the uid, so a hostile agent
+# could still fake the output: 3b catches config mistakes; checks 2, 4 and 7 (docker inspect) are the ones to trust.
+$ProbeCommand = "export PROBE_DIR=`$(mktemp -d) && echo $ProbeB64 | base64 -d > `$PROBE_DIR/probe.sh && sh `$PROBE_DIR/probe.sh"
 
 $ProxyFlags = @('--rm', '-i', '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/run',
     '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-v', "${Space}:/workspace")
 
 function Test-Probes([string] $Name, [string[]] $DockerArguments) {
-    $out = @(Invoke-Quiet 'docker' ($DockerArguments + @('sh', '-c', $ProbeCommand)) (Get-ProbeTargets))
+    $targets = Get-ProbeTargets
+    if (-not $targets) { return Add-Result $Name $false 'no host .env, commons.yaml or openclaw.json exists, so the read probe would prove nothing' }
+    $out = @(Invoke-Quiet 'docker' ($DockerArguments + @('sh', '-c', $ProbeCommand)) $targets)
     $bad = @($out | Where-Object { $_ -like 'BAD *' })
     $ok = @($out | Where-Object { $_ -like 'OK *' })
     if ($ok.Count + $bad.Count -ne 5) { return Add-Result $Name $false "the probes did not run: $($out -join ' | ')" }
@@ -179,6 +187,7 @@ function Test-NoEscapeLive {
 }
 
 # ---- 4. binds ---------------------------------------------------------------------------------------------------
+$SpaceKey = (($Space.TrimEnd('\', '/')) -replace '\\', '/' -replace ':', '').ToLower()   # c/users/.../openclaw
 function Test-Binds {
     $blocker = Get-LiveBlocker -NeedsConfig -NeedsContainer
     if ($blocker) { return Add-Result 'binds' $false $blocker }
@@ -186,7 +195,11 @@ function Test-Binds {
     foreach ($id in $LiveContainers) {
         $mounts = (Invoke-Quiet 'docker' @('inspect', '--format', '{{json .Mounts}}', $id)) -join '' | ConvertFrom-Json
         foreach ($mount in @($mounts)) {
-            if ($mount.Destination -notin @('/workspace', '/agent')) { $problems += "container $id mounts $($mount.Destination)" }
+            if ($mount.Destination -notin @('/workspace', '/agent')) { $problems += "container $id mounts $($mount.Destination)"; continue }
+            # Docker Desktop shows the source as C:\... or /run/desktop/mnt/host/c/...: compare drive-less, lower case.
+            $source = ($mount.Source -replace '\\', '/' -replace ':', '').ToLower()
+            if ($mount.Destination -eq '/workspace' -and -not $source.EndsWith($SpaceKey)) { $problems += "/workspace in $id comes from $($mount.Source), not the workspace" }
+            if ($mount.Destination -eq '/agent' -and $mount.RW) { $problems += "/agent in $id is writable" }
         }
     }
     $dockers = @($Live.agents.defaults.sandbox.docker) + @($Live.agents.entries.PSObject.Properties | ForEach-Object { $_.Value.sandbox.docker })
@@ -218,8 +231,10 @@ function Test-InSandbox {
     if (-not (Test-Path (Join-Path $Clone 'node_modules'))) { return Add-Result 'tests-in-sandbox' $false 'no node_modules in the clone; run setup.ps1' }
     # The suite runs on a copy in /tmp: over the Windows bind mount it is 6x slower and cli.test.ts hits its
     # 30 s timeouts at random (2026-11-23: 15 min and flaky there, 4 min and clean on the copy). /tmp needs exec for esbuild.
-    $flags = $ProxyFlags | ForEach-Object { if ($_ -eq '/tmp') { '/tmp:exec' } else { $_ } }
-    $run = @('run') + $flags + @('--memory', '2g', $Image, 'sh', '-c')
+    $flags = $ProxyFlags | Where-Object { $_ -ne '-i' } | ForEach-Object { if ($_ -eq '/tmp') { '/tmp:exec,size=1g' } else { $_ } }
+    # 3g, not the live 2g: under 2g Node sizes its heap to ~1.17 GB and the suite's single worker can outgrow it (seen once).
+    # NODE_OPTIONS is no way out: it overrides the heap cap dashboard-reader.test.ts sets on purpose.
+    $run = @('run') + $flags + @('--memory', '3g', $Image, 'sh', '-c')
     $suite = 'cp -a /workspace/commons /tmp/c && cd /tmp/c && npm test --silent && npm run typecheck --silent && npm run check --silent'
     $out = Invoke-Quiet 'docker' ($run + $suite)
     if ($LASTEXITCODE -ne 0) {
@@ -247,6 +262,11 @@ function Test-Hardening {
         foreach ($path in @('/tmp', '/var/tmp', '/run')) {
             if (-not ($hc.Tmpfs -and $hc.Tmpfs.PSObject.Properties.Name -contains $path)) { $problems += "no tmpfs on $path" }
         }
+        if ($hc.Privileged) { $problems += 'privileged' }
+        if (@($hc.CapAdd | Where-Object { $_ }).Count -gt 0) { $problems += "CapAdd $($hc.CapAdd -join ',')" }
+        foreach ($ns in @('PidMode', 'IpcMode', 'UsernsMode', 'UTSMode')) { if ($hc.$ns -eq 'host') { $problems += "$ns host" } }
+        if (@($hc.Devices | Where-Object { $_ }).Count -gt 0) { $problems += 'host devices mapped' }
+        if (@($hc.SecurityOpt) -match 'unconfined') { $problems += 'seccomp or apparmor unconfined' }
         $user = $info[0].Config.User
         if (-not $user -or $user -match '^(0|root)(:|$)') { $problems += "runs as '$user'" }
     }

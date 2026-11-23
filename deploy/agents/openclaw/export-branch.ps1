@@ -44,14 +44,15 @@ Invoke-Native 'docker' @('run', '--rm', '--network', 'none', '--read-only', '--t
 
 # 2. On the host, git reads only the bundle file.
 Invoke-Native 'git' @('-C', $Target, 'bundle', 'verify', '--quiet', $Bundle)
-Invoke-Native 'git' @('-C', $Target, 'fetch', '--quiet', $Bundle, "${Branch}:${Branch}")
+# fsck rejects malformed agent-made objects (.git / .gitmodules name tricks); '+' lets a rewritten branch replace the last export.
+Invoke-Native 'git' @('-C', $Target, '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', $Bundle, "+${Branch}:${Branch}")
 
 # 3. What changed, and what to read before anything runs.
 Write-Host "`nfetched $Branch into $Target`n"
 Invoke-Native 'git' @('-C', $Target, 'diff', '--stat', "main...$Branch")
 $changed = & git -C $Target diff --name-only "main...$Branch"
-$risky = $changed | Where-Object { $_ -match '^(package(-lock)?\.json|\.npmrc|scripts/|\.github/|vitest\.config\.|test/helpers/)' }
-foreach ($file in $risky) { Write-Host "FLAG (can run code on the host): $file" }
+$risky = $changed | Where-Object { $_ -match '^(package(-lock)?\.json|\.npmrc|scripts/|\.github/|vitest\.config\.|test/helpers/|tsconfig\.json|\.claude/|\.vscode/|\.husky/|\.gitattributes|\.gitmodules|(.*/)?(CLAUDE|AGENTS)\.md$)' }
+foreach ($file in $risky) { Write-Host "FLAG (can run code on the host, or instruct a host agent): $file" }
 
 Write-Host @"
 

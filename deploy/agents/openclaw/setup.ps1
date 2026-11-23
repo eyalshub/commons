@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Builds the OpenClaw workspace for Commons. Safe to run again: each step runs only if its target is missing.
+  Builds the OpenClaw workspace for Commons. Safe to run again: each step runs only if its target is missing,
+  and nothing the agent wrote is installed or run.
 
 .DESCRIPTION
   Layout under $env:OPENCLAW_AGENT_SPACE (mounted at /workspace in the sandbox):
@@ -9,7 +10,7 @@
     out\         bundles written by export-branch.ps1
 
   Trust rule (README "Never on the host"): once the agent has run, everything in the workspace is agent-controlled.
-  So this script runs git on the host only on clones it has just created, deletes agent-touched folders from inside
+  So this script runs git on the host only on clones it has just created (projects in a staging folder outside the workspace), deletes agent-touched folders from inside
   a container (rm there never follows a link out of the mount), and keeps the project source list outside the
   workspace, in ~/.openclaw, where the agent cannot rewrite it.
 
@@ -64,22 +65,35 @@ function Remove-InWorkspace([string] $Relative) {
     Invoke-Native 'docker' @('run', '--rm', '--network', 'none', '-v', "${Space}:/workspace", $Image, 'rm', '-rf', "/workspace/$Relative")
 }
 
+# Clones a project outside the workspace, removes its origin there, then moves it in. Host git never runs in a
+# folder the live sandbox can reach, and the move fails if the agent recreated the target in between.
+function Copy-ProjectIn([string] $Source, [string] $Name) {
+    $staging = Join-Path $OpenClawHome "staging-$Name"
+    if (Test-Path $staging) { Stop-Setup "$staging exists from an earlier failed run; delete it and run again" }
+    New-Item -ItemType Directory -Force -Path $OpenClawHome | Out-Null
+    New-Clone $Source $staging @()
+    Invoke-Native 'git' @('-C', $staging, 'remote', 'remove', 'origin')
+    $target = Join-Path $Ro $Name
+    if (Test-Path $target) { Stop-Setup "$target reappeared before the move (is the sandbox running?); $staging is kept" }
+    Move-Item -LiteralPath $staging -Destination $target
+}
+
 function Initialize-Workspace {
     foreach ($dir in @($Space, $Ro, (Join-Path $Space 'out'))) {
         if (Test-Path $dir) { Write-Host "exists: $dir" }
         elseif ($PSCmdlet.ShouldProcess($dir, 'create folder')) { New-Item -ItemType Directory -Path $dir | Out-Null }
     }
 
-    if (Test-Path $Clone) { Write-Host "exists: $Clone" }
-    elseif ($PSCmdlet.ShouldProcess($Clone, "clone $Repo (branch main), set origin to GitHub")) {
+    if (Test-Path $Clone) {
+        # After an agent run, package.json is the agent's: npm ci with network would run its scripts. So no re-install.
+        if (-not (Test-Path (Join-Path $Clone 'node_modules'))) { Stop-Setup "$Clone has no node_modules; delete the clone (in a container) and run setup.ps1 again" }
+        Write-Host "exists: $Clone"
+    }
+    elseif ($PSCmdlet.ShouldProcess($Clone, "clone $Repo (branch main), set origin to GitHub, npm ci in a $Image container")) {
         New-Clone $Repo $Clone @('--branch', 'main')
         Invoke-Native 'git' @('-C', $Clone, 'remote', 'set-url', 'origin', $Origin)
-    }
-
-    # npm ci needs the network once; the agent's sandbox never has it.
-    if (Test-Path (Join-Path $Clone 'node_modules')) { Write-Host "exists: $Clone\node_modules" }
-    elseif ($PSCmdlet.ShouldProcess($Clone, "npm ci in a $Image container")) {
-        Invoke-Native 'docker' @('run', '--rm', '-v', "${Clone}:/workspace/commons", '-w', '/workspace/commons', $Image, 'npm', 'ci', '--no-audit', '--no-fund')
+        # npm ci needs the network, so it runs here only, on the clone just made from main; the agent's sandbox never has it.
+        Invoke-Native 'docker' @('run', '--rm', '--cap-drop', 'ALL', '-v', "${Clone}:/workspace/commons", '-w', '/workspace/commons', $Image, 'npm', 'ci', '--no-audit', '--no-fund')
     }
 
     $Live = Join-Path $OpenClawHome 'openclaw.json'
@@ -99,8 +113,7 @@ function Add-Project([string] $Path) {
     $target = Join-Path $Ro $name
     if (Test-Path $target) { Stop-Setup "$target exists; use -Refresh $name" }
     if ($PSCmdlet.ShouldProcess($target, "clone $source, remove its origin")) {
-        New-Clone $source $target @()
-        Invoke-Native 'git' @('-C', $target, 'remote', 'remove', 'origin')
+        Copy-ProjectIn $source $name
         $list = Read-Sources
         $list | Add-Member -NotePropertyName $name -NotePropertyValue $source -Force
         New-Item -ItemType Directory -Force -Path $OpenClawHome | Out-Null
@@ -115,8 +128,7 @@ function Update-Project([string] $Name) {
     $target = Join-Path $Ro $Name
     if ($PSCmdlet.ShouldProcess($target, "delete in a container, clone $source again")) {
         Remove-InWorkspace "ro/$Name"
-        New-Clone $source $target @()
-        Invoke-Native 'git' @('-C', $target, 'remote', 'remove', 'origin')
+        Copy-ProjectIn $source $Name
         Write-Host "refreshed: ro/$Name. Run: openclaw sandbox recreate --agent main"
     }
 }

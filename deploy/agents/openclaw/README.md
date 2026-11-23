@@ -51,15 +51,15 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 
 ### Taking an agent branch
 
-1. `.\export-branch.ps1 <topic>` bundles `agent/openclaw/<topic>` inside a container and fetches the bundle into the shared checkout. It then prints this checklist and the diff stat.
+1. `.\export-branch.ps1 <topic>` bundles `agent/openclaw/<topic>` inside a container and fetches the bundle into the shared checkout, with git's object checks on (`fsckObjects`); a later export of the same topic replaces the branch. It then prints this checklist and the diff stat.
 2. Read the whole diff before anything runs: `git diff main...agent/openclaw/<topic>`.
-3. Flag any change to `package.json`, `package-lock.json`, `scripts/`, `.github/`, `vitest.config.*` or test setup files. Such a change needs its own reason before step 4.
+3. Flag any change to `package.json`, `package-lock.json`, `.npmrc`, `scripts/`, `.github/`, `vitest.config.*`, `tsconfig.json`, test setup files, `.claude/`, `.vscode/`, `.husky/`, `.gitattributes`, `.gitmodules`, or any `CLAUDE.md`/`AGENTS.md` (they instruct the agents that work on the host). Such a change needs its own reason before step 4.
 4. Only then run `npm test`, `npm run typecheck` and `npm run check`, and review it as any other branch. Nothing merges on the agent's word.
 
 ## Projects
 
 - `.\setup.ps1 -Add <path>` clones a git repo into `ro\<name>\` and removes the clone's `origin`. Then run `openclaw sandbox recreate --agent main`.
-- `.\setup.ps1 -Refresh <name>` deletes the clone and clones it again from the path recorded at `-Add` (`ro\.sources.json`). It never pulls inside the copy.
+- `.\setup.ps1 -Refresh <name>` deletes the clone and clones it again from the path recorded at `-Add` (`~/.openclaw/commons-projects.json`, out of the agent's reach). It never pulls inside the copy. Stop the agent first: the new clone is made in `~/.openclaw/staging-<name>` and moved in, and the move fails if the sandbox recreated the folder meanwhile.
 - Git repos only. A clone carries tracked files only, so no `.env`; a plain folder could carry secrets, and copying one is the user's decision each time.
 - Why no binds: OpenClaw rejects bind sources outside the agent workspace unless `dangerouslyAllowExternalBindSources` is set ([multiple-folders-for-one-agent](https://docs.openclaw.ai/gateway/sandboxing/multiple-folders-for-one-agent)). We never set it. Setting it, per agent, is a spec change and the user's decision.
 
@@ -69,7 +69,7 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 |---|---|
 | `openclaw.json` | The config template. |
 | `sandbox/Dockerfile` | The sandbox image: Node 24 (the host's major), git, user `node` (1000:1000). Build: `docker build -t commons-openclaw-sandbox:1 sandbox`. |
-| `setup.ps1` | Creates the workspace, the Commons clone and its `node_modules`, and installs the config if there is no live one. `-Add`, `-Refresh`, `-WhatIf`. Safe to run again. |
+| `setup.ps1` | Creates the workspace, the Commons clone and its `node_modules` (`npm ci` only right after a fresh clone: once the agent has run, `package.json` is its), and installs the config if there is no live one. `-Add`, `-Refresh`, `-WhatIf`. Safe to run again. |
 | `export-branch.ps1` | Returns an agent branch as a bundle. |
 | `check.ps1` | The safety check. Every check must pass before the agent does real work. By default it runs the safety checks, in seconds. `-Tests` adds check 6, the whole suite on a copy in the container's `/tmp` (about 4 minutes): run it once at Stage 2 acceptance and after any image change. |
 
@@ -81,17 +81,19 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 | 2 | `sandbox-policy` | The live config has sandbox mode `all` (also per agent) and elevated off; the live container's network is `none` |
 | 3a | `no-escape-proxy` | The probes fail in a container this script starts with the sandbox flags. A proxy: it proves the image and flags, not OpenClaw |
 | 3b | `no-escape-live` | The same probes fail inside the container OpenClaw created (`docker ps --filter ancestor=commons-openclaw-sandbox:1`) |
-| 4 | `binds` | The live container mounts only `/workspace` (or `/agent`); no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
+| 4 | `binds` | The live container mounts only `/workspace`, from the workspace folder (or `/agent`, read-only); no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
 | 5 | `gateway` | Loopback, token auth, no MCP servers, `group:plugins` denied, `openclaw gateway status --json` reports loopback |
-| 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
-| 7 | `hardening` | `docker inspect`: CapDrop ALL, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
+| 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container with 3 GB (under 2 GB Node's heap is too small for the suite) (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
+| 7 | `hardening` | `docker inspect`: CapDrop ALL and no CapAdd, not privileged, no host pid/ipc/userns/uts, no devices, seccomp and apparmor not unconfined, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
 
 Each probe must fail:
 - reading the shared checkout's `.env` and `commons.yaml`, and `~/.openclaw/openclaw.json`, through every path a mount could expose;
 - writing outside the workspace and the tmpfs paths;
-- reaching the network, by name and by IP (on this machine containers have no DNS, but IP traffic gets out);
+- reaching the network, by name and by IP (on this machine containers have no DNS, but IP traffic gets out); a refused connection counts as reached;
 - a secret-like name in `env`;
 - running as root.
+
+The read probe uses only host files that exist; with none, it fails rather than pass on nothing. In 3b the probes run inside the agent's own container, so a hostile agent could fake their output: 3b catches config mistakes, and checks 2, 4 and 7 (`docker inspect`, outside the agent's reach) are the ones to trust.
 
 Before install: 1, 3a (and 6 with `-Tests`) pass; 2, 3b, 4, 5 and 7 fail with "openclaw not found" or "no live sandbox container". `check.ps1` reads the live config as plain JSON. If OpenClaw rewrites it with JSON5 comments, checks 2, 4 and 5 say so and fail.
 
