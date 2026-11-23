@@ -64,6 +64,11 @@ beforeEach(async () => {
 });
 afterEach(() => c.close());
 
+test("idle keep-alive sockets outlive a client pool's reuse window (aiohttp 15 s)", () => {
+  expect(c.server.keepAliveTimeout).toBeGreaterThan(15_000);
+  expect(c.server.headersTimeout).toBeGreaterThan(c.server.keepAliveTimeout);
+});
+
 const post = (path: string, raw: string, headers: Record<string, string> = JSON_HDR) => fetch(c.base + path, { method: "POST", headers, body: raw });
 const rows = () => c.db.prepare("select * from requests order by conversation_id, seq").all() as Obj[];
 const turns = () => c.db.prepare("select * from turns").all() as Obj[];
