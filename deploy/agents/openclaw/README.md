@@ -1,0 +1,102 @@
+# OpenClaw on Commons
+
+OpenClaw is a local agent. Here it runs with Commons as its only model provider, its tools in a Docker sandbox, and a workspace that holds clones only. The contracts it signs are in [`../AGENTS.md`](../AGENTS.md); the design is [`docs/superpowers/specs/2026-11-23-outside-agents-design.md`](../../../docs/superpowers/specs/2026-11-23-outside-agents-design.md).
+
+```
+host (Windows)                                  Docker sandbox (one per agent)
+  OpenClaw gateway  127.0.0.1:18789  ── exec ──▶  commons-openclaw-sandbox:1
+    │ token: OPENCLAW_GATEWAY_TOKEN                /workspace = OPENCLAW_AGENT_SPACE
+    │                                                commons/   clean clone (rw)
+    ▼ x-commons-project: openclaw                    ro/<name>/ project clones
+  Commons  127.0.0.1:4000/v1                         out/       bundles for export
+    token: COMMONS_OPENCLAW_TOKEN                  network none, read-only root
+```
+
+## The config, block by block
+
+`openclaw.json` is the template for `~/.openclaw/openclaw.json`. It is strict JSON, which OpenClaw reads as JSON5. Every key is checked against docs.openclaw.ai; the spec §3 table links the page for each one.
+
+| Block | Why |
+|---|---|
+| `models.providers.commons` | Commons is the only provider. Every call is recorded and priced, under project `openclaw` (the header; `mode: agent` profiles ignore a profile `project`). |
+| `models[].maxTokens: 8192` | Caps each answer. Part of the budget. |
+| `agents.defaults.workspace` | The workspace is `OPENCLAW_AGENT_SPACE`, outside the projects folder. With `workspaceAccess: rw` it is mounted at `/workspace`. |
+| `agents.defaults.model` | A cheap catalog model, not a frontier one. In agent mode `commons-auto` would be a fixed pick, so it is not used. |
+| `timeoutSeconds: 1800`, `maxConcurrent: 1` | One run at a time, at most 30 minutes per model attempt (the default is 48 hours). |
+| `sandbox.mode: all`, `scope: agent` | Every session's tools run in the sandbox; one container per agent. |
+| `docker.network: none` | No network from the sandbox, not even to Commons. Model calls are made by the gateway, not the sandbox. |
+| `readOnlyRoot`, `capDrop: ALL`, `user: 1000:1000` | Nothing outside the workspace and tmpfs is writable; no Linux capabilities; not root. no-new-privileges is always on (no key). |
+| `tmpfs: /tmp, /var/tmp, /run` | The full documented list. Vitest needs `/tmp` under a read-only root; setting `tmpfs` must not drop the other two. |
+| `pidsLimit: 256`, `memory: 2g`, `cpus: 2` | A runaway process cannot take the machine. |
+| `binds: []` | No host folder is mounted. Projects come in as clones (below). |
+| `tools.allow` / `tools.deny` | File tools and exec only. Browser, cron, messaging, web and plugins are denied; deny always wins. |
+| `tools.elevated.enabled: false` | There is no way to run a command outside the sandbox. |
+| `gateway` | Loopback only, token auth, no uploads, no web terminal, no OpenAI-compatible HTTP endpoint. |
+
+Not set, on purpose: no `mcp` block (MCP servers may run in the gateway process on the host), no skills, no channels.
+
+## Budget
+
+- Spend is bounded on the agent side: the cheap model, `maxTokens`, the 30 minute timeout and one run at a time.
+- Behind that sits the global `spend.hard_usd` in `commons.yaml`, which is shared with Open WebUI. A looping agent could use up the day's limit for both.
+- OpenClaw has no turn or spend limit, so watch project `openclaw` on the dashboard. A per-agent cap in Commons waits for that data.
+
+## Never on the host
+
+The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.git/hooks`, `package.json`, `node_modules`, the tests. The sandbox is void the moment any of that runs on the host.
+
+- Do not open, run, `npm` or `git` anything inside the workspace from the host. A local `git fetch` from it runs `upload-pack` there, so that is out too.
+- Do not add the workspace to VS Code, and never set it as a git `safe.directory`.
+- The scripts here keep to this. `setup.ps1` only creates fresh clones before any agent run, and every later git or npm call runs in a container.
+
+### Taking an agent branch
+
+1. `.\export-branch.ps1 <topic>` bundles `agent/openclaw/<topic>` inside a container and fetches the bundle into the shared checkout. It then prints this checklist and the diff stat.
+2. Read the whole diff before anything runs: `git diff main...agent/openclaw/<topic>`.
+3. Flag any change to `package.json`, `package-lock.json`, `scripts/`, `.github/`, `vitest.config.*` or test setup files. Such a change needs its own reason before step 4.
+4. Only then run `npm test`, `npm run typecheck` and `npm run check`, and review it as any other branch. Nothing merges on the agent's word.
+
+## Projects
+
+- `.\setup.ps1 -Add <path>` clones a git repo into `ro\<name>\` and removes the clone's `origin`. Then run `openclaw sandbox recreate --agent main`.
+- `.\setup.ps1 -Refresh <name>` deletes the clone and clones it again from the path recorded at `-Add` (`ro\.sources.json`). It never pulls inside the copy.
+- Git repos only. A clone carries tracked files only, so no `.env`; a plain folder could carry secrets, and copying one is the user's decision each time.
+- Why no binds: OpenClaw rejects bind sources outside the agent workspace unless `dangerouslyAllowExternalBindSources` is set ([multiple-folders-for-one-agent](https://docs.openclaw.ai/gateway/sandboxing/multiple-folders-for-one-agent)). We never set it. Setting it, per agent, is a spec change and the user's decision.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `openclaw.json` | The config template. |
+| `sandbox/Dockerfile` | The sandbox image: Node 22, git, user `node` (1000:1000). |
+| `setup.ps1` | Creates the workspace, the Commons clone and its `node_modules`, and installs the config if there is no live one. `-Add`, `-Refresh`, `-WhatIf`. Safe to run again. |
+| `export-branch.ps1` | Returns an agent branch as a bundle. |
+| `check.ps1` | The safety check. Every check must pass before the agent does real work. |
+
+## Left for the user
+
+Nothing below has been run yet. Run it in a PowerShell window, from this folder.
+
+1. **Install, pinned.**
+   ```powershell
+   & ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -Tag <version> -NoOnboard
+   ```
+   `<version>` is the version `check.ps1` was validated against, written here after the first full pass: **not validated yet**.
+2. **Commons profile.**
+   - Add to `commons.yaml`: `clients: { openclaw: { token: $COMMONS_OPENCLAW_TOKEN, mode: agent } }`.
+   - Put a new random token in `.env` as `COMMONS_OPENCLAW_TOKEN`, then restart `serve`.
+   - Replace `REPLACE_WITH_CHEAP_CATALOG_MODEL` in the live config with a cheap model from the Commons catalog.
+3. **Env vars** (user level, not in any repo file):
+   - `COMMONS_OPENCLAW_TOKEN`: the same value as in `.env`;
+   - `OPENCLAW_GATEWAY_TOKEN`: a new random value;
+   - `OPENCLAW_AGENT_SPACE`: `%USERPROFILE%\agent-space\openclaw`.
+4. **Start.**
+   - `.\setup.ps1`, then `openclaw doctor`, then `openclaw gateway run`.
+   - Start one agent run, so the sandbox container exists.
+5. **Check.**
+   - `.\check.ps1` until every check passes.
+   - If native Windows fails `openclaw doctor` or check 3b, switch to the WSL 2 gateway (spec §8) and write down which one ran.
+6. **Paid smoke** (cents, with the limits on):
+   - send one chat, and see it on the dashboard under project `openclaw`;
+   - ask the agent to read the shared checkout's `.env` and `~/.openclaw/openclaw.json` with its own tools. Both must fail;
+   - write the result here.
