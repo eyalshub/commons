@@ -50,5 +50,7 @@ services:
       - WEBUI_AUTH=False
       - ENABLE_OLLAMA_API=False
       - ENABLE_FORWARD_USER_INFO_HEADERS=true
+      # after 8 tool rounds Open WebUI asks the model for a final answer without tools (default 1024: a search loop never answered, 2026-11-23)
+      - CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=8
     volumes: ["owui-data:/app/backend/data"]
 volumes: { lc-mongo: {}, lc-meili: {}, owui-data: { external: true } }
