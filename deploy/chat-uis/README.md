@@ -57,6 +57,10 @@ YouTube / GitHub / V2EX reading: service `reach` (Agent Reach CLI behind an Open
 
 Check it answers: `curl "http://127.0.0.1:8888/search?q=test&format=json"` returns JSON (a 403 means `formats` lacks `json`). Google may rate-limit the container after many queries; the other engines keep answering. The main README's web-search sections say how the results are recorded and kept out of reflection.
 
+## Voice (listen and speak)
+
+Local Whisper for speech-to-text and the `tts` service (Edge Hebrew voices, `127.0.0.1:5050`) for text-to-speech, both free. Started with `docker compose up -d --build tts open-webui`. Setup, switching to OpenAI / Groq / ElevenLabs / Azure, and troubleshooting: `voice/README.md`.
+
 ## Tools from Commons
 
 With `tools.reach.enabled: true` in `commons.yaml` (main README, "Tools: agent-reach through Commons"), Commons serves `reach_read`, `reach_search` and `reach_subtitle` at `http://host.docker.internal:4000/tools/openapi.json`. Register that URL once per UI; every model in that UI then has the tools.

@@ -16,7 +16,8 @@ const markers = [
 
 const root = resolve(process.argv[2] ?? ".");
 const self = fileURLToPath(import.meta.url);
-const skip = new Set(["node_modules", ".git"]);
+// .commons/ is the gateway's runtime data (gitignored): recorded traffic may quote anything, and it is never committed.
+const skip = new Set(["node_modules", ".git", ".commons"]);
 const hits = [];
 
 function walk(dir) {

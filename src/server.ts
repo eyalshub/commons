@@ -377,7 +377,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
 /** The gateway: POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions; GET /health, /v1/models; each /v1 route also under /p/<provider>; /_commons/ when deps.dashboard is set; /tools when deps.tools is set. Not listening yet. */
 export function createServer(deps: ServerDeps): Server {
   const log = deps.log ?? defaultLog;
-  return createHttpServer((req, res) => {
+  const server = createHttpServer((req, res) => {
     // read per request, so serve can attach the dashboard once it knows its port; every other path is the gateway, unchanged
     const url = req.url ?? "";
     const sub = deps.tools && url.startsWith(TOOLS_PREFIX) ? deps.tools : deps.dashboard && url.startsWith("/_commons") ? deps.dashboard : undefined;
@@ -389,4 +389,8 @@ export function createServer(deps: ServerDeps): Server {
       else res.end();
     });
   });
+  // keep idle sockets open longer than client pools reuse them (aiohttp, Open WebUI: 15 s); Node's 5 s default cut a reused socket ("Server disconnected")
+  server.keepAliveTimeout = 75_000;
+  server.headersTimeout = 76_000; // must stay above keepAliveTimeout
+  return server;
 }

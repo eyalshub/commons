@@ -51,6 +51,12 @@ export function prepareBody(req: UpstreamRequest, dropped?: string[]): Record<st
   const { kind, url } = req.resolved.provider;
   if (kind === "openai" && out.stream === true) out.stream_options = { ...(out.stream_options as Obj), include_usage: true };
   if (url?.includes("openrouter.ai")) out.usage = { ...(out.usage as Obj), include: true };
+  // shortcut: OpenAI's gpt-6 family rejects max_tokens, and tools while reasoning is on (chat completions); widen the prefix when a new family does the same.
+  // gpt-6.1-sol and gpt-6-astra also reject "none", so they cannot take tools here at all (2026-11-19): that needs /v1/responses.
+  if (kind === "openai" && req.resolved.model.startsWith("gpt-6")) {
+    if (out.max_tokens !== undefined && out.max_completion_tokens === undefined) { out.max_completion_tokens = out.max_tokens; delete out.max_tokens; }
+    if (Array.isArray(out.tools) && out.tools.length && out.reasoning_effort === undefined) out.reasoning_effort = "none";
+  }
   return out;
 }
 

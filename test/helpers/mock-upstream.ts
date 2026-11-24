@@ -230,6 +230,7 @@ ${m.content}`) : null);
   return {
     base: `http://127.0.0.1:${port}`,
     port,
+    server,
     config,
     dashboard,
     mock,
