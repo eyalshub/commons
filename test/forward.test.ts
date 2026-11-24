@@ -136,6 +136,18 @@ test("prepareBody: openrouter adds usage.include=true", () => {
   expect(out).toEqual({ model: "served-model", messages: [], usage: { include: true } });
 });
 
+test("prepareBody: gpt-6 on openai gets max_completion_tokens, and reasoning_effort none with tools", () => {
+  const gpt6 = (body: Record<string, unknown>) => prepareBody({ ...req({ kind: "openai", body }), resolved: { ...resolved("openai"), model: "gpt-6-sol" } });
+  expect(gpt6({ messages: [], max_tokens: 9, tools: [{ type: "function" }] })).toEqual({ model: "gpt-6-sol", messages: [], max_completion_tokens: 9, tools: [{ type: "function" }], reasoning_effort: "none" });
+  expect(gpt6({ messages: [], tools: [{ type: "function" }], reasoning_effort: "low" }).reasoning_effort).toBe("low"); // the client's choice stays
+  expect(gpt6({ messages: [] })).toEqual({ model: "gpt-6-sol", messages: [] });
+});
+
+test("prepareBody: other openai models keep max_tokens and get no reasoning_effort", () => {
+  const out = prepareBody(req({ kind: "openai", body: { model: "x", messages: [], max_tokens: 9, tools: [{ type: "function" }] } }));
+  expect(out).toEqual({ model: "served-model", messages: [], max_tokens: 9, tools: [{ type: "function" }] });
+});
+
 // --- headers ------------------------------------------------------------------
 
 test("headers: inbound x-api-key and authorization are replaced by the provider key; anthropic-version and anthropic-beta pass through", async () => {
