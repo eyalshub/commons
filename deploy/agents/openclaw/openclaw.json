@@ -46,12 +46,14 @@
   "memory": { "search": { "enabled": false, "rememberAcrossConversations": false } },
   "plugins": { "entries": { "memory-core": { "config": { "dreaming": { "enabled": false } } } } },
   "tools": {
-    "allow": ["group:fs", "group:runtime", "group:sessions"],
-    "deny": ["group:ui", "group:automation", "group:messaging", "group:web", "group:plugins"],
+    "allow": ["group:fs", "group:runtime"],
+    "deny": ["group:ui", "group:automation", "group:messaging", "group:web", "group:plugins", "group:sessions"],
+    "sessions": { "visibility": "self" },
     "elevated": { "enabled": false }
   },
   "gateway": {
     "mode": "local",
+    "cliAgents": { "enabled": false },
     "bind": "loopback",
     "port": 18789,
     "auth": { "mode": "token", "token": "${OPENCLAW_GATEWAY_TOKEN}" },

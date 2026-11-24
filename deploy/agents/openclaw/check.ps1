@@ -233,6 +233,10 @@ function Test-Gateway {
     if ($Live.gateway.auth.mode -ne 'token') { $problems += "gateway.auth.mode is '$($Live.gateway.auth.mode)'" }
     if ($Live.PSObject.Properties.Name -contains 'mcp' -or $Live.PSObject.Properties.Name -contains 'mcpServers') { $problems += 'MCP servers are configured' }
     if (@($Live.tools.deny) -notcontains 'group:plugins') { $problems += 'group:plugins is not denied' }
+    # The gateway lists the host's Claude Code sessions (~/.claude); the agent must not reach any session but its own.
+    if (@($Live.tools.deny) -notcontains 'group:sessions') { $problems += 'group:sessions is not denied' }
+    if ($Live.tools.sessions.visibility -ne 'self') { $problems += "tools.sessions.visibility is '$($Live.tools.sessions.visibility)', want self" }
+    if ($Live.gateway.cliAgents.enabled -ne $false) { $problems += 'gateway.cliAgents is not off' }
     if ($Live.gateway.mode -ne 'local') { $problems += "gateway.mode is '$($Live.gateway.mode)', want local" }
     # Bundled skills are on by default: an empty allowBundled turns them off, and agents.defaults.skills [] shows the agent none.
     if (-not ($Live.skills.PSObject.Properties.Name -contains 'allowBundled' -and @($Live.skills.allowBundled).Count -eq 0)) { $problems += 'bundled skills are not off (skills.allowBundled: [])' }
