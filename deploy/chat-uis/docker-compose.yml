@@ -38,6 +38,12 @@ services:
     build: ./reach
     restart: unless-stopped
     ports: ["127.0.0.1:8890:8080"]
+  # Text-to-speech for Open WebUI: Microsoft Edge neural voices (Hebrew: he-IL-HilaNeural, he-IL-AvriNeural) behind an OpenAI-style /v1/audio/speech. Free, no key; Open WebUI reaches it as http://tts:5050/v1. Settings: voice/README.md.
+  tts:
+    build: ./tts # openai-edge-tts + the newest edge-tts; a 403 from Microsoft means rebuild with --no-cache
+    restart: unless-stopped
+    ports: ["127.0.0.1:5050:5050"]
+    environment: ["REQUIRE_API_KEY=False", "DEFAULT_VOICE=he-IL-HilaNeural", "DEFAULT_LANGUAGE=he-IL"]
   # Open WebUI, pinned version. Data lives in the pre-existing volume owui-data (external: never let compose create a new one).
   open-webui:
     image: ghcr.io/open-webui/open-webui:v0.13.3
@@ -52,5 +58,9 @@ services:
       - ENABLE_FORWARD_USER_INFO_HEADERS=true
       # after 8 tool rounds Open WebUI asks the model for a final answer without tools (default 1024: a search loop never answered, 2026-11-23)
       - CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=8
+      # Local Whisper (speech-to-text, engine ""): Hebrew forced, silence cut so it does not invent "תודה רבה". The model itself is a setting: voice/README.md.
+      - WHISPER_LANGUAGE=he
+      - WHISPER_VAD_FILTER=true
+    depends_on: [tts]
     volumes: ["owui-data:/app/backend/data"]
 volumes: { lc-mongo: {}, lc-meili: {}, owui-data: { external: true } }
