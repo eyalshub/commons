@@ -1,0 +1,14 @@
+# Hand-picked cases. Keep them short and checkable; add a case only from a real chat.
+# `case` is a unique id per case: it becomes part of the chat id header. Never reuse one.
+- vars: { case: c1, question: "כמה זה 15 אחוז מ-80?" }
+  assert: [{ type: contains, value: "12" }]
+- vars: { case: c2, question: "What is the capital of France? One word." }
+  assert: [{ type: icontains, value: "paris" }]
+- vars: { case: c3, question: "Write a TypeScript function that returns the median of a number array. Code only." }
+  assert:
+    - { type: icontains, value: "function" }
+    - { type: icontains, value: "sort" }
+- vars: { case: c4, question: "תן לי מתכון קצר לשקשוקה לשני אנשים: מצרכים ושלבים." }
+  assert:
+    - { type: icontains, value: "ביצים" }
+    - { type: llm-rubric, value: "A complete, sensible shakshuka recipe for two, in Hebrew, with ingredients and steps.", provider: { id: "openai:chat:deepseek/deepseek-v4-flash", config: { apiBaseUrl: "http://localhost:4000/v1", apiKeyEnvar: COMMONS_EVAL_TOKEN, headers: { x-commons-project: model-trial, x-openwebui-chat-id: "eval-{{ env.EVAL_RUN }}-judge-c4" } } } }

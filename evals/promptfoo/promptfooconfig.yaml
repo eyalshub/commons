@@ -1,0 +1,35 @@
+# Model selection evals through Commons (see AGENTS.md here). Every call goes through the gateway,
+# so it is recorded, priced and under the spend guard. Project model-trial is in memory.skip_projects.
+# PAID: each run calls real models. Ask the user before `promptfoo eval`.
+# http providers (not openai:chat) because only they render per-test vars into headers: every case of every run
+# gets its own chat id (x-openwebui-chat-id = eval-<EVAL_RUN>-<provider>-<case>), so a rerun never looks like a regenerate.
+description: Commons model selection
+prompts:
+  - "{{question}}"
+providers:
+  - id: http
+    label: commons-auto
+    config: &commons
+      url: "{{ env.COMMONS_EVAL_URL or 'http://localhost:4000/v1/chat/completions' }}"
+      method: POST
+      headers: &h
+        content-type: application/json
+        authorization: "Bearer {{ env.COMMONS_EVAL_TOKEN }}"   # profile clients.eval (mode chat); never commit it
+        x-commons-project: model-trial
+        x-openwebui-chat-id: "eval-{{ env.EVAL_RUN }}-auto-{{ case }}"
+      body: { model: commons-auto, max_tokens: 600, messages: [{ role: user, content: "{{ prompt }}" }] }
+      transformResponse: json.choices[0].message.content
+  - id: http
+    label: v4-flash
+    config:
+      <<: *commons
+      headers: { <<: *h, x-openwebui-chat-id: "eval-{{ env.EVAL_RUN }}-flash-{{ case }}" }
+      body: { model: deepseek/deepseek-v4-flash, max_tokens: 600, messages: [{ role: user, content: "{{ prompt }}" }] }
+  - id: http
+    label: glm-5.3
+    config:
+      <<: *commons
+      headers: { <<: *h, x-openwebui-chat-id: "eval-{{ env.EVAL_RUN }}-glm-{{ case }}" }
+      body: { model: z-ai/glm-5.3, max_tokens: 600, messages: [{ role: user, content: "{{ prompt }}" }] }
+# Cost per call comes from Commons (dashboard, or requests of project model-trial): promptfoo cannot price these model ids.
+tests: file://cases.yaml
