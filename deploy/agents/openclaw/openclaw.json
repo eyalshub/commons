@@ -19,6 +19,8 @@
       "model": { "primary": "commons/REPLACE_WITH_CHEAP_CATALOG_MODEL" },
       "timeoutSeconds": 1800,
       "maxConcurrent": 1,
+      "skills": [],
+      "compaction": { "memoryFlush": { "enabled": false } },
       "sandbox": {
         "mode": "all",
         "backend": "docker",
@@ -40,12 +42,16 @@
       }
     }
   },
+  "skills": { "allowBundled": [] },
+  "memory": { "search": { "enabled": false } },
+  "plugins": { "entries": { "memory-core": { "config": { "dreaming": { "enabled": false } } } } },
   "tools": {
-    "allow": ["group:fs", "group:runtime", "group:sessions", "group:memory"],
+    "allow": ["group:fs", "group:runtime", "group:sessions"],
     "deny": ["group:ui", "group:automation", "group:messaging", "group:web", "group:plugins"],
     "elevated": { "enabled": false }
   },
   "gateway": {
+    "mode": "local",
     "bind": "loopback",
     "port": 18789,
     "auth": { "mode": "token", "token": "${OPENCLAW_GATEWAY_TOKEN}" },

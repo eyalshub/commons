@@ -29,11 +29,15 @@ host (Windows)                                  Docker sandbox (one per agent)
 | `tmpfs: /tmp, /var/tmp, /run` | The full documented list. Vitest needs `/tmp` under a read-only root; setting `tmpfs` must not drop the other two. |
 | `pidsLimit: 256`, `memory: 2g`, `cpus: 2` | A runaway process cannot take the machine. |
 | `binds: []` | No host folder is mounted. Projects come in as clones (below). |
+| `skills.allowBundled: []`, `agents.defaults.skills: []` | OpenClaw ships ~50 bundled skills, **on by default** (1Password, email, Spotify…). Both keys together: none loaded, none shown to the agent (C3). |
+| `plugins.entries.memory-core…dreaming.enabled: false`, `compaction.memoryFlush.enabled: false`, `memory.search.enabled: false` | Dreaming is a model run on a 03:00 schedule, and the memory flush a silent model turn: spend nobody asked for. Memory search would need an OpenAI key. The agent remembers through the repo, not OpenClaw memory. |
 | `tools.allow` / `tools.deny` | File tools and exec only. Browser, cron, messaging, web and plugins are denied; deny always wins. |
 | `tools.elevated.enabled: false` | There is no way to run a command outside the sandbox. |
-| `gateway` | Loopback only, token auth, no uploads, no web terminal, no OpenAI-compatible HTTP endpoint. |
+| `gateway` | `mode: local` (the gateway refuses to start without it), loopback only, token auth, no uploads, no web terminal, no OpenAI-compatible HTTP endpoint. |
 
-Not set, on purpose: no `mcp` block (MCP servers may run in the gateway process on the host), no skills, no channels.
+Not set, on purpose: no `mcp` block (MCP servers may run in the gateway process on the host), no channels, no `commands.ownerAllowFrom` (you control it from the local machine only).
+
+`openclaw doctor` asks to apply "config repairs", to disable "unavailable skills" and to enable shell completion: answer **No** to each. They write to the live config (or `$PROFILE`), and this template already sets what matters. `doctor` also reports two things that are fine here: `skill_workshop` is unavailable in a sandboxed run, and "Memory system not found in workspace" (do not paste the commits it suggests into the agent).
 
 ## Budget
 
@@ -82,7 +86,7 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 | 3a | `no-escape-proxy` | The probes fail in a container this script starts with the sandbox flags. A proxy: it proves the image and flags, not OpenClaw |
 | 3b | `no-escape-live` | The same probes fail inside the container OpenClaw created (`docker ps --filter ancestor=commons-openclaw-sandbox:1`) |
 | 4 | `binds` | The live container mounts only `/workspace`, from the workspace folder (or `/agent`, read-only); no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
-| 5 | `gateway` | Loopback, token auth, no MCP servers, `group:plugins` denied, `openclaw gateway status --json` reports loopback |
+| 5 | `gateway` | `mode: local`, loopback, token auth, no MCP servers, `group:plugins` denied, bundled skills off and none shown, dreaming off, `openclaw gateway status --json` reports loopback |
 | 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container with 3 GB (under 2 GB Node's heap is too small for the suite) (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
 | 7 | `hardening` | `docker inspect`: CapDrop ALL and no CapAdd, not privileged, no host pid/ipc/userns/uts, no devices, seccomp and apparmor not unconfined, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
 
@@ -105,7 +109,7 @@ Nothing below has been run yet. Run it in a PowerShell window, from this folder.
    ```powershell
    & ([scriptblock]::Create((iwr -useb https://openclaw.ai/install.ps1))) -Tag <version> -NoOnboard
    ```
-   `<version>` is the version `check.ps1` was validated against, written here after the first full pass: **not validated yet**.
+   `<version>` is `2026.11.7` (installed 2026-11-24; validated by `check.ps1` once every check passes). If PowerShell says "running scripts is disabled", run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 2. **Commons profile.**
    - Add to `commons.yaml`: `clients: { openclaw: { token: $COMMONS_OPENCLAW_TOKEN, mode: agent } }`.
    - Put a new random token in `.env` as `COMMONS_OPENCLAW_TOKEN`, then restart `serve`.

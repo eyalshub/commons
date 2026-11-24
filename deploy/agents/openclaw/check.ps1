@@ -10,7 +10,8 @@
     3b  no-escape-live     the same probes, with docker exec, in the container OpenClaw created
     4   binds              the live container mounts only the workspace (checked by source); no binds and no
                            dangerouslyAllowExternalBindSources in the live config
-    5   gateway            loopback + token, no MCP servers, group:plugins denied, gateway status reachable
+    5   gateway            mode local, loopback + token, no MCP servers, group:plugins denied, no skills,
+                           dreaming off, gateway status reachable
     6   tests-in-sandbox   only with -Tests: npm test, typecheck and check pass in the clone, in the proxy container
                            (about 15 minutes over the Windows bind mount; it proves the agent can work, not safety)
     7   hardening          docker inspect of the live container: caps (none added, not privileged), no host namespaces
@@ -219,6 +220,12 @@ function Test-Gateway {
     if ($Live.gateway.auth.mode -ne 'token') { $problems += "gateway.auth.mode is '$($Live.gateway.auth.mode)'" }
     if ($Live.PSObject.Properties.Name -contains 'mcp' -or $Live.PSObject.Properties.Name -contains 'mcpServers') { $problems += 'MCP servers are configured' }
     if (@($Live.tools.deny) -notcontains 'group:plugins') { $problems += 'group:plugins is not denied' }
+    if ($Live.gateway.mode -ne 'local') { $problems += "gateway.mode is '$($Live.gateway.mode)', want local" }
+    # Bundled skills are on by default: an empty allowBundled turns them off, and agents.defaults.skills [] shows the agent none.
+    if (-not ($Live.skills.PSObject.Properties.Name -contains 'allowBundled' -and @($Live.skills.allowBundled).Count -eq 0)) { $problems += 'bundled skills are not off (skills.allowBundled: [])' }
+    if (-not ($Live.agents.defaults.PSObject.Properties.Name -contains 'skills' -and @($Live.agents.defaults.skills).Count -eq 0)) { $problems += 'agents.defaults.skills is not []' }
+    # Dreaming is a scheduled background model run (03:00 by default): it spends without anyone asking.
+    if ($Live.plugins.entries.'memory-core'.config.dreaming.enabled -ne $false) { $problems += 'dreaming is not off' }
     $status = (Invoke-Quiet 'openclaw' @('gateway', 'status', '--json')) -join ' '
     if ($LASTEXITCODE -ne 0) { $problems += 'openclaw gateway status failed (is the gateway running?)' }
     elseif ($status -notmatch '127\.0\.0\.1|loopback|localhost') { $problems += 'gateway status does not report a loopback address' }
