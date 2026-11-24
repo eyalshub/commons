@@ -58,8 +58,12 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 
 1. `.\export-branch.ps1 <topic>` bundles `agent/openclaw/<topic>` inside a container and fetches the bundle into the shared checkout, with git's object checks on (`fsckObjects`); a later export of the same topic replaces the branch. It then prints this checklist and the diff stat.
 2. Read the whole diff before anything runs: `git diff main...agent/openclaw/<topic>`.
-3. Flag any change to `package.json`, `package-lock.json`, `.npmrc`, `scripts/`, `.github/`, `vitest.config.*`, `tsconfig.json`, test setup files, `.claude/`, `.vscode/`, `.husky/`, `.gitattributes`, `.gitmodules`, or any `CLAUDE.md`/`AGENTS.md` (they instruct the agents that work on the host). Such a change needs its own reason before step 4.
+3. Flag any change to `package.json`, `package-lock.json`, `.npmrc`, `scripts/`, `.github/`, `vitest.config.*`, `tsconfig.json`, `deploy/`, `evals/`, test setup files, `.claude/`, `.vscode/`, `.husky/`, `.gitattributes`, `.gitmodules`, or any `CLAUDE.md`/`AGENTS.md` (they instruct the agents that work on the host). Such a change needs its own reason before step 4.
 4. Only then run `npm test`, `npm run typecheck` and `npm run check`, and review it as any other branch. Nothing merges on the agent's word.
+
+### Tests in the sandbox
+
+The sandbox has 2 GB (`memory: 2g`), and the full suite needs 3 GB and is 6x slower over the bind mount. So the agent runs only the tests of what it touched (`npx vitest run test/<file>.test.ts`, CLAUDE.md's rule). The full suite runs at step 4 above, on the host, after the review. Raising `memory` to 3g was rejected on this 7.8 GB machine (spec, Stage 3).
 
 ## Projects
 

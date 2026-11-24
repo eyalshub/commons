@@ -37,10 +37,12 @@ $Space = $env:OPENCLAW_AGENT_SPACE
 $Branch = "agent/openclaw/$Topic"
 $Bundle = Join-Path (Join-Path $Space 'out') "$Topic.bundle"
 
-# 1. Bundle inside the sandbox image. safe.directory=* because the clone's owner differs from the container user.
+# 1. Bundle inside the sandbox image, with the same flags as check.ps1's proxy container. safe.directory names the one
+#    repo (its owner differs from the container user), not '*'.
 Invoke-Native 'docker' @('run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL',
+    '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', '1g',
     '-v', "${Space}:/workspace", $Image,
-    'git', '-c', 'safe.directory=*', '-C', '/workspace/commons', 'bundle', 'create', "/workspace/out/$Topic.bundle", $Branch)
+    'git', '-c', 'safe.directory=/workspace/commons', '-C', '/workspace/commons', 'bundle', 'create', "/workspace/out/$Topic.bundle", $Branch)
 
 # 2. On the host, git reads only the bundle file.
 Invoke-Native 'git' @('-C', $Target, 'bundle', 'verify', '--quiet', $Bundle)
@@ -51,7 +53,7 @@ Invoke-Native 'git' @('-C', $Target, '-c', 'transfer.fsckObjects=true', '-c', 'f
 Write-Host "`nfetched $Branch into $Target`n"
 Invoke-Native 'git' @('-C', $Target, 'diff', '--stat', "main...$Branch")
 $changed = & git -C $Target diff --name-only "main...$Branch"
-$risky = $changed | Where-Object { $_ -match '^(package(-lock)?\.json|\.npmrc|scripts/|\.github/|vitest\.config\.|test/helpers/|tsconfig\.json|\.claude/|\.vscode/|\.husky/|\.gitattributes|\.gitmodules|(.*/)?(CLAUDE|AGENTS)\.md$)' }
+$risky = $changed | Where-Object { $_ -match '^(package(-lock)?\.json|\.npmrc|scripts/|\.github/|vitest\.config\.|test/helpers/|tsconfig\.json|deploy/|evals/|\.claude/|\.vscode/|\.husky/|\.gitattributes|\.gitmodules|(.*/)?(CLAUDE|AGENTS)\.md$)' }
 foreach ($file in $risky) { Write-Host "FLAG (can run code on the host, or instruct a host agent): $file" }
 
 Write-Host @"
