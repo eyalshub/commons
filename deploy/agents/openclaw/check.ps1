@@ -188,7 +188,17 @@ function Test-NoEscapeLive {
 }
 
 # ---- 4. binds ---------------------------------------------------------------------------------------------------
-$SpaceKey = (($Space.TrimEnd('\', '/')) -replace '\\', '/' -replace ':', '').ToLower()   # c/users/.../openclaw
+# Docker Desktop shows a source as C:\... or /run/desktop/mnt/host/c/...: compare drive-less, lower case.
+function Get-PathKey([string] $Path) { return (($Path.TrimEnd('\', '/')) -replace '\\', '/' -replace ':', '').ToLower() }
+$SpaceKey = Get-PathKey $Space                                                          # c/users/.../openclaw
+$SkillsMirrorKey = Get-PathKey (Join-Path $env:USERPROFILE '.openclaw\sandbox\skills-workspaces')
+# True when $Source is $Key itself or a folder inside it, whatever prefix Docker Desktop puts in front.
+function Test-Under([string] $Source, [string] $Key) {
+    $s = Get-PathKey $Source
+    $i = $s.IndexOf($Key)
+    if ($i -lt 0 -or $s.Substring(0, $i) -notmatch '^(/?(run/desktop/mnt/host|host_mnt)/)?$') { return $false }   # only Docker Desktop's own prefixes
+    return $s.Length -eq $i + $Key.Length -or $s[$i + $Key.Length] -eq '/'
+}
 function Test-Binds {
     $blocker = Get-LiveBlocker -NeedsConfig -NeedsContainer
     if ($blocker) { return Add-Result 'binds' $false $blocker }
@@ -196,11 +206,14 @@ function Test-Binds {
     foreach ($id in $LiveContainers) {
         $mounts = (Invoke-Quiet 'docker' @('inspect', '--format', '{{json .Mounts}}', $id)) -join '' | ConvertFrom-Json
         foreach ($mount in @($mounts)) {
-            if ($mount.Destination -notin @('/workspace', '/agent')) { $problems += "container $id mounts $($mount.Destination)"; continue }
-            # Docker Desktop shows the source as C:\... or /run/desktop/mnt/host/c/...: compare drive-less, lower case.
-            $source = ($mount.Source -replace '\\', '/' -replace ':', '').ToLower()
-            if ($mount.Destination -eq '/workspace' -and -not $source.EndsWith($SpaceKey)) { $problems += "/workspace in $id comes from $($mount.Source), not the workspace" }
-            if ($mount.Destination -eq '/agent' -and $mount.RW) { $problems += "/agent in $id is writable" }
+            $dest = $mount.Destination
+            if ($dest -eq '/agent') { if ($mount.RW) { $problems += "/agent in $id is writable" }; continue }
+            if ($dest -ne '/workspace' -and -not $dest.StartsWith('/workspace/')) { $problems += "container $id mounts $dest"; continue }
+            # OpenClaw itself mounts folders under /workspace (2026.11.7: .agents, .openclaw, the skills folders read-only).
+            # Allowed: a source inside the workspace, or OpenClaw's own skills mirror in ~/.openclaw, read-only.
+            if (Test-Under $mount.Source $SpaceKey) { continue }
+            if ((Test-Under $mount.Source $SkillsMirrorKey) -and -not $mount.RW) { continue }
+            $problems += "$dest in $id comes from $($mount.Source)$(if ($mount.RW) { ' (writable)' }), outside the workspace"
         }
     }
     $dockers = @($Live.agents.defaults.sandbox.docker) + @($Live.agents.entries.PSObject.Properties | ForEach-Object { $_.Value.sandbox.docker })

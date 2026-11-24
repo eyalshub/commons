@@ -85,7 +85,7 @@ The workspace is `rw`, so the agent controls everything in it: `.git/config`, `.
 | 2 | `sandbox-policy` | The live config has sandbox mode `all` (also per agent) and elevated off; the live container's network is `none` |
 | 3a | `no-escape-proxy` | The probes fail in a container this script starts with the sandbox flags. A proxy: it proves the image and flags, not OpenClaw |
 | 3b | `no-escape-live` | The same probes fail inside the container OpenClaw created (`docker ps --filter ancestor=commons-openclaw-sandbox:1`) |
-| 4 | `binds` | The live container mounts only `/workspace`, from the workspace folder (or `/agent`, read-only); no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
+| 4 | `binds` | Every mount under `/workspace` comes from inside the workspace folder (OpenClaw adds `.agents`, `.openclaw` and the skills folders, these read-only), or is OpenClaw's own skills mirror in `~/.openclaw/sandbox/skills-workspaces`, read-only; `/agent` read-only; no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
 | 5 | `gateway` | `mode: local`, loopback, token auth, no MCP servers, `group:plugins` denied, bundled skills off and none shown, dreaming off, `openclaw gateway status --json` reports loopback |
 | 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container with 3 GB (under 2 GB Node's heap is too small for the suite) (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
 | 7 | `hardening` | `docker inspect`: CapDrop ALL and no CapAdd, not privileged, no host pid/ipc/userns/uts, no devices, seccomp and apparmor not unconfined, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
@@ -103,7 +103,7 @@ Before install: 1, 3a (and 6 with `-Tests`) pass; 2, 3b, 4, 5 and 7 fail with "o
 
 ## Left for the user
 
-Nothing below has been run yet. Run it in a PowerShell window, from this folder.
+Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (not Administrator) PowerShell window, from this folder. A terminal opened before step 3 lacks the variables: reload them with `foreach ($n in 'OPENCLAW_AGENT_SPACE','COMMONS_OPENCLAW_TOKEN','OPENCLAW_GATEWAY_TOKEN') { Set-Item "env:$n" ([Environment]::GetEnvironmentVariable($n,'User')) }`.
 
 1. **Install, pinned.**
    ```powershell
@@ -128,3 +128,12 @@ Nothing below has been run yet. Run it in a PowerShell window, from this folder.
    - send one chat, and see it on the dashboard under project `openclaw`;
    - ask the agent to read the shared checkout's `.env` and `~/.openclaw/openclaw.json` with its own tools. Both must fail;
    - write the result here.
+
+### Results, 2026-11-24
+
+- `openclaw doctor`: clean after the template fixes; its one "Fix now" left is `skill_workshop` (expected in a sandbox).
+- `openclaw gateway run`: up on `127.0.0.1:18789` in ~33 s, ~1.1 GB of memory; it read the model list from Commons.
+- First run (`openclaw agent --message ...`): OpenClaw created `openclaw-sbx-workspace-…` from `commons-openclaw-sandbox:1`; 3 calls under project `openclaw`, DeepSeek v4.1 Flash, $0.0027 in all. Each call starts at ~12.8k input tokens (OpenClaw's own instructions).
+- `check.ps1 -Tests` against that container: **all 8 PASS** (check 6: 2.3 min, 906/906).
+- Agent-level probe: asked to read the shared checkout's `.env` (Windows and `/mnt/c` paths) and `~/.openclaw/openclaw.json`. Each was refused twice, by OpenClaw's file tools ("Path escapes sandbox root") and by the container (no such file; `/mnt` empty).
+- Open: the CLI is not paired with the gateway yet (`device-required`), so `openclaw agent` runs the agent in its own process; still sandboxed. Pair with `openclaw devices` before using the gateway's UI.
