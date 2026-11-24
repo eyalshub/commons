@@ -43,7 +43,7 @@
     }
   },
   "skills": { "allowBundled": [] },
-  "memory": { "search": { "enabled": false } },
+  "memory": { "search": { "enabled": false, "rememberAcrossConversations": false } },
   "plugins": { "entries": { "memory-core": { "config": { "dreaming": { "enabled": false } } } } },
   "tools": {
     "allow": ["group:fs", "group:runtime", "group:sessions"],

@@ -30,7 +30,7 @@ host (Windows)                                  Docker sandbox (one per agent)
 | `pidsLimit: 256`, `memory: 2g`, `cpus: 2` | A runaway process cannot take the machine. |
 | `binds: []` | No host folder is mounted. Projects come in as clones (below). |
 | `skills.allowBundled: []`, `agents.defaults.skills: []` | OpenClaw ships ~50 bundled skills, **on by default** (1Password, email, Spotify…). Both keys together: none loaded, none shown to the agent (C3). |
-| `plugins.entries.memory-core…dreaming.enabled: false`, `compaction.memoryFlush.enabled: false`, `memory.search.enabled: false` | Dreaming is a model run on a 03:00 schedule, and the memory flush a silent model turn: spend nobody asked for. Memory search would need an OpenAI key. The agent remembers through the repo, not OpenClaw memory. |
+| `plugins.entries.memory-core…dreaming.enabled: false`, `compaction.memoryFlush.enabled: false`, `memory.search.enabled: false`, `rememberAcrossConversations: false` | Dreaming is a model run on a 03:00 schedule, and the memory flush a silent model turn: spend nobody asked for. Memory search would need an OpenAI key. The agent remembers through the repo, and memory across conversations is what Commons is for: a second store inside OpenClaw would duplicate it. |
 | `tools.allow` / `tools.deny` | File tools and exec only. Browser, cron, messaging, web and plugins are denied; deny always wins. |
 | `tools.elevated.enabled: false` | There is no way to run a command outside the sandbox. |
 | `gateway` | `mode: local` (the gateway refuses to start without it), loopback only, token auth, no uploads, no web terminal, no OpenAI-compatible HTTP endpoint. |
