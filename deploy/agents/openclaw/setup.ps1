@@ -56,8 +56,9 @@ function Read-Sources {
 
 # A fresh copy: --no-local copies objects instead of hardlinking them to the source repo,
 # so nothing the agent does to its copy can reach the original.
+# core.autocrlf=false: the agent's git runs on Linux; a CRLF checkout (Windows' default) shows it every file as modified.
 function New-Clone([string] $Source, [string] $Target, [string[]] $Extra) {
-    Invoke-Native 'git' (@('clone', '--quiet', '--no-local') + $Extra + @($Source, $Target))
+    Invoke-Native 'git' (@('clone', '--quiet', '--no-local', '-c', 'core.autocrlf=false') + $Extra + @($Source, $Target))
 }
 
 # Deletes an agent-touched folder from inside a container that sees only the workspace.
