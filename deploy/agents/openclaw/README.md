@@ -149,3 +149,19 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
 - `export-branch.ps1 -Topic first-task`: bundle fsck okay, 1 file, 1 line; one FLAG (`docs/AGENTS.md`, a file host agents read as instructions). The diff is wording only, LF, no hidden characters. Merged into main as `08cb2cd`; the agent's commit keeps its own identity (`OpenClaw Agent <agent@openclaw.local>`, repo-local, set by the agent because the sandbox has none).
 - Second try failed first: Commons was down, so every model call got `ECONNREFUSED` and OpenClaw gave up after 6 retries with "Couldn't connect to the AI service". The gateway was fine. Check port 4000 before blaming OpenClaw.
 - The agent's clone was based on `433e9ac` (before promptfoo reached main), so it reported `evals/` missing. Refresh the clone before the next task.
+
+### Results, Stage B0 (2026-11-25)
+
+Spike for the Stage B plan, Task 1. Live config only: `chatCompletions` on in `~/.openclaw/openclaw.json`; in `commons.yaml` the provider `openclaw` (`kind: openai`, `url: http://127.0.0.1:18789/v1`, key `$OPENCLAW_GATEWAY_TOKEN`, copied into `.env` from the user env var) and the model `openclaw/default` with `tier: long_context` (no route tier or alias picks it, so routing never sends a normal chat there). Calls were made with Node `fetch` as the Open WebUI profile, not from the Open WebUI container (spikes never touch the running containers). Spend: **$0.04**, 17 inner calls.
+
+| Question | Answer |
+|---|---|
+| Model → agent | Works. The gateway lists `openclaw`, `openclaw/default`, `openclaw/main`; `model` picks the agent |
+| Session per chat | The OpenAI `user` field gives a stable session (`agent:main:openai-user:<user>` in the gateway log): with the same `user` the second call recalled a word from the first; without `user` every call is stateless. Commons already passes `user` through. **Open WebUI sends no top-level `user`** (none in 639 stored Open WebUI bodies), so plan Task 2 (`session_user`) is needed |
+| Long run | 94 s for 30 files read; the stream is 3–7 chunks: a first byte in 1–2 s, then **85 s of silence**, then the whole answer. No progress is streamed, and Commons sends no SSE heartbeat (its "keep-alive" is the HTTP `keepAliveTimeout`, 75 s). Open WebUI's own client timeout is not set in `deploy/chat-uis/`, so its default applies: plan Task 4 measures a real run from Open WebUI |
+| Disconnect | Closing the client mid-run cancels it: Commons aborts upstream, OpenClaw logs `caller_signal_aborted`. Nothing half-done is committed by OpenClaw itself |
+| Web content in Open WebUI bodies | Two shapes: `role: "tool"` messages (native tool calls, 488 of 639 bodies) and Open WebUI's RAG template, a `### Task:` block with `<source id=...>` entries (284 bodies). Input for the B3 filter |
+| Cost shape | The outer `openclaw/default` row is under the Open WebUI profile's project (`personal`) with no cost; the inner DeepSeek rows are under `openclaw` with the real cost. Each step starts at ~10k input tokens; the 30-file run reached 79k |
+| Cold start | The first call took 78 s (sandbox container start); later calls 6–10 s |
+
+Side effect to know: the spike's outer conversations (`b0-chat-*`) are in project `personal`, so the reflection worker may read them.
