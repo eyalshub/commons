@@ -186,3 +186,8 @@ Side effect to know: the spike's outer conversations (`b0-chat-*`) are in projec
 ### Stage B1.5: `@read` from any chat (2026-11-25)
 
 With `routing: { read_agent: openclaw/read }` in `commons.yaml`, a chat on `commons-auto` can call the read agent for one message: write `@read` (or a `/projects/...` path) in the message. That message goes to `openclaw/read` (one OpenClaw session per chat, as before); the next message without the tag goes back to the chat's usual model. The write agent is never reached this way. Code and tests: `docs/modules/router.md`.
+
+Live check 2026-11-25 (cents), Commons as the Open WebUI profile on `commons-auto`: "@read List the top-level folders in /projects" → served by `openclaw/read`, the real folder names, 57 s (cold container); "Say hello in one word" in the same chat → DeepSeek, as usual.
+- The first live try found a bug: the gateway was down, the tier fallback sent the `@read` message to `glm-5.3`, which answered with an invented `ls` output. Fixed (`874362e`): an `@read` message has no fallback; the client gets the error.
+- A request that arrives while the gateway recovers its agent databases (after an unclean stop) gets **503** for about a minute ("agent database recovered after background inspection" in `~/.openclaw/gateway.log`); retry after that.
+- **Open: the detached gateway was stopped by a Ctrl+C at 12:13** (the log ends in `^C`, no exit line), the same signature as Commons' unexplained deaths (`0xC000013A`). The cause is not known; it is not the closing of a Claude Code session this time. If `@read` answers 502/503 and the log ends in `^C`, run `.\start-gateway.ps1 -Detached` again.
