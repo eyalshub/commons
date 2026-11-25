@@ -210,6 +210,11 @@ test("config: memory.withheld_tools defaults to the twelve names; an empty list 
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
 });
 
+test("config: routing.read_agent is optional (unset = off) and takes a model name", () => {
+  expect(loadConfig(write(base), { A: "k" }).routing.read_agent).toBeUndefined();
+  expect(loadConfig(write(base + "routing: { read_agent: openclaw/read }\n"), { A: "k" }).routing.read_agent).toBe("openclaw/read");
+});
+
 test("config: providers accept session_user, default false", () => {
   expect(loadConfig(write(base), { A: "k" }).providers.anthropic.session_user).toBe(false);
   expect(loadConfig(write(base.replace("key: $A }", "key: $A, session_user: true }")), { A: "k" }).providers.anthropic.session_user).toBe(true);

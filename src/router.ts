@@ -8,6 +8,18 @@ export const AUTO_ALIAS = "commons-auto";
 export const BINDING_TTL_MS = 86_400_000;
 export type Routed = { resolved: Resolved; switchedFrom: string | null };
 
+/**
+ * OpenClaw Stage B1.5: the user asks for the read agent in their own last message, with the tag `@read` (a word of its
+ * own, any case) or a `/projects/` path. Only that message routes there; the write agent is never chosen this way.
+ */
+export function readAgentAsked(body: Record<string, unknown>): boolean {
+  const messages = Array.isArray(body.messages) ? (body.messages as { role?: string; content?: unknown }[]) : [];
+  const last = [...messages].reverse().find((m) => m?.role === "user");
+  const content = last?.content;
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((p) => (p && typeof p === "object" && "text" in p ? String((p as { text: unknown }).text) : "")).join(" ") : "";
+  return /(^|\s)@read\b/i.test(text) || text.includes("/projects/");
+}
+
 /** Compare-and-set of the conversation's binding: it changes only while bound_model is still `old`. Returns the bound model read back. */
 export function bind(db: DatabaseSync, conversationId: string, old: string | null, model: string, now: string): string {
   db.prepare("update conversations set bound_model = ?, bound_at = ? where id = ? and bound_model is ?").run(model, now, conversationId, old);

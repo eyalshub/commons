@@ -14,7 +14,7 @@ import { conversationIdOf, firstPersonText, identify, type Identity } from "./id
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { TOOLS_PREFIX, type Tools } from "./tools/server.ts";
-import { AUTO_ALIAS, route as routeModel } from "./router.ts";
+import { AUTO_ALIAS, readAgentAsked, route as routeModel } from "./router.ts";
 import type { RouteTier } from "./route-rules.ts";
 import { smartOn, smartRoute, type SmartState } from "./smart-route.ts";
 import { hasImage } from "./classify.ts";
@@ -232,7 +232,11 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
       try {
         const at = new Date(t0).toISOString();
         deps.store.ensureConversation(identity, at);
-        if (smartOn(deps.config, !!chat, body.model)) {
+        const readAgent = deps.config.routing.read_agent;
+        if (readAgent && chat && !side && deps.catalog.has(readAgent) && readAgentAsked(body)) {
+          // OpenClaw Stage B1.5: this message only; the chat's binding is untouched, so the next untagged message goes back
+          resolved = { ...deps.catalog.resolve(readAgent, format), requested: AUTO_ALIAS };
+        } else if (smartOn(deps.config, !!chat, body.model)) {
           // M11: the chat's tier from its first message (classifier, rules, cap), one upgrade later; fails open inside
           const own = { catalog: deps.catalog, store: deps.store, conversationId: identity.conversationId, log };
           const smart = await smartRoute(

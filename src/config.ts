@@ -66,6 +66,7 @@ export type RoutingConfig = {
   ladder?: boolean; // routing ladder §5.1: family + rung routing of commons-auto chats; default false
   lambda?: number; // §6.1: score = success − lambda × cost_usd per conversation; default 10
   judge_max_chars?: number; // §6.5: commons judge trims the transcript middle to this; default 6000
+  read_agent?: string; // OpenClaw Stage B1.5: commons-auto sends a message tagged @read (or naming /projects/) to this catalog model; unset = off
 };
 /** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
 export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
@@ -185,6 +186,7 @@ const schema = z
         ladder: z.boolean().default(false),
         lambda: z.number().nonnegative().default(10),
         judge_max_chars: z.number().int().min(500).default(6000),
+        read_agent: z.string().min(1).optional(),
       })
       .default({}),
     tools: z
@@ -369,6 +371,7 @@ routing:
   classifier_timeout_ms: 6000   # the first message of a chat waits at most this long for the classifier
   classifier_max_chars: 4000
   # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
+  # read_agent: openclaw/read   # commons-auto sends a message tagged @read (or naming /projects/) to OpenClaw's read agent; never the write agent
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
   min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once

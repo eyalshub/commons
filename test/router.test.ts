@@ -2,7 +2,7 @@ import { test, expect } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, recordDecision, route } from "../src/router.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, readAgentAsked, recordDecision, route } from "../src/router.ts";
 
 const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
 const OPUS: ModelEntry = { name: "claude-opus-5", provider: "anthropic", tier: "balanced" };
@@ -112,4 +112,21 @@ test("recordDecision round-trips ladder fields; an M11 decision reads back witho
   recordDecision(db, d);
   expect(latestDecision(db, "cv_1")).toEqual({ id: expect.any(String), ...d });
   expect(db.prepare("select pool from route_decisions where model = 'a2'").get()).toEqual({ pool: '["a1","a2"]' });
+});
+
+// OpenClaw Stage B1.5: the user asks for the read agent in their own last message
+const ask = (...texts: (string | unknown[])[]) => ({ model: AUTO_ALIAS, messages: texts.map((t, i) => ({ role: i % 2 ? "assistant" : "user", content: t })) });
+
+test("readAgentAsked: @read or a /projects/ path in the last user message", () => {
+  expect(readAgentAsked(ask("@read explain project X"))).toBe(true);
+  expect(readAgentAsked(ask("explain this @READ"))).toBe(true);
+  expect(readAgentAsked(ask("what does /projects/Foo/src/app.ts do?"))).toBe(true);
+  expect(readAgentAsked(ask([{ type: "text", text: "@read list the files" }]))).toBe(true);
+});
+
+test("readAgentAsked: not for plain text, an e-mail address, or a tag only in an earlier message", () => {
+  expect(readAgentAsked(ask("read the file and tell me"))).toBe(false);
+  expect(readAgentAsked(ask("write to me@read.com"))).toBe(false);
+  expect(readAgentAsked(ask("@read explain X", "here it is", "thanks, now a joke"))).toBe(false);
+  expect(readAgentAsked({ model: AUTO_ALIAS })).toBe(false);
 });
