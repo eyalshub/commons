@@ -321,7 +321,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const commonsMs = Math.ceil(since(arrival));
   // a failed model is cooled the moment its attempt is classified, not after the fallback's stream ends; forward only calls this when a fallback was attempted
   const onAttempt = (a: Attempt) => cool.coolDown(a.model, a.retryAfter);
-  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt, session: identity.conversationKey === SIDE_CONVERSATION ? undefined : identity.conversationKey }, res);
+  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt, session: identity.conversationId === SIDE_CONVERSATION ? undefined : identity.conversationId }, res);
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 
   // 6. record, 7. turns; failures here are logged, never sent to the client

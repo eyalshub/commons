@@ -13,7 +13,7 @@ export type UpstreamRequest = {
   body: Record<string, unknown>;
   headers: Record<string, string>;
   signal: AbortSignal;
-  session?: string; // the conversation key; sent as the OpenAI `user` when the provider has session_user (OpenClaw Stage B)
+  session?: string; // the conversation id; sent as the OpenAI `user` when the provider has session_user (OpenClaw Stage B)
   endpoint?: "messages" | "count_tokens"; // anthropic only; default messages
   fallback?: Resolved; // M7: tried once when `resolved` fails before its first byte (429, 5xx, no connection); never after
   onAttempt?: (a: Attempt) => void; // M7: called as soon as the first attempt is classified as failed, before the fallback runs (the server cools the model here)
