@@ -131,6 +131,24 @@ test("prepareBody: openai stream adds stream_options.include_usage=true; non-str
   expect(plain).toEqual({ model: "served-model", messages: [] });
 });
 
+// Stage B: a provider with session_user gets the conversation as the OpenAI `user` (OpenClaw keys its session on it)
+const sessionReq = (session: string | undefined, sessionUser: boolean, body: Record<string, unknown>) => {
+  const r = req({ kind: "openai", body, session });
+  return { ...r, resolved: { ...r.resolved, provider: { ...r.resolved.provider, session_user: sessionUser } } };
+};
+
+test("prepareBody: session_user sets user to the conversation key", () => {
+  expect(prepareBody(sessionReq("owui:abc", true, { model: "x", messages: [], user: "account-7" })).user).toBe("owui:abc");
+});
+
+test("prepareBody: session_user without a session leaves user unset", () => {
+  expect("user" in prepareBody(sessionReq(undefined, true, { model: "x", messages: [] }))).toBe(false);
+});
+
+test("prepareBody: without session_user the body's user passes through", () => {
+  expect(prepareBody(sessionReq("owui:abc", false, { model: "x", messages: [], user: "account-7" })).user).toBe("account-7");
+});
+
 test("prepareBody: openrouter adds usage.include=true", () => {
   const out = prepareBody(req({ kind: "openai", url: "https://openrouter.ai/api/v1", body: { model: "x", messages: [] } }));
   expect(out).toEqual({ model: "served-model", messages: [], usage: { include: true } });

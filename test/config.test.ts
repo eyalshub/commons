@@ -210,6 +210,11 @@ test("config: memory.withheld_tools defaults to the twelve names; an empty list 
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
 });
 
+test("config: providers accept session_user, default false", () => {
+  expect(loadConfig(write(base), { A: "k" }).providers.anthropic.session_user).toBe(false);
+  expect(loadConfig(write(base.replace("key: $A }", "key: $A, session_user: true }")), { A: "k" }).providers.anthropic.session_user).toBe(true);
+});
+
 test("config: discover defaults false; discovery.refresh_hours defaults 6; 0, 'x' or below 0.1 is a ConfigError naming discovery.refresh_hours", () => {
   const c = loadConfig(write(base), { A: "k" });
   expect(c.providers.anthropic.discover).toBe(false);
