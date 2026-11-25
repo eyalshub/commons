@@ -8,6 +8,7 @@
     commons\     a fresh clone of this repo (branch main); no .env, commons.yaml or .commons\ (they are gitignored)
     ro\<name>\   clones of projects added with -Add
     out\         bundles written by export-branch.ps1
+  and beside it, $env:OPENCLAW_AGENT_SPACE-read\ (Stage B): the read agent's own workspace, with read-agent.md as its AGENTS.md
 
   Trust rule (README "Never on the host"): once the agent has run, everything in the workspace is agent-controlled.
   So this script runs git on the host only on clones it has just created (projects in a staging folder outside the workspace), deletes agent-touched folders from inside
@@ -80,10 +81,14 @@ function Copy-ProjectIn([string] $Source, [string] $Name) {
 }
 
 function Initialize-Workspace {
-    foreach ($dir in @($Space, $Ro, (Join-Path $Space 'out'))) {
+    foreach ($dir in @($Space, $Ro, (Join-Path $Space 'out'), "$Space-read")) {
         if (Test-Path $dir) { Write-Host "exists: $dir" }
         elseif ($PSCmdlet.ShouldProcess($dir, 'create folder')) { New-Item -ItemType Directory -Path $dir | Out-Null }
     }
+    # Stage B: the read agent's instructions; written once, never over what is there (the agent may have changed it)
+    $readAgents = Join-Path "$Space-read" 'AGENTS.md'
+    if (Test-Path $readAgents) { Write-Host "exists: $readAgents" }
+    elseif ($PSCmdlet.ShouldProcess($readAgents, 'copy read-agent.md')) { Copy-Item (Join-Path $PSScriptRoot 'read-agent.md') $readAgents }
 
     if (Test-Path $Clone) {
         # After an agent run, package.json is the agent's: npm ci with network would run its scripts. So no re-install.

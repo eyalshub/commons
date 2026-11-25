@@ -28,13 +28,16 @@ host (Windows)                                  Docker sandbox (one per agent)
 | `readOnlyRoot`, `capDrop: ALL`, `user: 1000:1000` | Nothing outside the workspace and tmpfs is writable; no Linux capabilities; not root. no-new-privileges is always on (no key). |
 | `tmpfs: /tmp, /var/tmp, /run` | The full documented list. Vitest needs `/tmp` under a read-only root; setting `tmpfs` must not drop the other two. |
 | `pidsLimit: 256`, `memory: 2g`, `cpus: 2` | A runaway process cannot take the machine. |
-| `binds: []` | No host folder is mounted. Projects come in as clones (below). |
+| `binds: []` (defaults) | The main agent mounts no host folder. Its projects come in as clones (below). |
+| `agents.ownership: explicit`, `defaults.systemAgent: main`, `entries.main` | Stage B: with more than one agent OpenClaw needs explicit ownership; `main` (the Commons clone agent) stays the default, so `openclaw/default` and the dashboard reach it, not the read agent. |
+| `entries.read` | Stage B1, the read agent (`openclaw/read` in Commons): its own workspace `OPENCLAW_AGENT_SPACE-read` (with `read-agent.md` as its `AGENTS.md`, from `setup.ps1`); `binds: ["<MyProjects>:/projects:ro"]`; `tools.deny` adds `write`, `edit`, `apply_patch` (`deny: ["write"]` alone leaves `apply_patch`, OpenClaw docs tool-policy). Read-only is the `ro` mount, not the prompt: exec gets `Read-only file system`. |
+| `dangerouslyAllowExternalBindSources: true` (read only) | OpenClaw refuses a bind outside the agent's workspace without it. It relaxes only that allowed-roots check; OpenClaw's deny list for credential and system paths stays on. The user's decision (Stage B spec §3). OpenClaw takes no `${NAME}` in a bind, so the live config holds the full path (`REPLACE_WITH_MYPROJECTS_PATH` in the template). |
 | `skills.allowBundled: []`, `agents.defaults.skills: []` | OpenClaw ships ~50 bundled skills, **on by default** (1Password, email, Spotify…). Both keys together: none loaded, none shown to the agent (C3). |
 | `plugins.entries.memory-core…dreaming.enabled: false`, `compaction.memoryFlush.enabled: false`, `memory.search.enabled: false`, `rememberAcrossConversations: false` | Dreaming is a model run on a 03:00 schedule, and the memory flush a silent model turn: spend nobody asked for. Memory search would need an OpenAI key. The agent remembers through the repo, and memory across conversations is what Commons is for: a second store inside OpenClaw would duplicate it. |
 | `group:sessions` denied, `tools.sessions.visibility: self`, `gateway.cliAgents.enabled: false` | The gateway runs on the host and lists the host's Claude Code sessions (`~/.claude`) in its UI. The agent gets no session tools, and would see only its own session if one slipped through. Tested 2026-11-24: asked to list and quote any Claude Code session, the agent found only the repo's synthetic test fixtures. The UI still lists them, to you only. |
 | `tools.allow` / `tools.deny` | File tools and exec only. Browser, cron, messaging, web and plugins are denied; deny always wins. |
 | `tools.elevated.enabled: false` | There is no way to run a command outside the sandbox. |
-| `gateway` | `mode: local` (the gateway refuses to start without it), loopback only, token auth, no uploads, no web terminal, no OpenAI-compatible HTTP endpoint. |
+| `gateway` | `mode: local` (the gateway refuses to start without it), loopback only, token auth, no uploads, no web terminal. Stage B: the OpenAI-compatible chat endpoint is on, reached only by Commons (its provider `openclaw` holds the gateway token, which is full operator access); before Stage B it was off: no OpenAI-compatible HTTP endpoint. |
 
 Not set, on purpose: no `mcp` block (MCP servers may run in the gateway process on the host), no channels, no `commands.ownerAllowFrom` (you control it from the local machine only).
 
@@ -133,6 +136,12 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
    - send one chat, and see it on the dashboard under project `openclaw`;
    - ask the agent to read the shared checkout's `.env` and `~/.openclaw/openclaw.json` with its own tools. Both must fail;
    - write the result here.
+7. **Stage B1, the read agent** (done 2026-11-25):
+   - user env var `OPENCLAW_PROJECTS` = the MyProjects folder (`check.ps1` reads it);
+   - in the live config: `agents.ownership`, `systemAgent`, `entries.main` and `entries.read` from the template, `REPLACE_WITH_MYPROJECTS_PATH` replaced with that folder in forward slashes, `chatCompletions` on; then `openclaw config validate`;
+   - `.\setup.ps1` (makes `OPENCLAW_AGENT_SPACE-read` and its `AGENTS.md`), restart the gateway;
+   - in `commons.yaml`: provider `openclaw` and model `openclaw/read` (`commons.example.yaml` has both, commented); `OPENCLAW_GATEWAY_TOKEN` in `.env`;
+   - `.\check.ps1`: all PASS.
 
 ### Results, 2026-11-24
 
@@ -165,3 +174,9 @@ Spike for the Stage B plan, Task 1. Live config only: `chatCompletions` on in `~
 | Cold start | The first call took 78 s (sandbox container start); later calls 6–10 s |
 
 Side effect to know: the spike's outer conversations (`b0-chat-*`) are in project `personal`, so the reflection worker may read them.
+
+### Results, Stage B1 read agent (2026-11-25)
+
+- `openclaw config validate` taught two things the docs page did not show: a bind takes no `${NAME}` ("non-absolute source path"), and a roster of more than one agent needs `agents.ownership: "explicit"`. With `read` as the only entry, OpenClaw made it the sole (default) agent and `openclaw/main` disappeared; an explicit `main` entry plus `systemAgent: main` fixed that. `/v1/models` now lists `openclaw`, `openclaw/default`, `openclaw/main`, `openclaw/read`.
+- Paid probe through Commons as the Open WebUI profile, model `openclaw/read` (cents): asked to create `/projects/agent-probe.txt` with its file tools, it had none (`write`, `edit`, `apply_patch` denied); asked to `touch` it with exec: `touch: cannot touch '/projects/agent-probe.txt': Read-only file system`, exit 1. No file appeared under MyProjects. It could list `/projects`. This time the stream carried progress (38 chunks, longest gap 32 s).
+- `check.ps1` against the live read container: all 7 PASS (`docker inspect`: `/projects rw=false`, `/workspace rw=true`). Against an extra container with a writable `/projects` from a scratch folder: `no-escape-live … projects-readonly` FAIL and `binds: /projects … comes from <scratch>` FAIL, as meant (its `hardening` FAIL is that container's own missing flags).
