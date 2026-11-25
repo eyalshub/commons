@@ -24,7 +24,7 @@ Conversations of a project in `memory.skip_projects` are never reflected, by any
 
 - **`false` turns a spend level off, not `null`**: this config's loader turns every YAML null into "use the default", so `null` could not mean off.
 - **Allowances are summed by the day in their JSON (`$.day`), not by the event's time**: the day the user allowed it for is what counts, and it keeps the sum independent of the sink's clock.- **`spend.warn` is kind `refusal`** (owner `commons`) so the Inbox's "new codes" list shows it the first time without a new `EventKind`; it is not a refusal of the request.
-- **`serve.ps1` restarts serve itself** (5 tries, 60 s apart; a crash after more than 10 minutes of running resets the count): Task Scheduler's restart-on-failure fires when the task fails to start, not reliably when the process exits non-zero. The task settings keep it as a second net.
+- **`serve.ps1` restarts serve itself** (5 tries, 10 s apart since 2026-11-25, 60 s before; serve runs in its own hidden console (`Start-Process -WindowStyle Hidden -Wait`), because a Ctrl+C in a shared console killed the loop together with serve, which explains the 2026-11-24/25 deaths with no exit line; a crash after more than 10 minutes of running resets the count): Task Scheduler's restart-on-failure fires when the task fails to start, not reliably when the process exits non-zero. The task settings keep it as a second net.
 - **The 4 memories in the live store were deleted** at the user's request (backup first: `%USERPROFILE%\commons-backups\db\commons-2026-11-15-before-m10.5.db`); no smoke conversation had produced a memory, and every conversation was already reflected, so no clean-up command was built.
 
 ## 4. How to test

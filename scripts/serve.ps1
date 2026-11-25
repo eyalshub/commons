@@ -1,6 +1,8 @@
 # Runs `commons serve` from this repository, keys from .env (never printed), output appended to .commons\serve.log.
 # Started at logon by the "Commons serve" scheduled task (scripts\register-serve.ps1); can also be run by hand.
-# A crash restarts serve after a minute, at most 5 times; a clean exit (code 0) ends the script.
+# A crash restarts serve after 10 seconds, at most 5 times in a row; a clean exit (code 0) ends the script.
+# serve runs in its own hidden console: a Ctrl+C there (seen 2026-11-24/25, sender unknown) used to kill this loop
+# too, since they shared a console, so nothing restarted it. Now it stops serve only, and this loop brings it back.
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
@@ -10,11 +12,11 @@ for ($try = 1; $try -le 5; $try++) {
   $started = Get-Date
   Add-Content -Encoding utf8 $log "---- $(Get-Date -Format o) serve starting (try $try)"
   # cmd does the redirection so node's stderr lines stay plain text (PowerShell 5.1 would wrap them as errors)
-  & cmd.exe /d /c "node --env-file=.env src\cli.ts serve >> `"$log`" 2>&1"
-  $code = $LASTEXITCODE
+  $p = Start-Process cmd.exe -ArgumentList '/d', '/c', "node --env-file=.env src\cli.ts serve >> `"$log`" 2>&1" -WorkingDirectory $repo -WindowStyle Hidden -Wait -PassThru
+  $code = $p.ExitCode
   Add-Content -Encoding utf8 $log "---- $(Get-Date -Format o) serve exited with code $code"
   if ($code -eq 0) { exit 0 }
   if ((Get-Date) - $started -gt [TimeSpan]::FromMinutes(10)) { $try = 0 } # a crash after a long run starts the count again
-  Start-Sleep -Seconds 60
+  Start-Sleep -Seconds 10
 }
 exit $code
