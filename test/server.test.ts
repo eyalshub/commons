@@ -623,6 +623,20 @@ test("routing.read_agent: commons-auto with @read in the last user message goes 
   expect(models[2]).not.toBe("openclaw/read");
 });
 
+test("routing.read_agent: an unreachable read agent fails the message; no fallback to a chat model (it would invent tool results)", async () => {
+  await c.close();
+  c = await startChat({
+    providers: () => ({ claw: { kind: "openai", key: "k", url: "http://127.0.0.1:9/v1", session_user: true } }), // nothing listens on port 9
+    models: [{ name: "openclaw/read", provider: "claw", tier: "long_context", price: { in: 0, out: 0 } }],
+    aliases: { "commons-task": { model: "gpt-5-codex" }, "commons-auto": { pick: "code" } },
+    routing: { fallback: true, smart: false, read_agent: "openclaw/read" },
+  });
+  const res = await post("/v1/chat/completions", JSON.stringify(chatBody("commons-auto", "@read what is in /projects/Foo?")), { ...OW, "x-openwebui-chat-id": "chat-U" });
+  await res.text();
+  expect(res.status).toBeGreaterThanOrEqual(500);
+  expect(c.mock.calls).toHaveLength(0);
+});
+
 test("session_user provider: the Open WebUI chat id keys `user`, not the first message; two chats get two values (OpenClaw Stage B)", async () => {
   await c.close();
   script.push(line(), line());

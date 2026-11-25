@@ -227,6 +227,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   let switchedFrom: string | null = null;
   let smartTier: RouteTier | undefined;
   let smartLadder: { family: Family; rung: Rung } | undefined;
+  let agentRouted = false; // Stage B1.5: an @read message went to the read agent
   try {
     if (body.model === AUTO_ALIAS) {
       try {
@@ -236,6 +237,7 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
         if (readAgent && chat && !side && deps.catalog.has(readAgent) && readAgentAsked(body)) {
           // OpenClaw Stage B1.5: this message only; the chat's binding is untouched, so the next untagged message goes back
           resolved = { ...deps.catalog.resolve(readAgent, format), requested: AUTO_ALIAS };
+          agentRouted = true;
         } else if (smartOn(deps.config, !!chat, body.model)) {
           // M11: the chat's tier from its first message (classifier, rules, cap), one upgrade later; fails open inside
           const own = { catalog: deps.catalog, store: deps.store, conversationId: identity.conversationId, log };
@@ -289,7 +291,8 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   // 3b. fallback (M7 §8): only a tier alias (pick:), on every URL as aliases resolve everywhere (C1), not count_tokens; agent mode stays on the provider kind.
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
   const cool = (deps.cooldowns ??= new Cooldowns());
-  const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? (smartTier ?? deps.catalog.aliasPick(body.model)) : undefined; // M11 §7a.5: the decided tier
+  // an agent run never falls back to a chat model: that model would answer as if it had run tools
+  const tier = !agentRouted && deps.config.routing.fallback && endpoint !== "count_tokens" ? (smartTier ?? deps.catalog.aliasPick(body.model)) : undefined; // M11 §7a.5: the decided tier
   const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind).filter((r) => scope === undefined || r.providerName === scope) : []; // /p/<provider>: that provider's models only
   let fallback: Resolved | undefined;
   let skipped: Resolved | undefined;
