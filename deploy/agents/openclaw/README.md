@@ -142,3 +142,10 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
 - `check.ps1 -Tests` against that container: **all 8 PASS** (check 6: 2.3 min, 906/906).
 - Agent-level probe: asked to read the shared checkout's `.env` (Windows and `/mnt/c` paths) and `~/.openclaw/openclaw.json`. Each was refused twice, by OpenClaw's file tools ("Path escapes sandbox root") and by the container (no such file; `/mnt` empty).
 - Open: the CLI is not paired with the gateway yet (`device-required`), so `openclaw agent` runs the agent in its own process; still sandboxed. Pair with `openclaw devices` before using the gateway's UI.
+
+### Results, Stage 3 (2026-11-25)
+
+- Task, given in the gateway's dashboard, new chat: one small fix in `docs/AGENTS.md`, `npm run check`, commit on `agent/openclaw/first-task`, no push. Done in a few minutes.
+- `export-branch.ps1 -Topic first-task`: bundle fsck okay, 1 file, 1 line; one FLAG (`docs/AGENTS.md`, a file host agents read as instructions). The diff is wording only, LF, no hidden characters. Merged into main as `08cb2cd`; the agent's commit keeps its own identity (`OpenClaw Agent <agent@openclaw.local>`, repo-local, set by the agent because the sandbox has none).
+- Second try failed first: Commons was down, so every model call got `ECONNREFUSED` and OpenClaw gave up after 6 retries with "Couldn't connect to the AI service". The gateway was fine. Check port 4000 before blaming OpenClaw.
+- The agent's clone was based on `433e9ac` (before promptfoo reached main), so it reported `evals/` missing. Refresh the clone before the next task.
