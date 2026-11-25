@@ -142,6 +142,7 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
    - `.\setup.ps1` (makes `OPENCLAW_AGENT_SPACE-read` and its `AGENTS.md`), restart the gateway;
    - in `commons.yaml`: provider `openclaw` and model `openclaw/read` (`commons.example.yaml` has both, commented); `OPENCLAW_GATEWAY_TOKEN` in `.env`;
    - `.\check.ps1`: all PASS.
+8. **Keep the gateway up** (2026-11-25): `.\start-gateway.ps1 -Detached` starts it through WMI, outside any terminal or Claude Code session (closing one used to stop it); log in `~/.openclaw/gateway.log`. Run it again to restart; it stops the old one first. The spike's model `openclaw/default` (the main agent, which can write in its clone) was taken out of `commons.yaml`: from Open WebUI only `openclaw/read` exists until the write agent.
 
 ### Results, 2026-11-24
 
