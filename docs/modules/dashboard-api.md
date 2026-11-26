@@ -68,6 +68,8 @@ What the main answers hold:
 - `memories/preview?q&project` (3b): `{ items }`, the request path's hits then up to 8 below-floor rows, each with `injected` (false below the floor) and `has_embedding` instead of the vector; 504 when the search misses the 300 ms budget.
 - `eval/runs/:id` (3b): a `memory_baseline` result without a verdict shows `detail: { label, model, a, b }` only; the two arm rows themselves are blind until then in every timeline and in `requests/:id` (no body, usage, cost, duration; `hidden` names why), and their `forwarded` is 409 (review round 1).
 
+**Memory Stage 1c (Task 6): `GET /sensors`.** → `{ today: sensorCounters(db, today in config.timezone), alerts: sensorAlerts(db, now) }` (`sensors.md`): the memory pipeline's five counters for today and the open alerts, read by the shell's banner on every page. In the plan test's sweep of every GET route; test `GET /sensors returns today and alerts`.
+
 ## 3. Decisions not in the plan, and why
 
 - **`http.ts` writes `data_dir/dashboard.token`**, not `cli.ts`: the token is one-time, so after each exchange the dashboard itself mints the next one and rewrites the file; `commons dashboard` therefore always prints a usable link while serve runs. `cli.ts` only prints.

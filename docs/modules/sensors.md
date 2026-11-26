@@ -1,0 +1,53 @@
+# Module notes: memory pipeline sensors (memory Stage 1c)
+
+Files: `src/dashboard/sensors.ts`; read by `src/dashboard/metrics.ts` (five metrics), `src/dashboard/api.ts` (`GET /sensors`), and, from Task 7, the worker's maintenance pass and the dashboard banner. Tests: `test/sensors.test.ts`, `GET /sensors returns today and alerts` in `test/dashboard-api.test.ts`. Spec: `docs/memory/stage-1-sensors-design.md` §5; plan: `docs/memory/stage-1-sensors-plan.md` Task 6.
+
+## 1. What it does
+
+It counts whether the memory pipeline runs: five counters per local day, and two alerts over the last 24 hours that fire when a stage that should run does not. Every number comes from tables that already exist. There is no new column and no body read: `requests` is read only through `requests_window`, a covering index.
+
+| Counter | Source (window `[fromIso, toIso)`) |
+|---|---|
+| `turns_detected` | turns whose first request (`requests.seq = turns.started_seq`) is in the window (turns have no time of their own) |
+| `reflections_run` | `reflection_runs` rows by `at` |
+| `candidates_extracted` | `sum(reflection_runs.memories_returned)` of those rows |
+| `candidates_admitted` | `save_decisions` with outcome `created` or `updated`, by `at` |
+| `embed_success_rate` | `requests` with `endpoint = 'embeddings'` (every embedding call: request path, save, maintenance, preview): `request_meta.ok` / all; null with none |
+
+| Alert | Fires when (24 h before `now`) | Not when |
+|---|---|---|
+| `sensor.no_turns` | ≥ 5 client chat requests (`origin client`, `purpose` null, endpoint `messages` or `chat_completions`) and 0 turns opened | fewer requests (a quiet day); side calls, `count_tokens` and own calls never count |
+| `sensor.embed_failing` | ≥ 10 embedding calls and ok / calls < 0.9 | fewer calls; exactly 90% |
+
+The `embed_failing` message names the most common error code of the window's `commons.embed_failed` events (`json.cause`, written by `embed` in `src/llm.ts` since this stage), so a dead key (`upstream.http_401`) is told apart from a slow provider (`upstream.timeout`). An event written before the field, or none, reads `unknown`.
+
+## 2. What it exports, and who uses it
+
+- `type SensorCounters = { turns_detected; reflections_run; candidates_extracted; candidates_admitted; embed_success_rate: number | null }`; `type SensorAlert = { code: "sensor.no_turns" | "sensor.embed_failing"; message }`.
+- `sensorCounters(db, day, tz): SensorCounters`: the counters for local `day` in `tz` (`dayStart` from `spend.ts`, DST-correct). `GET /sensors` passes today in `config.timezone`.
+- `sensorAlerts(db, now): SensorAlert[]`: the open alerts, `no_turns` first. `GET /sensors` passes `new Date()`.
+- `sensorCounts(db, fromIso, toIso): SensorCounts`: the raw counts both build on (also `chat_requests`, `embed_calls`, `embed_ok`), and `countersOf(counts)`. `metrics.ts` reads `sensorCounts` once per window through `share` (one row source for the five metrics, so the query counter test sees one read per window).
+- `NO_TURNS_MIN_REQUESTS = 5`, `EMBED_MIN_CALLS = 10`, `EMBED_MIN_SUCCESS = 0.9`: the plan's thresholds, constants (not `dashboard.thresholds`).
+- `GET /_commons/api/v1/sensors` → `{ today: SensorCounters, alerts: SensorAlert[] }` (`api.ts`).
+
+## 3. Decisions not in the plan, and why
+
+- **`embed`'s log line gains `cause`** (the user's choice, 2026-11-26): the manager asked that `embed_failing` name the most common error code. That code was stored only in `requests.error_json`, which the dashboard's plan test treats as a body column and bans from every GET route. One field in `commons.embed_failed` (`src/llm.ts`, outside the task's files, approved) puts it in the event's `json`, which `events_code_at` reaches.
+- **The five metrics are n/a only with nothing to count**: `metrics.test.ts` requires every metric to be n/a on an empty database. A counter is n/a ("no client chat requests in range") when the range holds no client chat request and its own count is 0; with chat requests, 0 is a value (the alert's case). `embed_success_rate` is n/a with no embedding call. Grouped (`group=…`), the counts have no keys, so the groups are empty.
+- **Chat requests are `messages` and `chat_completions`**: the two client chat endpoints. `count_tokens` and `embeddings` sent by a client are not a question asked.
+- **The 24 h window ends at `now`, not at a local midnight**: the spec says "last 24 h"; the counters (per local day) and the alerts can therefore disagree near midnight.
+
+## 4. How to test
+
+```bash
+npx vitest run test/sensors.test.ts test/metrics.test.ts test/dashboard-api.test.ts
+```
+
+`test/sensors.test.ts` (6) seeds rows by SQL on `openDb(":memory:")`: the five counters over a local day in Asia/Jerusalem with rows on both edges (and the five metrics equal to them), `no_turns` at the fifth chat request and gone with one turn, a quiet day (3 requests), side calls, `count_tokens` and own calls not counting, `embed_failing` at 10 calls / 8 ok and not at 9 calls, naming `upstream.http_401` over `upstream.timeout` (and older events left out), 90% exactly not failing, `unknown` with no cause. `dashboard-api.test.ts` checks the route on an empty database and with five client requests and no turn; its plan test covers the new route's SQL.
+
+## 5. Known limits
+
+- **`embed_success_rate` mixes every embedding caller.** A dashboard preview or a maintenance re-embed counts beside the request path. `embed_timeout_rate` (metrics.md) remains the request path's own number.
+- **A failed call with no event leaves the cause `unknown`**: only `serve` (and the CLI commands that log through the events sink) writes events.
+- **`no_turns` cannot see a client that sends no user message.** It counts requests, not people.
+- **The alerts are evaluated on read**: `GET /sensors` runs the three counts on every call (no cache). Each is one indexed range read; the plan test pins the indexes.
