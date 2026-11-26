@@ -58,4 +58,12 @@ Seen in a browser (Task 7, 2026-11-26): a separate `serve` on port 4917 with its
 - **A failed call with no event leaves the cause `unknown`**: only `serve` (and the CLI commands that log through the events sink) writes events.
 - **`no_turns` cannot see a client that sends no user message.** It counts requests, not people.
 - **The banner is not re-fetched while a page sits open**: only on load and on a route change (the page's own data polls every 10 s; the banner does not).
-- **The alerts are evaluated on read**: `GET /sensors` runs the three counts on every call (no cache). Each is one indexed range read; the plan test pins the indexes.
+- **The counts are evaluated on read, and two of them scan**: `GET /sensors` runs the five count queries of `sensorCounts` twice on every call, once for today and once for the last 24 h, plus the cause query when `embed_failing` fires. There is no cache. The `requests` reads go through `requests_window`, a covering index the plan test pins, and the cause query through `events_code_at`. `reflection_runs` and `save_decisions` have no index on `at` (`src/db.ts`), so those two reads scan their whole tables on every call. That is acceptable at today's size, a few hundred rows each. When either table passes about 50,000 rows, add an index on `at` (a schema migration in `src/db.ts`), or cache the answer as `metric()` does.
+
+## 6. What the next stage needs to know
+
+- **Stage 2 adds `sensor.no_reflection` and `sensor.nothing_admitted`** (spec §6, moved out of Stage 1) next to these two, with the admission counters they watch. Add each one to `SensorAlert["code"]` and `sensorAlerts`. The banner, the worker's log line and the `sensor` event pick up any new code with no other change.
+- **The thresholds are constants in `sensors.ts`** (`NO_TURNS_MIN_REQUESTS`, `EMBED_MIN_CALLS`, `EMBED_MIN_SUCCESS`), not `dashboard.thresholds` in `commons.yaml`. Making them configurable is a config change (`src/config.ts`) and belongs to whichever stage needs it.
+- **Each alert in `serve` writes two `events` rows**: kind `sensor`, from the worker, and kind `error` with the same `sensor.*` code, from the log sink (`lineLog` in `cli.ts`). Anything that counts alerts must count one kind only. Use `sensor`, the one the worker writes on purpose.
+- **The first check runs 5 minutes after start** (`SENSORS_AFTER_START_MS`), then after every hourly maintenance pass, never on the start pass. A test or measurement right after a restart sees no alert for 5 minutes even when one is due. `GET /sensors` reads the alerts at any time.
+- **The banner reads `GET /sensors` on load and on every route change only.** An alert that opens while a page stays open shows at the next navigation.

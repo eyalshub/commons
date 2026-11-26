@@ -151,7 +151,7 @@ export function view({ overview: o, metrics, cost, sensors }) {
 export function Overview({ state, tz }) {
   const range = ["1d", "7d", "30d"].includes(state.range ?? "") ? /** @type {string} */ (state.range) : "7d";
   const load = async () => {
-    const [overview, metrics, cost, sensors] = await Promise.all([get("overview", { range, tz }), get("metrics", { range, tz }), get("cost", { range, tz, group: "day" }), get("sensors")]);
+    const [overview, metrics, cost, sensors] = await Promise.all([get("overview", { range, tz }), get("metrics", { range, tz }), get("cost", { range, tz, group: "day" }), get("sensors").catch(() => null)]); // a failed /sensors leaves the rest of Overview working (no pipeline section)
     return { overview, metrics, cost, sensors };
   };
   return html`<h1>Overview</h1>
