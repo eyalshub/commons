@@ -154,7 +154,7 @@ Jev now decides a ladder chat's first message. An opener binds a provisional cha
 - **Losing a parallel commit is detected by `judgmentId`.** `commit` returns the bound model even when a parallel request bound that same model first, so "won !== model" misses that loss. The Jev path checks `latestDecision(...).judgmentId === <this judgment>` instead (`mine`). The M11 and fallback paths are unchanged.
 - **Jev-decided rows** (bind, provisional, rebind) carry `confidence`, `score` (Jev's 1–5 score rounded), `classifier_model` (the answering model), `classifier_prompt` (`JEV_PROMPT_VERSION`), `judgment_id` and `provisional` (1 or 0). Fallback rows leave `provisional` null. A Jev upgrade row carries `judgment_id` and, like any upgrade, `score` null.
 - **The opener reason** is `opener (<opener to 2 decimals>)`, for example `opener (0.98)`.
-- **A provisional chat over the cap, or with no model for Jev's rung,** stays provisional (acted `none`), as the cap blocks every move today.
+- **A provisional chat over the cap** makes no Jev call on its next turn (fix round 2): it takes the bound path, whose cap guards block any move, so it stays provisional. **With no model for Jev's rung** it stays provisional too (acted `none`).
 - **Judgments are recorded with acted `none`** (or `failed`) before any commit, then corrected with `setJudgmentActed` (`bind`, `provisional`, `rebind`, `upgrade`, `shadow_down`, or `none` for a lost race or a blocked move).
 - **Upgrades borrow and weight too** when `routing.jev` is set (spec §6: "every ladder decision").
 - **Test order:** in Task 5 the flow was written before its tests ran. The new tests were then run against the Task 4 `smart-route.ts`: 7 of 9 fail there. The two that pass, over the cap and Jev absent, are guards that already held.
@@ -195,7 +195,11 @@ With `routing.ladder: true` and `routing.jev` set, TypeSafe's Jev decides a ladd
 
 - Stage 1 and 2 decisions are listed above.
 - **Stage 3 fix:** a provisional chat whose Jev call fails takes the normal bound path (signal, then the rules upgrade) with no second Jev call. Only an ok answer with opener ≥ `opener_p` keeps it provisional with no move.
-- **Review pre-check fixes:** over the cap, a later person turn makes no Jev call (no move can happen there); `brokenModels` reads through a range on `at` (`+origin`).
+- **Review pre-check fixes:** over the cap, a later person turn makes no Jev call, whether the chat is bound (no turn check) or provisional (no re-judge, fix round 2), because no move can happen there; `brokenModels` reads through a range on `at` (`+origin`).
+- **A rebind's `switched_from`** is the previous model only when the rebind picked a different one, as on the unbound path (fix round 2).
+- **`route-eval.ts` with `--config`** also refuses `<data_dir>/commons.db`, the configured live file (fix round 2).
+- roadmap.md and handoff.md are written by the manager at merge (another session held handoff.md); Task 7 Step 5 left them out on the manager's instruction.
+- When a binding expires in the middle of a tool loop, the unbound path judges the newest user text with Jev, as the ladder classifier did before; an expired chat needs a fresh decision.
 - **`jevSummary` latency covers every call,** failed ones included: the plan's six seeded `ms` give p50 200 and p90 1000 only that way. Counts are over ok rows, so `by_acted` never shows `failed` (that is `failures`).
 - **`route-eval.ts`:**
   - It refuses any `--db` path ending in `.commons/commons.db` (both `./.commons` and `~/.commons`), before reading a config or touching the network.

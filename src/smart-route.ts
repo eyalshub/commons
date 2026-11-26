@@ -254,7 +254,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     const here = { tier: last.tier, family: last.family, rung: last.rung };
     const text = turn.text;
     if (text === undefined) return { ...kept, ...here }; // a tool loop or continuation: not a new person turn
-    const pj = jev && last.provisional ? await judge("first", last.rung) : undefined;
+    const pj = jev && last.provisional && !turn.capped() ? await judge("first", last.rung) : undefined; // over the cap: the bound path, whose cap guards block any move
     const jevFailed = pj?.ok === false; // a provisional re-judge that failed: the normal bound path below (signal, rules), without a second Jev call
     if (pj?.ok) {
       // PROVISIONAL (an opener's chat/1) → BOUND: the next person turn is judged as a first message; a rebind at any rung, not an upgrade (§5.3 step 1)
@@ -266,7 +266,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
         family: j.answer.family, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed, provisional: false };
       const moved = commit(db, row.bound_model, d) === d.model && mine(j.id);
       setJudgmentActed(db, j.id, moved ? "rebind" : "none");
-      return moved ? { resolved: target.model, switchedFrom: row.bound_model, tier: d.tier, family: d.family, rung: d.rung } : { ...kept, ...here };
+      return moved ? { resolved: target.model, switchedFrom: row.bound_model !== d.model ? row.bound_model : null, tier: d.tier, family: d.family, rung: d.rung } : { ...kept, ...here };
     }
     const signal = routing.signals !== false ? (turn.repeat && answered(db, conversationId, now) ? "regenerate" : (correctionOf(text) && `correction: ${correctionOf(text)}`)) : undefined;
     const upgraded = last.decidedBy === "upgrade" || last.decidedBy === "signal";

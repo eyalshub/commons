@@ -574,6 +574,8 @@ test("jev: an opener binds chat/1 provisional; the next person turn with a task 
     await s.chat([u("hey"), a("hello"), u("what is 2+2"), a("5"), u("wrong")]);
     expect(s.decided().map((r) => [r.model, r.decided_by, r.rung, r.provisional])).toEqual([["a1", "model", 1, 1], ["a1", "model", 1, 0], ["b1", "signal", 2, null]]);
     expect(s.jev.calls).toHaveLength(2); // the signal wins: no Jev call on the correction turn
+    // the rebind picked the model already bound (a1 → a1): no switch on that request row
+    expect((s.c.db.prepare("select switched_from from requests where origin = 'client' order by rowid").all() as Obj[]).map((r) => r.switched_from)).toEqual([null, null, "a1"]);
   } finally {
     await s.close();
   }
@@ -708,6 +710,20 @@ test("jev: over the cap, a later person turn makes no Jev call and writes no jud
     expect(t.jev.calls).toHaveLength(1);
     expect(t.judgments().map((j) => j.acted)).toEqual(["bind"]);
     expect(t.decided()).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+});
+
+test("jev: a provisional chat over the cap makes no Jev call on its next turn", async () => {
+  const t = await withJev(inOrder(jevReply({ opener: 0.98 }), jevReply({ family: "deep", p: STRONG })));
+  try {
+    await t.chat([u("hi")]);
+    t.c.config.routing.daily_cap_usd = 0; // over the cap from now on
+    await t.chat([u("hi"), a("hello"), u("research the fund history across sources")]);
+    expect(t.jev.calls).toHaveLength(1);
+    expect(t.judgments().map((j) => j.acted)).toEqual(["provisional"]);
+    expect(t.decided().map((r) => [r.model, r.provisional])).toEqual([["a1", 1]]);
   } finally {
     await t.close();
   }

@@ -25,7 +25,9 @@ if (!/^\d{4}-\d{2}-\d{2}$/.test(args.since!)) fail("--since must be YYYY-MM-DD")
 // spec §4 defaults; shortcut: duplicated from config.ts's zod defaults, upgrade if they drift (--config reads the real ones)
 const DEFAULTS: Omit<JevConfig, "key"> = { model: "jev-1.14.0", url: "https://api.typesafe.ai/v1/systemone", timeout_ms: 1000, max_chars: 6000, context_turns: 4, context_chars: 400,
   price_in_per_mtok: 0.042, small_p: 0.6, min_confidence: 0.5, strong_p: 0.35, opener_p: 0.7, turn_checks: true };
-const fromConfig = args.config ? loadConfig(args.config, process.env, { allowMissingKeys: true }).routing.jev : undefined;
+const config = args.config ? loadConfig(args.config, process.env, { allowMissingKeys: true }) : undefined;
+if (config && dbPath.toLowerCase() === resolve(config.data_dir, "commons.db").toLowerCase()) fail(`${args.db} is the live database: use a copy`);
+const fromConfig = config?.routing.jev;
 const key = fromConfig?.key || process.env.TYPESAFE_API_KEY;
 if (!key) fail("no Jev key: set routing.jev.key in --config, or TYPESAFE_API_KEY");
 const cfg: JevConfig = { ...DEFAULTS, ...fromConfig, key: key! };
