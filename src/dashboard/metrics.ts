@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { MeasureConfig } from "../config.ts";
 import { UNASSIGNED } from "../memory/store.ts";
 import { addDays } from "./spend.ts";
+import { countersOf, sensorCounts, type SensorCounts } from "./sensors.ts";
 import { todayIn } from "../time.ts";
 import { byHour, costLookup, isCacheBreak, percentile, PROFILE_SQL, promptSize, REQUESTS_PER_HOUR, ROW_JOINS, TURN_START_JOIN, turnStarts, windowOf, windowRows, type CostedRow, type Window } from "./queries.ts";
 
@@ -105,6 +106,18 @@ const runRows = (db: DatabaseSync, w: Window) =>
 const turnRows = (db: DatabaseSync, w: Window) =>
   db.prepare(`select t.status, r.at, r.served_model as model, e.version, e.config_hash as config, ${PROFILE_SQL} as profile, c.project
       from requests r ${TURN_START_JOIN} ${ROW_JOINS} where r.at >= ? and r.at < ?`).all(w.fromIso, w.toIso) as Row[];
+
+/** Memory Stage 1 §5: the sensor counts of the window, one row, read once per window for all five metrics (sensors.ts). */
+const sensorRows = (db: DatabaseSync, w: Window): Row[] => [sensorCounts(db, w.fromIso, w.toIso)];
+/** A count, n/a only when the range holds neither a client chat request nor anything counted. */
+const sensorCount = (key: "turns_detected" | "reflections_run" | "candidates_extracted" | "candidates_admitted"): Def => ({
+  rows: (_, w, read) => read(sensorRows, w),
+  reduce: (rows) => {
+    const c = rows[0] as SensorCounts | undefined;
+    if (!c) return na("no sensor counts"); // a grouped key: the counts have no group
+    return c.chat_requests || c[key] ? { value: countersOf(c)[key] } : na("no client chat requests in range");
+  },
+});
 
 // ---- M10.6 §4 sources: whole turns and whole conversations, read by conversation (requests_conversation covers every column priced) ----
 
@@ -690,6 +703,19 @@ const DEFS: Record<string, Def> = {
       if (!total) return na("no known agent spend in range");
       const groups = Object.fromEntries(Object.keys(by).sort().map((k) => [k, round(by[k]! / total)]));
       return { value: Math.max(...Object.values(groups)), groups };
+    },
+  },
+  // memory Stage 1 §5: the pipeline sensors, also served together by GET /sensors and shown as "Memory pipeline" on Overview
+  turns_detected: sensorCount("turns_detected"),
+  reflections_run: sensorCount("reflections_run"),
+  candidates_extracted: sensorCount("candidates_extracted"),
+  candidates_admitted: sensorCount("candidates_admitted"),
+  embed_success_rate: {
+    rows: (_, w, read) => read(sensorRows, w),
+    reduce: (rows) => {
+      const c = rows[0] as SensorCounts | undefined;
+      const value = c ? countersOf(c).embed_success_rate : null;
+      return value === null ? na("no embedding calls in range") : { value };
     },
   },
   dashboard_api_ms_p95: {

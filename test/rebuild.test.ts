@@ -2,7 +2,15 @@ import { test, expect, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { Catalog } from "../src/catalog.ts";
 import type { ModelEntry } from "../src/config.ts";
-import { rebuildForwarded } from "../src/dashboard/rebuild.ts";
+import { rebuildClientBody, rebuildForwarded } from "../src/dashboard/rebuild.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyContext } from "../src/context.ts";
+import { openDb } from "../src/db.ts";
+import { MemoryStore } from "../src/memory/store.ts";
+import { RecordStore } from "../src/record.ts";
+import { deltaOf } from "../src/turns.ts";
 import type { EmbedOf } from "../src/memory/search.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
@@ -84,4 +92,35 @@ test("store_bodies delta → ok false with the reason", async () => {
   c.db.prepare("update requests set request_json = null where id = ?").run(rows[1]!.id); // what store_bodies delta writes
   expect(rebuildForwarded(c.db, catalog, rows[1]!.id)).toEqual({ ok: false, reason: expect.stringMatching(/store_bodies/) });
   expect(rebuildForwarded(c.db, catalog, "rq_none")).toEqual({ ok: false, reason: "request rq_none not found" });
+});
+
+test("rebuilds the forwarded body of a Skills-shape request", async () => {
+  const db = openDb(":memory:");
+  const record = new RecordStore(db, { trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-rebuild-")), "t"), storeBodies: "full", maskSecrets: false, ownSecrets: [] });
+  const store = new MemoryStore(db, (t) => t);
+  store.insert({ kind: "fact", title: "Deploy window", content: "deploy on monday", project: null }, null);
+  const body = {
+    model: "m", tools: [{ name: "Bash", input_schema: { type: "object" } }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "when do we deploy?" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_s", name: "list_available_skills", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_s", content: "[]" }] },
+    ],
+  };
+  const delta = deltaOf(body, "anthropic");
+  const identity = { conversationId: "cv_rebuild", conversationKey: "k".repeat(64), client: "claude_code" as const };
+  // the row first, as the server creates the conversation before applyContext; its `at` is before the block is stored
+  const { requestId } = record.write({
+    identity, at: "2026-01-01T00:00:00.000Z", endpoint: "messages", origin: "client", requestedModel: "m", servedModel: "m", servedProvider: "p", stream: false,
+    requestBody: body, responseBody: null, delta: { kind: delta.kind, context: { status: "ok", items: [] } } as never,
+    usage: { input: null, output: null, cache_read: null, cache_write: null }, costUsd: null, firstByteMs: null, durationMs: 1, stopReason: null, error: null,
+  });
+  const sent = await applyContext(
+    { db, store, embedOf: null, limit: 5, budgetBytes: 32768, timeoutMs: 300, today: () => "2026-10-21", log: () => {} },
+    { body, format: "anthropic", conversationId: identity.conversationId, project: null, delta, endpoint: "messages" },
+  );
+  expect(sent.status).toBe("ok");
+  const out = rebuildClientBody(db, requestId);
+  expect(out.ok).toBe(true);
+  expect(JSON.stringify((out as { body: Obj }).body)).toBe(JSON.stringify(sent.body));
 });
