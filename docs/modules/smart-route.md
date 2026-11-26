@@ -228,7 +228,19 @@ With `routing.ladder: true` and `routing.jev` set, TypeSafe's Jev decides a ladd
 
 ### 6. What the next stage needs to know
 
-- The smoke (plan Task 7 Step 6) is not run yet. It needs the user's OK and `routing.jev: { key: $TYPESAFE_API_KEY }` in `commons.yaml`. Restart `serve` only when no session has uncommitted `src/` edits.
+- **Smoke done 2026-11-26** (plan Task 7 Step 6, user OK), run by the manager on its own `serve`: port 4100, a config copy, an empty db in the scratchpad. The daily `serve` was not touched.
+  - 5 curl chats as the Open WebUI client (`smoke-jev-20261126-1..5`, `max_tokens` 300).
+  - Jev: 6 judgments, all ok, model `jev-1.14.0`, prompt `598b3245`, 175–229 ms, about 850 input tokens each, $0.00022 in all. The chats cost $0.00032.
+  - Chat 1 bound "hi" as a provisional chat/1 (`opener (0.98)`), then the task turn rebound it at deep/2 (`rebind; jev: middle`, borrowed). `switched_from` was set because the model changed.
+  - The recipe, the TypeScript function, the database comparison and the Hebrew Japan trip all bound rung 2 (`jev: middle`); code and deep borrowed chat/2.
+  - No rung 3: P(level 5) stayed under 0.35, even for the architecture comparison (score 4.07).
+  - `/routing` returns the `jev` section. No `route.jev_failed` and no `route.smart_failed`.
+  - `route-eval.ts --turns` on a copy matched: 6 calls, 0 failures, 1 opener, 1 rebind.
+- Seen in the smoke:
+  - `gpt-6-luna` has no price in the catalog, so its rows have no `cost_usd`, and the weighted pick gives it the same weight as the only priced chat/2 model. Price it in `commons.yaml`.
+  - In the live db it returned 400 on every call; in the smoke it answered 200. The smoke db has no history, so `brokenModels` had nothing to filter.
+  - 4 of 6 answers hit `max_tokens` 300 with empty visible content (reasoning models). That is the smoke's token limit, not routing.
+- To go live: `routing.jev: { key: $TYPESAFE_API_KEY }` in `commons.yaml` (with `routing.ladder: true`). Restart `serve` only when no session has uncommitted `src/` edits.
 - At merge:
   - Renumber `MIGRATION_JEV` after memory (7) and Guardrails (8), and bump the schema pins in `test/runs.test.ts` and `test/record.test.ts`.
   - Expect `src/AGENTS.md` / `test/AGENTS.md` line conflicts with the memory and OpenClaw Stage 0b branches.
