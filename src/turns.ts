@@ -119,6 +119,7 @@ export class TurnTracker {
         const user = delta.user === undefined ? (delta.kind === "user_text" ? { index: null, text: delta.text, key: null } : null) : delta.user;
         if (user && response) {
           // the open turn, if any, is the most recent one: same pair → continue it, or join a closed turn (a regenerate, a retry)
+          // opening a turn abandons the open one, so the open turn is always the newest row: comparing the most recent turn covers the plan's "open, then most recent"
           const recent = db.prepare("select id, turn_key, user_index from turns where conversation_id = ? order by idx desc limit 1").get(conversationId) as
             { id: string; turn_key: string | null; user_index: number | null } | undefined;
           if (recent && user.key !== null && recent.turn_key === user.key && recent.user_index === user.index) turnId = recent.id;

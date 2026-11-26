@@ -104,7 +104,7 @@ node -e "import('./src/context.ts')"
 
 - `serve` builds the `MemoryStore` once, as `context.store`. Task 7's CLI commands open their own on the same file. Build `SaveDeps` from the same `own` deps (`COMMONS_CONVERSATION`, the shared `log`).
 - `x-commons-context` is set with `res.setHeader` before `forward`; Node merges it into `forward`'s `writeHead`. Error replies before step 4 (400, 404, 413) carry no header.
-- `delta_json` gains `context: { status, items }` only when injection ran. `TurnTracker.apply` still gets the plain delta, so turn inference is unchanged.
+- `delta_json` gains `context: { status, items }` only when injection ran. `TurnTracker.apply` gets the delta with `user` (memory Stage 1a: the turn is keyed by it); only the record (`delta_json`, the JSONL line) leaves `user` out.
 - To test with memory, call `startCommons(fixture, { memory: { enabled: true, seed } })`. Seed rows need words the query shares (FTS is the only signal without `embedOf`). The project comes from `x-commons-project` or the system prompt's working directory (`sync-tools` in the replay fixture); a `null` project sees global rows only.
 - Removing or editing a memory does not change blocks already stored for past turns. That is deliberate (cache stability), but a removed memory's (already masked) text stays in `context_blocks` until the conversation is deleted. `commons memory remove` (Task 7) may want to say so.
 - M7 Stage 4: the settings page shows `memory.inject_budget_bytes` through the config JSON view; `metrics.context_status_split` groups include `budget`; `injected_per_turn` still counts `ok` and `empty` rows only. Stage 5 (the `SessionEnd` hook) touches none of this.
