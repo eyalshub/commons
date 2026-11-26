@@ -81,6 +81,7 @@ test("routeText: newest user text; image-only → empty; a <source> block counts
   expect(routeText({ messages: [{ role: "system", content: "s" }, u("one"), a("x"), u("two")] })).toEqual({ text: "two", hasDocument: false });
   expect(routeText({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:" } }] }] })).toEqual({ text: "", hasDocument: false });
   expect(routeText({ messages: [u('<source id="1">doc</source>\nsummarise')] }).hasDocument).toBe(true);
+  expect(routeText({ messages: [u("<attached_files>report.pdf</attached_files>\nsummarise")] }).hasDocument).toBe(true);
 });
 
 test("first message: classifier says deep → bound to the deep model, one decision row decided_by model", async () => {
