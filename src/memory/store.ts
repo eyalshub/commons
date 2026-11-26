@@ -306,12 +306,15 @@ export class MemoryStore {
     }));
   }
 
-  /** Writes only `embedding` on row `id` (no `updated_at`) and one audit row `embed`: maintenance's re-embed of a row saved without a vector (memory Stage 1b). */
-  setEmbedding(id: string, vector: Float32Array, source?: AuditSource): void {
-    this.as(source, () => this.tx(() => {
-      const before = this.must(id);
-      this.db.prepare("update memories set embedding = ? where id = ?").run(toBlob(vector), id);
+  /** Writes only `embedding` on row `id` while it still has none (no `updated_at`) and one audit row `embed`: maintenance's re-embed of a row saved without a vector (memory Stage 1b). False, with no write and no audit, when the row is gone or got a vector meanwhile. */
+  setEmbedding(id: string, vector: Float32Array, source?: AuditSource): boolean {
+    return this.as(source, () => this.tx(() => {
+      const before = this.get(id);
+      if (!before) return false;
+      const { changes } = this.db.prepare("update memories set embedding = ? where id = ? and embedding is null").run(toBlob(vector), id);
+      if (changes === 0) return false;
       this.writeAudit(id, "embed", null, before, this.must(id));
+      return true;
     }));
   }
 

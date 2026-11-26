@@ -81,10 +81,7 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
     : [];
   for (const row of missing) {
     const vector = await save.embedOf!(`${row.title}\n${row.content}`).catch(() => null); // a failure leaves the row null for the next pass
-    if (vector) {
-      raw.setEmbedding(row.id, vector, "maintenance");
-      embedded++;
-    }
+    if (vector && raw.setEmbedding(row.id, vector, "maintenance")) embedded++; // false: deleted or given a vector during the call
   }
   return { promoted, savedFromSchedule, expired, failed, embedded };
 }

@@ -433,3 +433,16 @@ test("setEmbedding writes the vector and one audit row", () => {
   expect((audit[1]!.before as { embedding: null }).embedding).toBeNull();
   expect((audit[1]!.after as { embedding: number[] }).embedding).toEqual([0.5, 1]);
 });
+
+test("setEmbedding does not overwrite a vector written meanwhile", () => {
+  const s = fresh();
+  const row = s.insert(fact("Deploy"), null);
+  s.merge(row.id, { embedding: vec(1, 0), confidenceDelta: 0, material: false }, "dup"); // e.g. a save merged into the row while maintenance's embedding call ran
+  const audits = s.audit(row.id).length;
+  expect(s.setEmbedding(row.id, vec(0, 1))).toBe(false);
+  expect(s.get(row.id)!.embedding).toEqual(vec(1, 0));
+  expect(s.audit(row.id)).toHaveLength(audits); // no `embed` row
+  expect(s.setEmbedding("mem_missing", vec(0, 1))).toBe(false); // a deleted row: no throw, no audit
+  const fresh2 = s.insert(fact("Other"), null);
+  expect(s.setEmbedding(fresh2.id, vec(0, 1))).toBe(true);
+});

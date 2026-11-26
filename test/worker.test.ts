@@ -437,4 +437,17 @@ describe("maintenance re-embeds memories saved without a vector", () => {
     expect(embedding(db, live.id)).not.toBeNull();
     expect(embedding(db, superseded.id)).toBeNull();
   });
+  test("a row deleted during its re-embed does not stop the pass", async () => {
+    const db = openDb(":memory:");
+    const store = new MemoryStore(db, (t) => t, () => NOW);
+    const [a, b, c] = ["Alpha", "Beta", "Gamma"].map((t) => store.insert(input(t, `${t} value`), null));
+    const embedOf = async (text: string) => {
+      if (text.startsWith("Beta")) store.remove(b!.id, "deleted while its embedding call ran");
+      return new Float32Array([1, 0]);
+    };
+    const m = await maintain(db, { ...silentSave(), embedOf }, TODAY, () => {});
+    expect(m.embedded).toBe(2);
+    expect(store.get(b!.id)).toBeUndefined();
+    expect([a, c].map((r) => embedding(db, r!.id) === null)).toEqual([false, false]);
+  });
 });
