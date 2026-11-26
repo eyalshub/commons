@@ -306,6 +306,15 @@ export class MemoryStore {
     }));
   }
 
+  /** Writes only `embedding` on row `id` (no `updated_at`) and one audit row `embed`: maintenance's re-embed of a row saved without a vector (memory Stage 1b). */
+  setEmbedding(id: string, vector: Float32Array, source?: AuditSource): void {
+    this.as(source, () => this.tx(() => {
+      const before = this.must(id);
+      this.db.prepare("update memories set embedding = ? where id = ?").run(toBlob(vector), id);
+      this.writeAudit(id, "embed", null, before, this.must(id));
+    }));
+  }
+
   /** Swaps the value columns between a superseded row and its live row; the live id stays live. */
   restore(supersededId: string, source?: AuditSource): MemoryRow {
     return this.as(source, () => this.tx(() => {

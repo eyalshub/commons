@@ -138,7 +138,7 @@ test("reflection/run while the worker holds the claim → 409; dry-run saves not
   const ran = await c.post("/reflection/run", { conversation_id: "cv_r" });
   expect(ran.status).toBe(200);
   expect(ran.body.run).toMatchObject({ conversation_id: "cv_r", from_turn: 1, to_turn: 2, saved: 1, failure: null });
-  expect(ran.body.maintenance).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0 });
+  expect(ran.body.maintenance).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0, embedded: 0 });
   expect((await c.post("/reflection/run", { conversation_id: "cv_none" })).status).toBe(404);
 });
 

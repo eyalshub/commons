@@ -47,7 +47,10 @@ export function release(db: DatabaseSync, conversationId: string): void {
   db.prepare("update conversations set reflecting_since = null where id = ?").run(conversationId);
 }
 
-export type Maintenance = { promoted: number; savedFromSchedule: number; expired: number; failed: number };
+export type Maintenance = { promoted: number; savedFromSchedule: number; expired: number; failed: number; embedded: number };
+
+/** Re-embeds per maintenance pass (memory Stage 1b); the rest wait for the next hour. */
+const EMBED_PER_PASS = 20;
 
 /** Spec §10.6: linked due rows promote directly; parentless ones go through the save (§10.2) and are then dropped; old superseded rows expire. */
 export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, today: string, log: (e: TypedError) => void, event?: (e: EventInput) => void): Promise<Maintenance> {
@@ -70,7 +73,20 @@ export async function maintain(db: DatabaseSync, save: Omit<SaveDeps, "store">, 
       failed++;
     }
   }
-  return { promoted, savedFromSchedule, expired: raw.expireSuperseded(today, undefined, "maintenance"), failed };
+  const expired = raw.expireSuperseded(today, undefined, "maintenance");
+  // visible rows saved without a vector (the embedder failed or was off): the save's embedder and text, so a re-embedded row matches a saved one
+  let embedded = 0;
+  const missing = save.embedOf
+    ? (db.prepare("select id, title, content from memories where embedding is null and state in ('active', 'scheduled') order by created_at, id limit ?").all(EMBED_PER_PASS) as { id: string; title: string; content: string }[])
+    : [];
+  for (const row of missing) {
+    const vector = await save.embedOf!(`${row.title}\n${row.content}`).catch(() => null); // a failure leaves the row null for the next pass
+    if (vector) {
+      raw.setEmbedding(row.id, vector, "maintenance");
+      embedded++;
+    }
+  }
+  return { promoted, savedFromSchedule, expired, failed, embedded };
 }
 
 export type WorkerDeps = {

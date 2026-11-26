@@ -418,3 +418,18 @@ test("correct on a superseded row throws MemoryConflictError naming the live id;
   expect(() => s.correct("mem_missing", { content: "x" }, null, "2026-10-20")).toThrow(/not found/);
   expect(s.db.prepare("select count(*) as n from memory_audit_meta").get()).toEqual({ n: 0 });
 });
+
+test("setEmbedding writes the vector and one audit row", () => {
+  const s = fresh();
+  const row = s.insert(fact("Deploy"), null);
+  clock = "2026-10-21T10:00:00.000Z";
+  s.setEmbedding(row.id, vec(0.5, 1));
+  const after = s.get(row.id)!;
+  expect(after.embedding).toEqual(vec(0.5, 1));
+  expect({ ...after, embedding: null }).toEqual({ ...row, embedding: null }); // nothing else changes, updated_at included
+  const audit = s.audit(row.id);
+  expect(audit.map((a) => a.action)).toEqual(["insert", "embed"]);
+  expect(audit[1]).toMatchObject({ reason: null, at: clock });
+  expect((audit[1]!.before as { embedding: null }).embedding).toBeNull();
+  expect((audit[1]!.after as { embedding: number[] }).embedding).toEqual([0.5, 1]);
+});
