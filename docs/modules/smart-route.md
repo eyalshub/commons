@@ -131,3 +131,48 @@ Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` §3, §4, §7, §8
 - Record the judgment before `commit` with the `acted` you expect, then correct it with `setJudgmentActed` (the loser of a parallel first request gets `"none"`).
 - `jevState(body, cfg, first)` takes the raw request body. `first` also decides whether `new_task` is asked and required by `parseJev`.
 - `jevRung` ignores family and `cheapFails`. The family is `answer.family`, with any confidence.
+
+## Jev router, Stage 2 (Tasks 4–5, 2026-11-26)
+
+Spec §5, §6 (with amendment A), §7; plan Tasks 4–5. Everything here runs only when `routing.ladder` is true and `routing.jev` is set. With `routing.jev` absent, every pre-existing smart-route test passes unedited.
+
+### 1. What it does
+
+Jev now decides a ladder chat's first message. An opener binds a provisional chat/1, and the next person turn rebinds it. Every later person turn is checked: a higher rung upgrades once, a lower one is stored as `shadow_down`. With `routing.jev` set, every ladder pick (Jev, fallback classifier, rules, upgrade) borrows across families, leaves out broken models and prefers cheaper ones.
+
+### 2. What it exports, and who uses it
+
+- `smart-route.ts`:
+  - `ladderPool(catalog, family, rung, format, opts?: { borrow?, broken? })` → `{ pool, rung, stepped, borrowed }`. With no `opts`: today's walk, `borrowed: false`. With `borrow`, each rung tries the family, then the other families in the order chat, deep, code, before stepping up. With `broken`, those models are left out; if that empties every rung, the walk runs again with them.
+  - `brokenModels(db, now): Set<string>`: ≥ 2 client rows in the 24 h before `now` with `json_extract(error_json, '$.retry') = 'never'`, and no client success of that `served_model` after the latest one.
+  - `pickWeighted(pool, price, draw, explore)` → `{ model, weighting }`.
+  - Event `route.jev_failed` (kind `route`, json `{ error, kind: "first" | "turn" }`).
+- `test/helpers/mock-jev.ts`: `startJev(answer)` (node:http on 127.0.0.1 port 0, records each parsed body, `delayMs` and `status` per answer), `jevReply(o)` (the documented response shape; `new_task` is always answered, and `parseJev` ignores it on a first message).
+
+### 3. Decisions not in the plan, and why
+
+- **Losing a parallel commit is detected by `judgmentId`.** `commit` returns the bound model even when a parallel request bound that same model first, so "won !== model" misses that loss. The Jev path checks `latestDecision(...).judgmentId === <this judgment>` instead (`mine`). The M11 and fallback paths are unchanged.
+- **Jev-decided rows** (bind, provisional, rebind) carry `confidence`, `score` (Jev's 1–5 score rounded), `classifier_model` (the answering model), `classifier_prompt` (`JEV_PROMPT_VERSION`), `judgment_id` and `provisional` (1 or 0). Fallback rows leave `provisional` null. A Jev upgrade row carries `judgment_id` and, like any upgrade, `score` null.
+- **The opener reason** is `opener (<opener to 2 decimals>)`, for example `opener (0.98)`.
+- **A provisional chat over the cap, or with no model for Jev's rung,** stays provisional (acted `none`), as the cap blocks every move today.
+- **Judgments are recorded with acted `none`** (or `failed`) before any commit, then corrected with `setJudgmentActed` (`bind`, `provisional`, `rebind`, `upgrade`, `shadow_down`, or `none` for a lost race or a blocked move).
+- **Upgrades borrow and weight too** when `routing.jev` is set (spec §6: "every ladder decision").
+- **Test order:** in Task 5 the flow was written before its tests ran. The new tests were then run against the Task 4 `smart-route.ts`: 7 of 9 fail there. The two that pass, over the cap and Jev absent, are guards that already held.
+
+### 4. How to test
+
+`npx vitest run test/smart-route.test.ts test/jev.test.ts`: all pass. No network: Jev is `startJev` on a local port, and the fallback test points at `http://127.0.0.1:1/v1/systemone` with a 200 ms timeout.
+
+### 5. Known limits
+
+- On a first message, a Jev timeout adds `timeout_ms` (1 s by default) before the classifier's own wait. On a later turn the rules are free, so the turn only pays the timeout.
+- `brokenModels` runs one query per ladder decision. It reads `requests` by `at` over 24 h through `requests_window`, but the plan check in `helpers/plans.ts` was not run on it.
+- A provisional chat whose Jev call keeps failing stays at chat/1 until a turn succeeds. The once-only upgrade path (signals) does not run while the chat is provisional.
+- `new_task` is stored and never acted on. Shadow downs never move the chat (spec §2).
+- No Jev call is made for a chat bound before `routing.jev` was set, unless that chat's latest decision is a ladder one. It is then turn-checked like any bound chat.
+
+### 6. What Stage 3 needs to know
+
+- `route_judgments` rows: `kind` first for both a first message and a provisional re-judge; `acted` as in spec §5.4; `rung` the policy's rung, `bound_rung` the rung before the call (null on a first message). Cost is `cost_usd` (input tokens only).
+- Decision rows: `weighting` and `borrowed` are set on every ladder decision while `routing.jev` is set, Jev-decided or not. `judgment_id` links a decision to its judgment (bind, provisional, rebind and Jev upgrades).
+- Event `route.jev_failed` counts failures by `error`.
