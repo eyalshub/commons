@@ -2,7 +2,8 @@ import { test, expect } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, readAgentAsked, recordDecision, route } from "../src/router.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, readAgentAsked, recordDecision, recordJudgment, route, setJudgmentActed } from "../src/router.ts";
+import { JEV_PROMPT_VERSION } from "../src/jev.ts";
 
 const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
 const OPUS: ModelEntry = { name: "claude-opus-5", provider: "anthropic", tier: "balanced" };
@@ -101,6 +102,31 @@ test("an anthropic client on a conversation bound to an openai-kind model keeps 
   const r = route(db, cat, auto(later(1000)));
   expect(r).toMatchObject({ resolved: { requested: AUTO_ALIAS, model: "gpt-5", providerName: "openai", source: "alias" }, switchedFrom: null });
   expect(binding()).toEqual({ bound_model: "gpt-5", bound_at: later(1000) });
+});
+
+test("recordJudgment stores an ok result's answers as columns and JSON (family_p, p) and a failed one with ok 0, error code, null answers; no column holds message text", () => {
+  const { db } = setup();
+  const answer = { model: "jev-1.14.0", family: "code" as const, familyP: { chat: 0.1, code: 0.8, deep: 0.1 }, p: [0.1, 0.2, 0.4, 0.2, 0.1] as [number, number, number, number, number],
+    score: 3, confidence: 0.6, opener: 0.05, cheapFails: 0.3, newTask: 0.2, inputTokens: 1200, costUsd: 0.0000504 };
+  const ok = recordJudgment(db, { conversationId: "cv_1", at: T0, kind: "turn", result: { ok: true, answer, ms: 190 }, rung: 2, boundRung: 1, acted: "none" });
+  expect(ok).toMatch(/^rj_[0-9a-f]{16}$/);
+  setJudgmentActed(db, ok, "upgrade");
+  const failed = recordJudgment(db, { conversationId: "cv_1", at: later(1), kind: "first", result: { ok: false, error: "jev.timeout", ms: 1001 }, rung: null, boundRung: null, acted: "failed" });
+  expect(db.prepare("select * from route_judgments order by at").all()).toEqual([
+    { id: ok, conversation_id: "cv_1", at: T0, kind: "turn", model: "jev-1.14.0", prompt: JEV_PROMPT_VERSION, ok: 1, error: null, ms: 190, input_tokens: 1200, cost_usd: 0.0000504,
+      family: "code", family_p: '{"chat":0.1,"code":0.8,"deep":0.1}', p: "[0.1,0.2,0.4,0.2,0.1]", score: 3, confidence: 0.6, opener: 0.05, cheap_fails: 0.3, new_task: 0.2, rung: 2, bound_rung: 1, acted: "upgrade" },
+    { id: failed, conversation_id: "cv_1", at: later(1), kind: "first", model: null, prompt: JEV_PROMPT_VERSION, ok: 0, error: "jev.timeout", ms: 1001, input_tokens: null, cost_usd: null,
+      family: null, family_p: null, p: null, score: null, confidence: null, opener: null, cheap_fails: null, new_task: null, rung: null, bound_rung: null, acted: "failed" },
+  ]);
+});
+
+test("recordDecision/latestDecision round-trip judgmentId, provisional, weighting, borrowed", () => {
+  const { db } = setup();
+  const d = { conversationId: "cv_1", at: T0, tier: "fast" as const, model: "a1", decidedBy: "model" as const, reason: "opener (0.98)", confidence: null,
+    family: "chat" as const, score: null, rung: 1 as const, pool: ["a1"], pick: "only" as const, judgmentId: "rj_1", provisional: true, weighting: "price" as const, borrowed: false };
+  recordDecision(db, d);
+  expect(latestDecision(db, "cv_1")).toEqual({ id: expect.any(String), ...d });
+  expect(db.prepare("select provisional, borrowed, weighting from route_decisions").get()).toEqual({ provisional: 1, borrowed: 0, weighting: "price" });
 });
 
 test("recordDecision round-trips ladder fields; an M11 decision reads back without them", () => {

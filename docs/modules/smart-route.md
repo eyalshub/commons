@@ -84,3 +84,50 @@ Stage 3 reads `route_decisions` (first decision per conversation = start of coun
 - Decisions not in the plan: `decideLadder` takes a fifth argument (`turn`: the new person text, whether it repeats the previous one, the cap check) so the hash bookkeeping and the cap query are shared with M11 instead of repeated. The signal expression and the cap event are written again inside `decideLadder` rather than refactored out of the M11 path, to keep that path byte for byte.
 - Tests (`test/smart-route.test.ts`): `rungOf` table; score 1 random in chat/1; empty rung steps up; low confidence adds a rung; deep always 3; classifier null → rules → all code rungs empty → M11 pick, no row; anthropic-only ladder for an openai client → M11, no row (Review Focus 1); correction one rung up, then stays; cap → chat/1 with no classifier call; rules upgrade only upward (chat/1 → code/2; chat/3 stays on "hi"); no model above → stays with `upgraded: false`; ladder off → M11 row with NULL ladder columns. The server passes no `deps.random`, so these end-to-end tests pin the draw with `vi.spyOn(Math, "random")`, the fallback `decideLadder` reads at call time.
 - Limits: the random pick ignores price and health; a model on cooldown is still picked (the M7 fallback then tries another of its legacy tier, not of its rung). `deps.random` is not wired from `server.ts`. Turning the ladder on mid-conversation leaves M11-bound chats on M11 until their binding expires.
+
+## Jev router, Stage 1 (Tasks 1–3, 2026-11-26)
+
+Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` §3, §4, §7, §8; plan `docs/superpowers/plans/2026-11-26-jev-router.md` Tasks 1–3. Nothing calls Jev yet: Stage 2 (Task 4 on) wires it into `decideLadder`.
+
+### 1. What it does
+
+`routing.jev` configures TypeSafe's Jev as the ladder's future first classifier. `src/jev.ts` builds the questions and the state, makes one never-throwing call, reads the answer and turns it into a rung. Schema 7 (provisional) stores every judgment in `route_judgments` and adds four nullable decision columns.
+
+### 2. What it exports, and who uses it
+
+- `config.ts`: `type JevConfig`, `RoutingConfig.jev?: JevConfig` (only `key` required; spec §4 defaults). `profiles.ts` `ownSecrets` adds `routing.jev.key`.
+- `jev.ts`: `JevState`, `JevAnswer` (`score` 1–5, `p[0..4]` = levels 1–5, `newTask` null on a first message), `JevResult` (`{ ok: true, answer } | { ok: false, error: "jev.timeout" | "jev.unreachable" | "jev.unreadable" | "jev.http_<status>" }`, plus `ms`); `jevQuestions(first)`; `JEV_PROMPT_VERSION` (today `598b3245`, pinned in `test/jev.test.ts`); `jevState(body, cfg, first)`; `jevJudge(cfg, state, first, fetchImpl = fetch)`; `parseJev(json, first, pricePerMtok)`; `jevRung(answer, cfg)` → `{ rung, why: "strong" | "small" | "small, unsure" | "middle" }`.
+- `classify.ts`: `DOC` also matches `<attached_files` (Open WebUI's file marker), so `routeText(...).hasDocument` and Jev's `has_attached_document` see attached files.
+- `router.ts`: `RouteDecision` gains `judgmentId?`, `provisional?`, `weighting?: "uniform" | "price"`, `borrowed?`; `type Acted`; `type Judgment`; `recordJudgment(db, j)` → `rj_<16 hex>`; `setJudgmentActed(db, id, acted)`.
+- `db.ts`: `MIGRATION_JEV` (`route_judgments` + indexes `route_judgments_conv (conversation_id, at)` and `route_judgments_at (at)`; `route_decisions.judgment_id`, `provisional`, `weighting` with a check, `borrowed`), `SCHEMA_VERSION` 7.
+
+### 3. Decisions not in the plan, and why
+
+- **The five complexity levels** are `LADDER_SYSTEM`'s five level lines, verbatim without the `N: ` prefix. The spec names them (tiny / small / solid cheap / best of the cheap / only a strong, expensive model) but gives no text, and these are the lines it summarises.
+- **Noul criteria:** only `opener` has `criteria` (`true`/`false` from the spec table's answers column). `cheap_fails` and `new_task` have instructions only, since the spec gives them no answer text. The spec's markdown emphasis (`*about*`) is dropped from the family text.
+- **Request and response field names** come from TypeSafe's live API docs (2026-11-26): `questions` is an object keyed by id; choice `criteria` is an object keyed by option, score `criteria` an array low to high, noul `criteria` `{ true, false }`; the response score is 0-based and fractional.
+- **`jevJudge` error mapping:** a timeout while reading the body is `jev.timeout`; a 2xx body that is not JSON is `jev.unreadable`. A non-2xx body is never read.
+- **Migration named `MIGRATION_JEV`**, not `MIGRATION_7`: renumbering at merge is its position in `MIGRATIONS` plus `SCHEMA_VERSION`.
+- **`latestDecision` adds the four new fields only when not null**, so M11 and older ladder rows read back exactly as before.
+- **`ownSecrets` reads `config.routing?.jev`**: some hand-built test configs have no `routing`.
+- **`commons.example.yaml` regenerated** (a test pins it to `defaultConfigText`), with the commented `jev:` block.
+- **Existing tests edited beyond the `SCHEMA_VERSION` literal:** every schema pin in `test/runs.test.ts` and `test/record.test.ts` (version lists, counts, `max(version)`, the table list, the `route_decisions` column list) and the hand-built "back to version 1" drops in `test/runs.test.ts`. Any new schema needs these.
+
+### 4. How to test
+
+`npx vitest run test/config.test.ts test/jev.test.ts test/smart-route.test.ts test/record.test.ts test/router.test.ts test/runs.test.ts`: all pass. No network: `jevJudge` gets a fake `fetch`.
+
+### 5. Known limits
+
+- Nothing calls `jevJudge`, `recordJudgment` or `jevRung` yet.
+- The `<attached_files>` marker applies with `routing.jev` absent too: such a message now reads as a document for the rules (deep) and the ladder classifier path. The plan asks for it (Task 2), but it is the one change not gated by `routing.jev`, so "byte for byte today" holds only for messages without that marker.
+- `parseJev` requires exactly the level keys `"0"`–`"4"` and the three family keys. It does not check that probabilities sum to 1.
+- `costUsd` counts input tokens only (output is free, spec §4). `ms` covers the whole call, including the body read.
+- The schema number is provisional.
+
+### 6. What the next stage needs to know
+
+- Schema number provisional: renumber at merge after memory (7) and Guardrails (8). Moving `MIGRATION_JEV` in `MIGRATIONS` and bumping `SCHEMA_VERSION` also means bumping the pins in `test/runs.test.ts` / `test/record.test.ts`.
+- Record the judgment before `commit` with the `acted` you expect, then correct it with `setJudgmentActed` (the loser of a parallel first request gets `"none"`).
+- `jevState(body, cfg, first)` takes the raw request body. `first` also decides whether `new_task` is asked and required by `parseJev`.
+- `jevRung` ignores family and `cheapFails`. The family is `answer.family`, with any confidence.
