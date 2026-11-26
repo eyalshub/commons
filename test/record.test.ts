@@ -311,10 +311,10 @@ test("schema 4: fresh database has the new columns (schema_version now 5); reope
   const db = openDb(path);
   expect(columns(db, "request_meta")).toEqual(expect.arrayContaining(["tools_offered", "tools_bytes", "system_bytes", "tools_names"]));
   expect(columns(db, "tool_calls")).toEqual(expect.arrayContaining(["result_chars", "result_error"]));
-  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 6 });
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 7 });
   db.close();
   const again = openDb(path);
-  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 6 });
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 7 });
   again.close();
 });
 
@@ -325,7 +325,7 @@ test("schema 5: a database at schema 4 gains route_decisions, rows kept; a fresh
   v4.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')");
   v4.close();
   const db = openDb(path);
-  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 6 });
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 7 });
   expect(columns(db, "route_decisions")).toEqual(["id", "conversation_id", "at", "tier", "model", "decided_by", "reason", "confidence", "classifier_request_id", "family", "score", "rung", "pool", "pick", "classifier_model", "classifier_prompt"]); // + routing ladder schema 6
   expect(db.prepare("select count(*) as n from conversations").get()).toEqual({ n: 1 });
   db.close();
@@ -385,4 +385,18 @@ test("a shape error leaves the columns NULL and the row is recorded", () => {
   const { requestId } = store.write(record({ meta: { providerKind: "anthropic", shape } }));
   expect(shapeCols(db, requestId)).toEqual({ tools_offered: null, tools_bytes: null, system_bytes: null, tools_names: null });
   expect(db.prepare("select count(*) as n from requests where id = ?").get(requestId)).toEqual({ n: 1 });
+});
+
+test("migration 7 adds turn_key and user_index", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v7-")), "commons.db");
+  const v6 = new DatabaseSync(path);
+  migrateTo(v6, 6);
+  v6.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')");
+  v6.exec("insert into turns(id, conversation_id, idx, started_seq, prompt_text, status) values ('tn1', 'cv1', 1, 1, 'hi', 'open')");
+  v6.close();
+  const db = openDb(path);
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 7 });
+  expect(columns(db, "turns")).toEqual(expect.arrayContaining(["turn_key", "user_index"]));
+  expect(db.prepare("select id, turn_key, user_index from turns").all()).toEqual([{ id: "tn1", turn_key: null, user_index: null }]);
+  db.close();
 });

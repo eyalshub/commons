@@ -245,7 +245,7 @@ test("replay: chat-librechat and chat-openwebui fixtures → distinct conversati
   expect(shape(lc.rows)).toEqual(["side", "A", "side", "A", "A", "A", "A", "side", "B", "side", "B"]);
   expect(lc.rows.map((r) => r.turn_id !== null)).toEqual(lc.rows.map((r) => r.purpose === null));
   const lcTurns = (id: string) => lc.turns.filter((t) => t.conversation_id === id).length;
-  expect(lc.chats.map(lcTurns)).toEqual([5, 2]); // regenerate and edit are turns of the same chat
+  expect(lc.chats.map(lcTurns)).toEqual([4, 2]); // the edit is a turn of the same chat; the regenerate joins the turn it repeats (memory Stage 1, schema 7)
   expect(lc.turns.every((t) => t.status === "completed")).toBe(true);
   expect(lc.rows.every((r) => r.profile === "librechat" && r.identity_source === "chat")).toBe(true); // metadata.user_id is not a session id
   expect(lc.chats).toContain(lc.picked);
@@ -258,7 +258,7 @@ test("replay: chat-librechat and chat-openwebui fixtures → distinct conversati
   const titleCalls = raw.calls.filter((c) => JSON.stringify(c.body).includes("5-word-or-less"));
   expect(titleCalls).toHaveLength(4);
   for (const call of titleCalls) expect(JSON.stringify(call.body)).not.toContain("commons_memory");
-  expect(raw.chats.map((id) => raw.turns.filter((t) => t.conversation_id === id).length)).toEqual([5, 2]);
+  expect(raw.chats.map((id) => raw.turns.filter((t) => t.conversation_id === id).length)).toEqual([4, 2]);
   expect(raw.pickedWithoutChats).toBeNull();
 
   // Open WebUI as captured: task prompts on the chat model, the chat-id header on the later chats
@@ -268,7 +268,7 @@ test("replay: chat-librechat and chat-openwebui fixtures → distinct conversati
     "side", "C", "C:side", "C:side", "side", "D", "D:side", "D:side", // header: a side call joins its chat once the chat exists
   ]);
   const owTurns = (id: string) => ow.turns.filter((t) => t.conversation_id === id).length;
-  expect(ow.chats.map(owTurns)).toEqual([3, 1, 1, 1]);
+  expect(ow.chats.map(owTurns)).toEqual([2, 1, 1, 1]); // seq 7 regenerates seq 5: it joins that turn (memory Stage 1, schema 7)
   expect(ow.rows.map((r) => r.ui_memory)).toEqual(ow.rows.map((_, i) => (i === 15 ? 1 : 0))); // seq 16 carries the UI's memory block
   expect(ow.rows.slice(10).every((r) => r.identity_source === "chat_header")).toBe(true);
   expect(ow.conversations.map((c) => c.project).every((p) => p === "personal")).toBe(true);

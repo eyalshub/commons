@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
@@ -9,6 +9,8 @@ import type { Identity } from "../src/identity.ts";
 
 const tool = { name: "read", input_schema: { type: "object" } };
 const reminder = "<system-reminder>\nenv stuff\n</system-reminder>";
+/** The `user` pair deltaOf attaches (memory Stage 1). */
+const u = (index: number, text: string) => ({ index, text, key: turnKey(text) });
 
 test("personText strips system-reminder blocks from strings and text blocks", () => {
   expect(personText("fix the bug")).toBe("fix the bug");
@@ -27,8 +29,8 @@ test("deltaOf: newest user message with text → user_text, scaffolding stripped
     messages: [{ role: "user", content: [{ type: "text", text: reminder }, { type: "text", text: "fix the bug" }] }],
     tools: [tool],
   };
-  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix the bug" });
-  expect(deltaOf({ messages: [{ role: "user", content: "plain" }], tools: [tool] }, "anthropic")).toEqual({ kind: "user_text", text: "plain" });
+  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix the bug", user: u(0, "fix the bug") });
+  expect(deltaOf({ messages: [{ role: "user", content: "plain" }], tools: [tool] }, "anthropic")).toEqual({ kind: "user_text", text: "plain", user: u(0, "plain") });
 });
 
 test("deltaOf: tool_result blocks → tool_results with ids and approxTokens = ceil(chars/4)", () => {
@@ -53,6 +55,7 @@ test("deltaOf: tool_result blocks → tool_results with ids and approxTokens = c
       { id: "toolu_1", content: "abcdefghi", approxTokens: 3, chars: 9, error: 0 },
       { id: "toolu_2", content: "12345\n678", approxTokens: 3, chars: 9, error: 0 },
     ],
+    user: u(0, "go"),
   });
 });
 
@@ -65,8 +68,8 @@ test("deltaOf: trailing role:system messages are skipped when finding the newest
     ],
     tools: [tool],
   };
-  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix it" });
-  expect(deltaOf({ messages: [{ role: "system", content: "only" }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+  expect(deltaOf(body, "anthropic")).toEqual({ kind: "user_text", text: "fix it", user: u(0, "fix it") });
+  expect(deltaOf({ messages: [{ role: "system", content: "only" }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue", user: null });
 });
 
 test("deltaOf: no tools → side_call; last message assistant → continue", () => {
@@ -74,10 +77,10 @@ test("deltaOf: no tools → side_call; last message assistant → continue", () 
   expect(deltaOf({ messages: [{ role: "user", content: "title this" }], tools: [] }, "anthropic")).toEqual({ kind: "side_call" });
   expect(
     deltaOf({ messages: [{ role: "user", content: "go" }, { role: "assistant", content: "Sure, I" }], tools: [tool] }, "anthropic"),
-  ).toEqual({ kind: "continue" });
-  expect(deltaOf({ messages: [], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+  ).toEqual({ kind: "continue", user: u(0, "go") });
+  expect(deltaOf({ messages: [], tools: [tool] }, "anthropic")).toEqual({ kind: "continue", user: null });
   // a user message with only scaffolding and no tool results carries nothing new
-  expect(deltaOf({ messages: [{ role: "user", content: reminder }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue" });
+  expect(deltaOf({ messages: [{ role: "user", content: reminder }], tools: [tool] }, "anthropic")).toEqual({ kind: "continue", user: null });
 });
 
 test("deltaOf (openai): last message role user → user_text; role tool → tool_results keyed by tool_call_id", () => {
@@ -85,10 +88,12 @@ test("deltaOf (openai): last message role user → user_text; role tool → tool
   expect(deltaOf({ messages: [{ role: "system", content: "s" }, { role: "user", content: "fix the bug" }], tools }, "openai")).toEqual({
     kind: "user_text",
     text: "fix the bug",
+    user: u(1, "fix the bug"),
   });
   expect(deltaOf({ messages: [{ role: "user", content: [{ type: "text", text: `${reminder}fix` }] }], tools }, "openai")).toEqual({
     kind: "user_text",
     text: "fix",
+    user: u(0, "fix"),
   });
   const body = {
     messages: [
@@ -105,6 +110,7 @@ test("deltaOf (openai): last message role user → user_text; role tool → tool
       { id: "call_1", content: "12345678", approxTokens: 2, chars: 8, error: 0 },
       { id: "call_2", content: "abc", approxTokens: 1, chars: 3, error: 0 },
     ],
+    user: u(0, "go"),
   });
   expect(deltaOf({ messages: [{ role: "user", content: "go" }], tools: [] }, "openai")).toEqual({ kind: "side_call" });
 });
@@ -251,21 +257,21 @@ test("chat deltaOf: no tools, model not a side model → user_text; side model �
   const chat = { model: "mock-chat", sideModels: ["commons-task"] };
   const plain = { model: "mock-chat", messages: [{ role: "user", content: "hy" }, { role: "assistant", content: "hello" }, { role: "user", content: "plan a trip" }] };
   expect(deltaOf(plain, "openai")).toEqual({ kind: "side_call" }); // without chat: unchanged
-  expect(deltaOf(plain, "openai", chat)).toEqual({ kind: "user_text", text: "plan a trip" });
+  expect(deltaOf(plain, "openai", chat)).toEqual({ kind: "user_text", text: "plan a trip", user: u(2, "plan a trip") });
   expect(deltaOf({ ...plain, model: "commons-task" }, "openai", { ...chat, model: "commons-task" })).toEqual({ kind: "side_call" });
-  expect(deltaOf({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "name a cat" }] }] }, "anthropic", chat)).toEqual({ kind: "user_text", text: "name a cat" });
+  expect(deltaOf({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "name a cat" }] }] }, "anthropic", chat)).toEqual({ kind: "user_text", text: "name a cat", user: u(0, "name a cat") });
   // an Open WebUI tool loop
   const loop = { model: "mock-chat", tools: [{ type: "function", function: { name: "search_web" } }], messages: [
     { role: "user", content: "news?" }, { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_web", arguments: "{}" } }] },
     { role: "tool", tool_call_id: "c1", content: "results" },
   ] };
-  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2, chars: 7, error: 0 }] });
+  expect(deltaOf(loop, "openai", chat)).toEqual({ kind: "tool_results", results: [{ id: "c1", content: "results", approxTokens: 2, chars: 7, error: 0 }], user: u(0, "news?") });
   // Open WebUI task prompts (titles, tags, follow-ups, the web-search answer, which carries tools) are side calls on any model
   const task = (text: string, tools?: unknown[]) => ({ model: "mock-chat", ...(tools ? { tools } : {}), messages: [{ role: "user", content: text }] });
   expect(deltaOf(task("### Task:\nGenerate a concise title"), "openai", chat)).toEqual({ kind: "side_call" });
   expect(deltaOf(task("### Task:\nRespond to the user query using the provided context", loop.tools), "openai", chat)).toEqual({ kind: "side_call" });
-  expect(deltaOf(task("### Task:\nRespond to the user query", loop.tools), "openai")).toEqual({ kind: "user_text", text: "### Task:\nRespond to the user query" }); // agent: unchanged
-  expect(deltaOf(task("a ### Task: in the middle"), "openai", chat)).toEqual({ kind: "user_text", text: "a ### Task: in the middle" });
+  expect(deltaOf(task("### Task:\nRespond to the user query", loop.tools), "openai")).toEqual({ kind: "user_text", text: "### Task:\nRespond to the user query", user: u(0, "### Task:\nRespond to the user query") }); // agent: unchanged
+  expect(deltaOf(task("a ### Task: in the middle"), "openai", chat)).toEqual({ kind: "user_text", text: "a ### Task: in the middle", user: u(0, "a ### Task: in the middle") });
   // LibreChat's title prompt (UI_TASK_PATTERNS.librechat) on the chat model, OpenAI and Anthropic shape
   const title = "Provide a concise, 5-word-or-less title for the conversation, using title case conventions. Only return the title itself.\n\nConversation:\nUser: hy\nAI: ";
   expect(deltaOf(task(title), "openai", chat)).toEqual({ kind: "side_call" });
@@ -359,5 +365,51 @@ describe("latestUserMessage", () => {
   test("returns null with no person text", () => {
     expect(latestUserMessage([{ role: "user", content: reminder }, { role: "assistant", content: "x" }], "anthropic")).toBeNull();
     expect(latestUserMessage([], "openai")).toBeNull();
+  });
+});
+
+describe("TurnTracker with the user pair", () => {
+  type Fixture = { requests: { body: Record<string, unknown>; response: ResponseSummary }[] };
+  const owui = JSON.parse(readFileSync(new URL("./fixtures/owui-skills-turn.json", import.meta.url), "utf8")) as Fixture;
+  const send = (s: ReturnType<typeof setup>, i: number) => s.step(deltaOf(owui.requests[i]!.body, "openai"), owui.requests[i]!.response);
+  const openaiBody = (...texts: string[]) => ({ tools: [tool], messages: texts.flatMap((t, i) => [{ role: "user", content: t }, ...(i < texts.length - 1 ? [{ role: "assistant", content: "sure" }] : [])]) });
+
+  test("the Skills shape opens a turn", () => {
+    const s = setup();
+    const one = send(s, 0);
+    expect(s.turns()).toMatchObject([{ id: one.turnId, status: "open", turn_key: turnKey("plan a picnic for saturday"), user_index: 1, prompt_text: "plan a picnic for saturday" }]);
+  });
+  test("a tool-loop step continues the open turn", () => {
+    const s = setup();
+    const one = send(s, 0);
+    expect(send(s, 1).turnId).toBe(one.turnId);
+    expect(s.store.conversation(identity.conversationId)!.turn_count).toBe(1);
+  });
+  test("the final answer closes it", () => {
+    const s = setup();
+    [0, 1, 2].forEach((i) => send(s, i));
+    expect(s.turns()).toMatchObject([{ status: "completed", ended_seq: 3 }]);
+  });
+  test("the same text at a new position opens a turn", () => {
+    const s = setup();
+    const one = s.step(deltaOf(openaiBody("ok"), "openai"), reply("stop"));
+    const two = s.step(deltaOf(openaiBody("ok", "ok"), "openai"), reply("stop"));
+    expect(two.turnId).not.toBe(one.turnId);
+    expect(s.turns()).toMatchObject([{ user_index: 0 }, { user_index: 2 }]);
+  });
+  test("a regenerate joins the closed turn", () => {
+    const s = setup();
+    const ids = [0, 1, 2].map((i) => send(s, i).turnId);
+    expect(send(s, 2).turnId).toBe(ids[0]);
+    expect(s.turns()).toMatchObject([{ id: ids[0], status: "completed" }]);
+    expect(s.store.conversation(identity.conversationId)!.turn_count).toBe(1);
+  });
+  test("old rows with null turn_key never match", () => {
+    const s = setup();
+    const old = s.step(user("plan a picnic for saturday"), reply("tool_calls", { id: "call_x", name: "search_web", arguments: {} })); // a delta without a user pair: a pre-7 row
+    expect(s.turns()).toMatchObject([{ id: old.turnId, status: "open", turn_key: null, user_index: null }]);
+    const next = send(s, 0);
+    expect(next.turnId).not.toBe(old.turnId);
+    expect(s.turns()).toMatchObject([{ id: old.turnId, status: "abandoned" }, { id: next.turnId, status: "open" }]);
   });
 });

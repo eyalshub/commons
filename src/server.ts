@@ -332,10 +332,12 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
+  // the user pair is the tracker's input, not the record's: its sha256 key would be masked as a secret and the text stored twice (memory Stage 1a)
+  const recorded = { ...delta, user: undefined };
   const rec: RequestRecord = {
     identity, at: new Date(t0).toISOString(), endpoint, origin: "client", ...(side ? { purpose: "side" } : {}),
     requestedModel: body.model, servedModel: captured.servedModel, servedProvider: captured.servedProvider, stream: captured.stream,
-    requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
+    requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...recorded, context: { status: ctx.status, items: ctx.items } } : recorded,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
     meta: {
