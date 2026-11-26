@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, expect } from "vitest";
 import { loadConfig, defaultConfigText, ConfigError } from "../src/config.ts";
+import { ownSecrets } from "../src/profiles.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "cm-config-"));
 let n = 0;
@@ -318,4 +319,24 @@ test("family without rung, or rung without family, is a config error", () => {
 test("routing ladder defaults", () => {
   const r = loadConfig(write(base + "routing: {}\n"), { A: "k" }).routing;
   expect([r.ladder, r.lambda, r.judge_max_chars]).toEqual([false, 10, 6000]);
+});
+
+const jevYaml = "routing: { jev: { key: $TYPESAFE_API_KEY } }\n";
+
+test("routing.jev: absent stays undefined; set with only key fills every spec §4 default", () => {
+  expect(loadConfig(write(base), { A: "k" }).routing.jev).toBeUndefined();
+  expect(loadConfig(write(base + jevYaml), { A: "k", TYPESAFE_API_KEY: "k-test-jev-0001" }).routing.jev).toEqual({
+    key: "k-test-jev-0001", model: "jev-1.14.0", url: "https://api.typesafe.ai/v1/systemone", timeout_ms: 1000, max_chars: 6000, context_turns: 4, context_chars: 400,
+    price_in_per_mtok: 0.042, small_p: 0.6, min_confidence: 0.5, strong_p: 0.35, opener_p: 0.7, turn_checks: true,
+  });
+});
+
+test("routing.jev: probabilities outside [0,1] and timeout_ms under 100 are rejected", () => {
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, small_p: 1.2 } }\n"), { A: "k" })).toThrow(/routing\.jev\.small_p: /);
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, small_p: 1.2 } }\n"), { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, timeout_ms: 50 } }\n"), { A: "k" })).toThrow(/routing\.jev\.timeout_ms: /);
+});
+
+test("ownSecrets includes routing.jev.key", () => {
+  expect(ownSecrets(loadConfig(write(base + jevYaml), { A: "k", TYPESAFE_API_KEY: "k-test-jev-0001" }))).toContain("k-test-jev-0001");
 });
