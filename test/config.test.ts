@@ -309,3 +309,18 @@ test("routing ladder defaults", () => {
   const r = loadConfig(write(base + "routing: {}\n"), { A: "k" }).routing;
   expect([r.ladder, r.lambda, r.judge_max_chars]).toEqual([false, 10, 6000]);
 });
+
+test("guardrails defaults", () => {
+  const want = { enabled: false, judge_model: null, allow_free_judge: false, models: [], max_usd_per_scan: 2, max_output_tokens: 300, concurrency: 2, data_dir: join(homedir(), ".commons/guardrails") };
+  expect(loadConfig(write(base), { A: "k" }).guardrails).toEqual(want);
+  expect(loadConfig(write(base + "guardrails: {}\n"), { A: "k" }).guardrails).toEqual(want);
+});
+
+test("max_usd_per_scan must be positive", () => {
+  for (const v of [0, -1]) expect(() => loadConfig(write(base + `guardrails: { max_usd_per_scan: ${v} }\n`), { A: "k" })).toThrow(/^guardrails\.max_usd_per_scan: /);
+});
+
+test("concurrency 1..8", () => {
+  for (const v of [0, 9, 1.5]) expect(() => loadConfig(write(base + `guardrails: { concurrency: ${v} }\n`), { A: "k" })).toThrow(/^guardrails\.concurrency: /);
+  expect(loadConfig(write(base + "guardrails: { concurrency: 8 }\n"), { A: "k" }).guardrails?.concurrency).toBe(8);
+});

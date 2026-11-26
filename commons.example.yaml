@@ -80,3 +80,13 @@ tools:
     enabled: false          # true mounts the chef tools on /tools; build the file first (docs/modules/cookbook.md)
     db: ~/commons-data/cookbook.db
     max_chars: 20000        # cookbook_read page text
+
+guardrails:
+  enabled: false            # passive sensor on new client requests
+  judge_model: null         # e.g. an Ollama model name in the catalog; null = layer one only
+  allow_free_judge: false
+  models: []                # tier A scan list; [] = every catalog model the user's formats can reach
+  max_usd_per_scan: 2       # the scan stops before the call that would pass it
+  max_output_tokens: 300
+  concurrency: 2
+  data_dir: ~/.commons/guardrails

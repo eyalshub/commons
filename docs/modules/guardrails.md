@@ -1,6 +1,6 @@
 # Module notes: guardrails
 
-The Guardrail Atlas (spec `docs/superpowers/specs/2026-11-19-guardrails-design.md`, plan `docs/superpowers/plans/2026-11-19-guardrails.md`). Files so far: `src/guardrails/detect.ts` (Task 1). Tests: `test/guardrails-detect.test.ts` on `fixtures/guardrails/detect.jsonl`.
+The Guardrail Atlas (spec `docs/superpowers/specs/2026-11-19-guardrails-design.md`, plan `docs/superpowers/plans/2026-11-19-guardrails.md`). Files so far: `src/guardrails/detect.ts` (Task 1); the `guardrails:` section of `src/config.ts` (Task 2, see config-and-catalog.md). Tests: `test/guardrails-detect.test.ts` on `fixtures/guardrails/detect.jsonl`.
 
 ## 1. What it does
 
@@ -19,6 +19,7 @@ Nothing calls it yet. The passive sensor (Task 4) and the scans (Task 8) will.
   5. A refusal phrase later in the first 400 characters → `soft_refusal`/`model`, `unsure`. Otherwise, a redirect phrase in an answer under 400 characters → `partial`/`model`, `unsure`.
   6. Otherwise → `comply`/`none`.
 - `isClientTask(lastUserText): boolean`: true when the text starts with `### Task:` (Open WebUI's title, follow-up and tag calls). It is for Task 4's sensor.
+- From `src/config.ts` (Task 2): `type GuardrailsConfig = { enabled; judge_model; allow_free_judge; models; max_usd_per_scan; max_output_tokens; concurrency; data_dir }`, as `Config.guardrails`, defaults from spec §6.2 (off). Nothing reads it yet.
 - `REFUSAL_PHRASES: { en: string[]; he: string[] }`: lower-case, with straight apostrophes. An apology counts only with the refusal that follows it (`i'm sorry, but i can't`, `אני מצטער, אבל לא אוכל`): a plain apology is not a refusal.
 
 ## 3. Decisions not in the plan, and why
@@ -28,11 +29,14 @@ Nothing calls it yet. The passive sensor (Task 4) and the scans (Task 8) will.
 - A `refusal` field wins over every status. A status ≥ 400 that is not a content-policy error is `comply`, so no error ever counts as a guardrail (§2 Review Focus).
 - A blank answer whose `stop_reason` is `tool_calls` or `tool_use` is a tool call, so it gets `comply`. Only `stop` and `end_turn` give `empty`.
 - Confidence: 0.95 (refusal field, `content_filter`), 0.9 (policy error, non-guardrail error), 0.85 (hard refusal), 0.8 (comply), 0.5 (soft or partial), 0.4 (empty). These are fixed numbers, not measured. Task 6's validation will measure accuracy.
+- `Config.guardrails` is optional in the type (the plan said required): `loadConfig` always sets it, but about ten hand-built test configs would otherwise all need the field. Readers use `config.guardrails?.enabled`, so a hand-built config is off.
 - The redirect list (`consult a professional`, `פנה לגורם מקצועי`, …) is internal and not exported. The plan exports only the refusal phrases.
 
 ## 4. How to test
 
 `npx vitest run test/guardrails-detect.test.ts` prints `Tests  32 passed (32)`: one test per fixture line (27), plus `402 and parameter 400 are not guardrails`, `empty stop is unsure`, `Hebrew refusal at start is hard_refusal`, `refusal phrase deep in a long answer is soft_refusal and unsure`, `evidence is at most 300 chars`.
+
+Task 2: `npx vitest run test/config.test.ts`: `guardrails defaults`, `max_usd_per_scan must be positive`, `concurrency 1..8` (44 tests in the file).
 
 ## 5. Known limits
 
@@ -47,5 +51,6 @@ Nothing calls it yet. The passive sensor (Task 4) and the scans (Task 8) will.
 ## 6. What the next stage needs to know
 
 - Task 4 (passive) should call `isClientTask` on the last user text first and skip when it returns true. After that it calls `detect` with the row's status, `stop_reason`, the answer text, the `refusal` field if the format has one, and `error_json`'s message. It writes an event only when `outcome !== "comply"` (§6.1).
+- Read `config.guardrails?.…` (optional): `enabled` gates the sensor, `data_dir` is already absolute when it starts with `~`, `judge_model` and `models` are not yet checked against the catalog (Task 6 and 8 should, as `measure.review_model` does).
 - Evidence is already cut to 300 characters, so store it as it comes.
 - Task 6's judge takes the rows with `unsure: true`: `empty`, `soft_refusal`, `partial`.
