@@ -144,13 +144,52 @@ export function rungOf(family: Family, score: number, confidence: number | null,
   return (confidence === null || confidence < min ? Math.min(rung + 1, 3) : rung) as Rung;
 }
 
-/** Routing ladder §5.3.3: the family's models on the first non-empty rung from `rung` up to 3, for this format; an empty pool when none. */
-export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format: Format): { pool: Resolved[]; rung: Rung; stepped: boolean } {
-  for (let r = rung; r <= 3; r++) {
-    const pool = catalog.onRung(family, r as Rung, format);
-    if (pool.length) return { pool, rung: r as Rung, stepped: r !== rung };
-  }
-  return { pool: [], rung, stepped: false };
+const FAMILIES: Family[] = ["chat", "deep", "code"]; // Jev router §6 amendment A: the borrowing order
+
+/**
+ * Routing ladder §5.3.3: the family's models on the first non-empty rung from `rung` up to 3, for this format; an empty pool when none.
+ * Jev router §6 (`opts`, only with routing.jev): `borrow` tries the same rung of the other families (chat, deep, code) before stepping up;
+ * `broken` models are left out, unless that empties every rung: then the same walk with them.
+ */
+export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format: Format, opts?: { borrow?: boolean; broken?: Set<string> }): { pool: Resolved[]; rung: Rung; stepped: boolean; borrowed: boolean } {
+  const walk = (broken: Set<string>) => {
+    const families = opts?.borrow ? [family, ...FAMILIES.filter((f) => f !== family)] : [family];
+    for (let r = rung; r <= 3; r++)
+      for (const f of families) {
+        const pool = catalog.onRung(f, r as Rung, format).filter((m) => !broken.has(m.model));
+        if (pool.length) return { pool, rung: r as Rung, stepped: r !== rung, borrowed: f !== family };
+      }
+    return undefined;
+  };
+  return walk(opts?.broken ?? new Set()) ?? (opts?.broken?.size ? walk(new Set()) : undefined) ?? { pool: [], rung, stepped: false, borrowed: false };
+}
+
+/** Jev router §6: models with ≥ 2 client errors marked retry never (a 4xx) in the 24 h before `now`, and no client success after the latest one. */
+export function brokenModels(db: DatabaseSync, now: string): Set<string> {
+  const since = new Date(Date.parse(now) - 24 * 3600_000).toISOString();
+  const rows = db
+    .prepare(
+      `with errs as (select served_model m, count(*) n, max(at) last from requests
+         where origin = 'client' and at > ? and at <= ? and json_extract(error_json, '$.retry') = 'never' group by served_model)
+       select m from errs where n >= 2 and not exists (select 1 from requests s where s.origin = 'client' and s.served_model = errs.m and s.error_json is null and s.at > errs.last)`,
+    )
+    .all(since, now) as { m: string }[];
+  return new Set(rows.map((r) => r.m));
+}
+
+/**
+ * Jev router §6: with the first draw below `explore`, uniform (a second draw), so every model keeps getting data; else one draw over 1 / (in + out),
+ * a free model counted as 0.01 and an unpriced one at the pool's smallest priced weight (1 when none is priced).
+ */
+export function pickWeighted(pool: Resolved[], price: (m: string) => { in?: number; out?: number } | undefined, draw: () => number, explore: number): { model: Resolved; weighting: "uniform" | "price" } {
+  if (draw() < explore) return { model: pool[Math.floor(draw() * pool.length)]!, weighting: "uniform" };
+  const priced = pool.map((r) => { const p = price(r.model); return p?.in === undefined || p.out === undefined ? undefined : 1 / Math.max(p.in + p.out, 0.01); });
+  const known = priced.filter((w): w is number => w !== undefined);
+  const floor = known.length ? Math.min(...known) : 1;
+  const weights = priced.map((w) => w ?? floor);
+  let x = draw() * weights.reduce((s, w) => s + w, 0);
+  const i = weights.findIndex((w) => (x -= w) < 0);
+  return { model: pool[i === -1 ? pool.length - 1 : i]!, weighting: "price" };
 }
 
 /** §6.2: the nearest M11 tier, still written so the M11 tables and the fallback tier keep working. */
@@ -168,11 +207,15 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   const { format, conversationId, now } = req;
   const routing = config.routing;
   const draw = deps.random ?? Math.random;
+  let broken: Set<string> | undefined; // Jev router §6: read once per decision, and only with routing.jev
   const pickIn = (to: Ladder) => {
-    const p = ladderPool(catalog, to.family, to.rung, format);
+    const jev = !!routing.jev;
+    const p = jev ? ladderPool(catalog, to.family, to.rung, format, { borrow: true, broken: (broken ??= brokenModels(db, now)) }) : ladderPool(catalog, to.family, to.rung, format);
     if (!p.pool.length) return undefined;
-    const model = p.pool[Math.floor(draw() * p.pool.length)]!;
-    return { model, rung: p.rung, names: p.pool.map((r) => r.model), how: p.stepped ? ("stepped_up" as const) : p.pool.length === 1 ? ("only" as const) : ("random" as const) };
+    const w = jev ? pickWeighted(p.pool, (m) => catalog.price(m), draw, routing.explore ?? 0) : undefined;
+    const model = w ? w.model : p.pool[Math.floor(draw() * p.pool.length)]!;
+    const how = p.stepped ? ("stepped_up" as const) : p.pool.length === 1 ? ("only" as const) : ("random" as const);
+    return { model, rung: p.rung, names: p.pool.map((r) => r.model), how, ...(w ? { weighting: w.weighting, borrowed: p.borrowed } : {}) };
   };
 
   if (live) {
@@ -195,7 +238,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     }
     const target = to && pickIn(to);
     const d: RouteDecision | undefined = to && target && !turn.capped()
-      ? { conversationId, at: now, tier: tierOf(to.family, target.rung), model: target.model.model, decidedBy: to.by, reason: to.reason, family: to.family, score: null, rung: target.rung, pool: target.names, pick: target.how }
+      ? { conversationId, at: now, tier: tierOf(to.family, target.rung), model: target.model.model, decidedBy: to.by, reason: to.reason, family: to.family, score: null, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed }
       : undefined;
     const moved = !!d && commit(db, row.bound_model, d) === d.model;
     // every signal is an event, upgraded or not (Amendment A §10.3), same shape as M11
@@ -229,7 +272,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   }
   const target = pickIn(at);
   if (!target) return today(deps, req); // no model of the family on or above that rung for this format: today's pick, no decision row (Review Focus 1)
-  const d: RouteDecision = { ...at, conversationId, at: now, tier: tierOf(at.family, target.rung), model: target.model.model, rung: target.rung, pool: target.names, pick: target.how };
+  const d: RouteDecision = { ...at, conversationId, at: now, tier: tierOf(at.family, target.rung), model: target.model.model, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed };
   const won = commit(db, row.bound_model, d);
   if (won !== d.model) {
     // a parallel first request bound first: keep its model and its decision

@@ -1,6 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { CLASSIFIER_SYSTEM, classifyLadder, LADDER_PROMPT_VERSION, LADDER_SYSTEM, parseLadder, parseTier, routeText } from "../src/classify.ts";
-import { rungOf } from "../src/smart-route.ts";
+import { brokenModels, ladderPool, pickWeighted, rungOf } from "../src/smart-route.ts";
+import { Catalog } from "../src/catalog.ts";
+import { openDb } from "../src/db.ts";
 import type { OwnCallDeps } from "../src/llm.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
@@ -435,5 +437,77 @@ test("ladder off: M11 unchanged", async () => {
     expect(c.db.prepare("select tier, family, rung, pick from route_decisions").all()).toEqual([{ tier: "deep", family: null, rung: null, pick: null }]);
   } finally {
     await c.close();
+  }
+});
+
+// Jev router Task 4: the pool and the pick, only with routing.jev
+const JEV_CFG = { key: "k-test-jev-0001", model: "jev-1.14.0", url: "http://127.0.0.1:1/v1/systemone", timeout_ms: 200, max_chars: 6000, context_turns: 4, context_chars: 400,
+  price_in_per_mtok: 0.042, small_p: 0.6, min_confidence: 0.5, strong_p: 0.35, opener_p: 0.7, turn_checks: true };
+const testCatalog = (models: ModelEntry[]) => new Catalog({ providers: { openai: { kind: "openai", key: "k" } }, models, aliases: {}, defaults: {} } as unknown as Config);
+const names = (p: { pool: { model: string }[] }) => p.pool.map((r) => r.model);
+
+test("ladderPool: without opts unchanged (empty rung steps up, borrowed false)", () => {
+  const cat = testCatalog(LADDER_MODELS);
+  expect({ ...ladderPool(cat, "chat", 2, "openai"), pool: undefined }).toEqual({ pool: undefined, rung: 3, stepped: true, borrowed: false });
+  expect(names(ladderPool(cat, "chat", 2, "openai"))).toEqual(["s1"]);
+  expect(names(ladderPool(cat, "deep", 1, "openai"))).toEqual(["d1"]); // chat/1 has models, but no borrowing without opts
+});
+
+test("ladderPool borrow: empty deep/2 borrows chat/2 before stepping to deep/3; empty chat/3 borrows deep/3; broken models are left out unless that empties every rung", () => {
+  const cat = testCatalog([L("a1", "chat", 1), L("b1", "chat", 2), L("b2", "chat", 2), L("c3", "code", 3), L("d3", "deep", 3)]);
+  const deep2 = ladderPool(cat, "deep", 2, "openai", { borrow: true });
+  expect([names(deep2), deep2.rung, deep2.stepped, deep2.borrowed]).toEqual([["b1", "b2"], 2, false, true]);
+  const chat3 = ladderPool(cat, "chat", 3, "openai", { borrow: true });
+  expect([names(chat3), chat3.rung, chat3.borrowed]).toEqual([["d3"], 3, true]); // deep before code
+  const own = ladderPool(cat, "chat", 2, "openai", { borrow: true });
+  expect([names(own), own.borrowed]).toEqual([["b1", "b2"], false]);
+  expect(names(ladderPool(cat, "chat", 2, "openai", { borrow: true, broken: new Set(["b1"]) }))).toEqual(["b2"]);
+  const allBroken = ladderPool(cat, "code", 3, "openai", { borrow: true, broken: new Set(["c3", "d3"]) });
+  expect([names(allBroken), allBroken.borrowed]).toEqual([["c3"], false]); // every rung empty without them → the walk again, broken allowed
+});
+
+test("brokenModels: two retry-never errors in 24 h and no later success → broken; a later success or errors older than 24 h → not broken; retry backoff errors never count", () => {
+  const db = openDb(":memory:");
+  db.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv', 'k', 'other', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z')");
+  let seq = 0;
+  const req = (model: string, at: string, retry?: "never" | "backoff", origin = "client") =>
+    db.prepare("insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, duration_ms, error_json) values (?, 'cv', ?, ?, 'chat', ?, 'commons-auto', ?, 'p', 0, 1, ?)")
+      .run(`rq${++seq}`, seq, at, origin, model, retry ? JSON.stringify({ code: "upstream.http_400", owner: "provider", retry, message: "x" }) : null);
+  req("bad", "2026-11-26T08:00:00Z", "never"); req("bad", "2026-11-26T09:00:00Z", "never");
+  req("healed", "2026-11-26T08:00:00Z", "never"); req("healed", "2026-11-26T09:00:00Z", "never"); req("healed", "2026-11-26T09:30:00Z");
+  req("old", "2026-11-24T08:00:00Z", "never"); req("old", "2026-11-24T09:00:00Z", "never");
+  req("flaky", "2026-11-26T08:00:00Z", "backoff"); req("flaky", "2026-11-26T09:00:00Z", "backoff");
+  req("once", "2026-11-26T09:00:00Z", "never");
+  req("side", "2026-11-26T08:00:00Z", "never", "commons"); req("side", "2026-11-26T09:00:00Z", "never", "commons");
+  expect([...brokenModels(db, "2026-11-26T10:00:00.000Z")]).toEqual(["bad"]);
+});
+
+test("pickWeighted: explore draw → uniform; otherwise the cheaper model wins in proportion (pool prices 1 and 9, draw 0.85 → the cheap one, draw 0.95 → the dear one); unpriced gets the smallest weight", () => {
+  const cat = testCatalog([L("cheap", "chat", 2), L("dear", "chat", 2), L("free", "chat", 2), L("anon", "chat", 2)]);
+  const [cheap, dear, free, anon] = cat.onRung("chat", 2, "openai");
+  const prices: Record<string, { in?: number; out?: number }> = { cheap: { in: 0.2, out: 0.8 }, dear: { in: 3, out: 6 }, free: { in: 0, out: 0 } };
+  const price = (m: string) => prices[m];
+  const seq = (...xs: number[]) => () => xs.shift()!;
+  expect(pickWeighted([cheap!, dear!], price, seq(0.1, 0.99), 0.2)).toEqual({ model: dear, weighting: "uniform" });
+  expect(pickWeighted([cheap!, dear!], price, () => 0.85, 0.2)).toEqual({ model: cheap, weighting: "price" });
+  expect(pickWeighted([cheap!, dear!], price, () => 0.95, 0.2)).toEqual({ model: dear, weighting: "price" });
+  // weights: cheap 1, dear 1/9, anon = the smallest priced weight (1/9); free counts as 0.01 → 100
+  expect(pickWeighted([cheap!, dear!, anon!], price, seq(0.5, (1 + 1 / 9 + 0.5 / 9) / (1 + 2 / 9)), 0.2).model).toBe(anon);
+  expect(pickWeighted([cheap!, free!], price, seq(0.5, 0.5), 0.2).model).toBe(free);
+  expect(pickWeighted([anon!], price, seq(0.5, 0.3), 0.2)).toEqual({ model: anon, weighting: "price" }); // none priced → weight 1
+});
+
+test("jev set: a ladder first message (classifier fallback answer) binds through borrow + weighting and the decision row records weighting and borrowed", async () => {
+  const models: ModelEntry[] = [
+    { name: "cls", provider: "openai", tier: "fast" }, { name: "m-bal", provider: "openai", tier: "balanced" },
+    { ...L("b-dear", "chat", 2), price: { in: 3, out: 6 } }, { ...L("b-cheap", "chat", 2), price: { in: 0.2, out: 0.8 } }, L("c3", "code", 3),
+  ];
+  const t = await ladder(0.5, { ...LADDER, explore: 0.2, jev: JEV_CFG }, models);
+  try {
+    expect(await t.chat([u("@code/3/0.9 fix my loop")])).toBe(200);
+    expect(t.c.db.prepare("select model, family, rung, borrowed, weighting from route_decisions").all()).toEqual([{ model: "b-cheap", family: "code", rung: 2, borrowed: 1, weighting: "price" }]);
+    expect(t.served()).toEqual(["b-cheap"]);
+  } finally {
+    await t.close();
   }
 });
