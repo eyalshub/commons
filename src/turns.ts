@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Format } from "./catalog.ts";
 import { UI_TASK_PATTERNS } from "./profiles.ts";
 import type { RecordStore } from "./record.ts";
@@ -26,6 +26,24 @@ export function textOf(content: unknown): string {
 /** The person's own text: text blocks minus client scaffolding (`<system-reminder>…</system-reminder>`); "" if none. */
 export function personText(content: unknown): string {
   return textOf(content).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").trim();
+}
+
+/** The key of the turn a user message opens: sha256 hex of its person text. */
+export function turnKey(personTextOfMessage: string): string {
+  return createHash("sha256").update(personTextOfMessage).digest("hex");
+}
+
+export type LatestUser = { index: number; text: string; key: string };
+
+/** The person's newest message: walking back, the first `role: user` message with person text (skips system, tool, assistant and tool_result-only messages). */
+export function latestUserMessage(messages: unknown[], _format: Format): LatestUser | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as Message | null;
+    if (m?.role !== "user") continue;
+    const text = personText(m.content);
+    if (text) return { index: i, text, key: turnKey(text) };
+  }
+  return null;
 }
 
 /**

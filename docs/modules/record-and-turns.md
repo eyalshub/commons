@@ -28,6 +28,7 @@ From `src/turns.ts`:
 `; `shape.ts` reads system text with it).
 - M10.6 §3.2: `tool_results` items gain `chars` (length of the unmasked text) and `error` (Anthropic `is_error === true` → 1, else 0; OpenAI `role: tool` → `textError(text)`, Task 7b). `null` remains only on rows recorded before M10.6. `apply` writes `tool_calls.result_chars` = length of the **masked** text (mask, then measure, then cut `result_text` to 300) and `result_error` = `error`.
 - `personText(content): string`: the text blocks of a string or block array, joined with `\n`, with every `<system-reminder…>…</system-reminder>` block removed (any attributes, any case), trimmed; `""` when nothing is left.
+- Memory Stage 1 Task 1: `type LatestUser = { index, text, key }`; `latestUserMessage(messages: unknown[], format: Format): LatestUser | null` walks back from the end and returns the first `role: user` message whose `personText` is non-empty (so trailing system, tool and assistant messages, and Anthropic `tool_result`-only user messages, are passed over); `key = turnKey(text)`. `format` is taken for the signature: both formats are read the same way today. `turnKey(personText): string` (sha256 hex) moved here from `context.ts`, which re-exports it; `turns.ts` imports nothing from `context.ts`. Used by `deltaOf`, `context.ts` and `src/dashboard/rebuild.ts`.
 - `class TurnTracker(store)` with `apply(conversationId, requestId, seq, delta, response): { turnId }`. Used by the request path (Task 9) right after `store.write`.
 
 ## 3. Decisions that were not in the plan, and why

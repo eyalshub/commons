@@ -1,10 +1,10 @@
-import { test, expect } from "vitest";
+import { describe, test, expect } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { RecordStore, type RequestRecord } from "../src/record.ts";
-import { deltaOf, personText, textError, TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
+import { deltaOf, latestUserMessage, personText, textError, turnKey, TurnTracker, type Delta, type ResponseSummary } from "../src/turns.ts";
 import type { Identity } from "../src/identity.ts";
 
 const tool = { name: "read", input_schema: { type: "object" } };
@@ -332,4 +332,32 @@ test("result_chars is the length of the masked text", () => {
   expect(row.result_text).not.toContain("abcdefghijklmnopqrstuvwx");
   expect(row.result_chars).toBe(row.result_text.length);
   expect(row.result_chars).not.toBe(`config: ${secret}`.length);
+});
+
+describe("latestUserMessage", () => {
+  const skills = { role: "assistant", content: null, tool_calls: [{ id: "call_s", type: "function", function: { name: "list_available_skills", arguments: "{}" } }] };
+  test("finds the user message before a Skills pair", () => {
+    expect(latestUserMessage([{ role: "user", content: "שלום" }, skills, { role: "tool", tool_call_id: "call_s", content: "[]" }], "openai")).toEqual({ index: 0, text: "שלום", key: turnKey("שלום") });
+  });
+  test("skips trailing system messages", () => {
+    expect(latestUserMessage([{ role: "user", content: "a" }, { role: "user", content: "b" }, { role: "system", content: "env" }], "anthropic")).toMatchObject({ index: 1, text: "b" });
+  });
+  test("skips an assistant prefill", () => {
+    expect(latestUserMessage([{ role: "user", content: "a" }, { role: "assistant", content: "{" }], "anthropic")).toMatchObject({ index: 0, text: "a" });
+  });
+  test("skips a tool_result-only user message", () => {
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "read", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] },
+    ];
+    expect(latestUserMessage(messages, "anthropic")).toEqual({ index: 0, text: "hi", key: turnKey("hi") });
+  });
+  test("strips system-reminder scaffolding", () => {
+    expect(latestUserMessage([{ role: "user", content: [{ type: "text", text: reminder }, { type: "text", text: "fix it" }] }], "anthropic")).toEqual({ index: 0, text: "fix it", key: turnKey("fix it") });
+  });
+  test("returns null with no person text", () => {
+    expect(latestUserMessage([{ role: "user", content: reminder }, { role: "assistant", content: "x" }], "anthropic")).toBeNull();
+    expect(latestUserMessage([], "openai")).toBeNull();
+  });
 });
