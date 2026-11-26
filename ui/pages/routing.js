@@ -1,6 +1,6 @@
 // @ts-check
 // Routing (routing ladder §6.6): everything routing measures on one page. The M11 savings, cap, deciders and tier/regret tables (moved off Cost),
-// then the ladder table, the classifier table, grader agreement and the last 50 ladder decisions.
+// then the ladder table, the classifier table, Jev (Jev router §9), grader agreement and the last 50 ladder decisions.
 import { html, Load, table, facts, whenCell } from "../lib/view.js";
 import { get } from "../lib/api.js";
 import { link } from "../lib/url.js";
@@ -64,6 +64,22 @@ export const classifierTable = (rows) => ({
   empty: "No classifier decision in this range.",
 });
 
+/** Jev router §9: what Jev judged in the range (facts, family × rung, what each judgment led to); nothing when the range has no judgment. @param {any} r */
+export function jevView(r) {
+  const j = r.jev;
+  if (!j) return "";
+  const counts = (/** @type {Record<string, number>} */ by) => Object.entries(by).map(([k, n]) => ({ key: k, cells: [k, cellNum(num(n))] }));
+  return html`<h2>Jev</h2>
+    ${facts([
+      ["Calls", num(j.calls)], ["Failures", num(j.failures)], ["Latency p50 / p90", `${num(j.p50_ms)} / ${num(j.p90_ms)} ms`], ["Cost", money(j.cost_usd)],
+      ["Openers", num(j.openers)], ["Provisional rebinds", num(j.provisional_rebinds)], ["Upgrades", num(j.upgrades)], ["Shadow downs", num(j.shadow_down)],
+      ["New-task turns (≥ 0.8)", num(j.new_task_high)], ["Prompt versions", j.prompt_versions.join(", ")],
+    ])}
+    ${table({ columns: ["Family", "Rung", "Judgments"], rows: j.by_family_rung.map((/** @type {any} */ c) => ({ key: `${c.family}|${c.rung}`, cells: [c.family, cellNum(num(c.rung)), cellNum(num(c.n))] })), empty: "No answered judgment in this range." })}
+    ${table({ columns: ["Acted", "Judgments"], rows: counts(j.by_acted), empty: "No answered judgment in this range." })}
+    <p class="muted">Counts cover answered calls; calls, failures, latency and cost cover every call. A shadow down is a lower rung Jev suggested and the router did not take.</p>`;
+}
+
 /** The latest ladder decisions, each opening its conversation. @param {any[]} rows @param {string} tz @returns {import("../lib/view.js").TableModel} */
 export const recentTable = (rows, tz) => ({
   columns: ["At", "Family", "Score", "Rung", "Pool", "Model", "Pick", "Decided by", "Outcome"],
@@ -83,6 +99,7 @@ export function view(d, tz) {
     ${table(ladderTable(d.ladder ?? []))}
     <h2>Classifier</h2>
     ${table(classifierTable(d.classifier ?? []))}
+    ${jevView(d)}
     <h2>Grader agreement</h2>
     ${a ? facts([["Chats graded by both", num(a.conversations)], ["Agree on task", pct(a.agreeTask)], ["Agree on label", pct(a.agreeLabel)]]) : html`<p class="muted">No ladder chat yet.</p>`}
     <h2>Recent decisions</h2>

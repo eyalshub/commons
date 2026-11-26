@@ -6,6 +6,7 @@ import type { RouteTier } from "../route-rules.ts";
 import { AUTO_ALIAS } from "../router.ts";
 import { addRunPrice } from "../runs.ts";
 import { todayIn } from "../time.ts";
+import { percentile } from "./queries.ts";
 import { PRICED_COLUMNS, PRICED_JOINS, SNAPSHOT_ONLY } from "./spend.ts";
 
 type Win = { fromIso: string; toIso: string; tz: string };
@@ -64,7 +65,10 @@ export function routeSavings(db: DatabaseSync, w: Win, baseline: string | undefi
   const reason = !baseline ? "no baseline model" : base!.unknownModels.length ? `no snapshot price for ${baseline}` : undefined;
   const baseline_usd = reason ? null : base!.agent + base!.side;
   const actual_usd = actualOf(client);
-  const overhead_usd = actualOf(overheadRows);
+  // Jev router §9: Jev calls of the counted chats, from their first decision on, are routing overhead too (no request row: route_judgments.cost_usd)
+  const judged = (db.prepare("select conversation_id, at, cost_usd from route_judgments where at >= ? and at < ? and cost_usd is not null").all(w.fromIso, w.toIso) as { conversation_id: string; at: string; cost_usd: number }[])
+    .filter((j) => { const f = firstOf.get(j.conversation_id); return !!f && j.at >= f.at; });
+  const overhead_usd = actualOf(overheadRows) + judged.reduce((s, j) => s + j.cost_usd, 0);
   const saved_usd = baseline_usd === null ? null : baseline_usd - actual_usd - overhead_usd;
 
   const days = new Map<string, { date: string; baseline_usd: number | null; actual_usd: number }>();
@@ -231,3 +235,34 @@ export function recentDecisions(db: DatabaseSync, limit = 50) {
 
 /** True once any decision row has a rung. */
 export const hasLadder = (db: DatabaseSync) => !!db.prepare("select 1 from route_decisions where rung is not null limit 1").get();
+
+/** Jev router §9: what Jev did in the window. `calls`, `failures`, latency, cost and prompt versions cover every call; the other counts only ok ones. */
+export type JevSummary = {
+  calls: number; failures: number; p50_ms: number; p90_ms: number; cost_usd: number; by_family: Record<string, number>; by_rung: Record<string, number>;
+  openers: number; provisional_rebinds: number; upgrades: number; shadow_down: number; new_task_high: number; prompt_versions: string[];
+  by_family_rung: { family: string; rung: number; n: number }[]; by_acted: Record<string, number>;
+};
+
+/** Null when the window has no judgment. No message text: route_judgments has none. */
+export function jevSummary(db: DatabaseSync, w: Win): JevSummary | null {
+  const rows = db.prepare("select ok, ms, cost_usd, family, rung, acted, new_task, prompt from route_judgments where at >= ? and at < ?").all(w.fromIso, w.toIso) as
+    { ok: number; ms: number; cost_usd: number | null; family: string | null; rung: number | null; acted: string; new_task: number | null; prompt: string }[];
+  if (!rows.length) return null;
+  const ok = rows.filter((r) => r.ok === 1);
+  const count = (key: (r: (typeof ok)[number]) => string | null) => {
+    const out: Record<string, number> = {};
+    for (const r of ok) { const k = key(r); if (k !== null) out[k] = (out[k] ?? 0) + 1; }
+    return out;
+  };
+  const acted = count((r) => r.acted);
+  const cells = new Map<string, { family: string; rung: number; n: number }>();
+  for (const r of ok) if (r.family && r.rung !== null) { const k = `${r.family}/${r.rung}`; (cells.get(k) ?? cells.set(k, { family: r.family, rung: r.rung, n: 0 }).get(k)!).n++; }
+  const ms = rows.map((r) => r.ms);
+  return {
+    calls: rows.length, failures: rows.length - ok.length, p50_ms: percentile(ms, 0.5)!, p90_ms: percentile(ms, 0.9)!, cost_usd: rows.reduce((s, r) => s + (r.cost_usd ?? 0), 0),
+    by_family: count((r) => r.family), by_rung: count((r) => (r.rung === null ? null : String(r.rung))),
+    openers: acted.provisional ?? 0, provisional_rebinds: acted.rebind ?? 0, upgrades: acted.upgrade ?? 0, shadow_down: acted.shadow_down ?? 0,
+    new_task_high: ok.filter((r) => (r.new_task ?? 0) >= 0.8).length, prompt_versions: [...new Set(rows.map((r) => r.prompt))].sort(),
+    by_family_rung: [...cells.values()].sort((a, b) => a.family.localeCompare(b.family) || a.rung - b.rung), by_acted: acted,
+  };
+}

@@ -8,7 +8,7 @@ import { metric, METRICS, share, splitPairs, toolsReport } from "./metrics.ts";
 import { contextDeps, embedParts, spendRefusal } from "./own.ts";
 import * as q from "./queries.ts";
 import { rebuildForwarded } from "./rebuild.ts";
-import { baselineModel, classifierTable, graderAgreement, hasLadder, ladderTable, recentDecisions, routeSavings } from "./routing.ts";
+import { baselineModel, classifierTable, graderAgreement, hasLadder, jevSummary, ladderTable, recentDecisions, routeSavings } from "./routing.ts";
 import { addDays, dayStart, spentTodayAll } from "./spend.ts";
 
 export type Route = { method: "GET" | "POST"; path: string /* "/conversations/:id" */; handle(params: Record<string, string>, query: URLSearchParams, body: unknown): unknown };
@@ -173,6 +173,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
         classifier: ladder ? classifierTable(db(), w) : [],
         agreement: ladder ? graderAgreement(db(), w) : null,
         recent: ladder ? recentDecisions(db()) : [],
+        jev: jevSummary(db(), w), // Jev router §9; null without judgments in the window
       };
     }),
     get("/models", (_, query) => {
