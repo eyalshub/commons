@@ -1,6 +1,6 @@
 # Module notes: memory pipeline sensors (memory Stage 1c)
 
-Files: `src/dashboard/sensors.ts`; read by `src/dashboard/metrics.ts` (five metrics), `src/dashboard/api.ts` (`GET /sensors`), and, from Task 7, the worker's maintenance pass and the dashboard banner. Tests: `test/sensors.test.ts`, `GET /sensors returns today and alerts` in `test/dashboard-api.test.ts`. Spec: `docs/memory/stage-1-sensors-design.md` §5; plan: `docs/memory/stage-1-sensors-plan.md` Task 6.
+Files: `src/dashboard/sensors.ts`; read by `src/dashboard/metrics.ts` (five metrics), `src/dashboard/api.ts` (`GET /sensors`), `src/memory/worker.ts` (the log line and the `sensor` event, Task 7) and the dashboard (`ui/app.js` banner, `ui/pages/overview.js` "Memory pipeline" row, Task 7). Tests: `test/sensors.test.ts`, `GET /sensors returns today and alerts` in `test/dashboard-api.test.ts`, the two sensor tests in `test/worker.test.ts`. Spec: `docs/memory/stage-1-sensors-design.md` §5; plan: `docs/memory/stage-1-sensors-plan.md` Tasks 6 and 7.
 
 ## 1. What it does
 
@@ -21,6 +21,8 @@ It counts whether the memory pipeline runs: five counters per local day, and two
 
 The `embed_failing` message names the most common error code of the window's `commons.embed_failed` events (`json.cause`, written by `embed` in `src/llm.ts` since this stage), so a dead key (`upstream.http_401`) is told apart from a slow provider (`upstream.timeout`). An event written before the field, or none, reads `unknown`.
 
+**Where the alerts show (Task 7).** The dashboard shell fetches `GET /sensors` on load and on every hash change and shows a banner above every page while an alert is open: "Memory pipeline", each alert's message, a link to Overview; nothing when none. Overview shows today's five counters as "Memory pipeline (today)". In `serve`, the worker runs `sensorAlerts` 5 minutes after start and after every hourly maintenance pass; per open alert it writes one log line `{ code, owner: "commons", retry: "never", message }` (stderr, so `serve.log`) and one `events` row `kind: "sensor"`, `code` = the alert code.
+
 ## 2. What it exports, and who uses it
 
 - `type SensorCounters = { turns_detected; reflections_run; candidates_extracted; candidates_admitted; embed_success_rate: number | null }`; `type SensorAlert = { code: "sensor.no_turns" | "sensor.embed_failing"; message }`.
@@ -35,6 +37,9 @@ The `embed_failing` message names the most common error code of the window's `co
 - **`embed`'s log line gains `cause`** (the user's choice, 2026-11-26): the manager asked that `embed_failing` name the most common error code. That code was stored only in `requests.error_json`, which the dashboard's plan test treats as a body column and bans from every GET route. One field in `commons.embed_failed` (`src/llm.ts`, outside the task's files, approved) puts it in the event's `json`, which `events_code_at` reaches.
 - **The five metrics are n/a only with nothing to count**: `metrics.test.ts` requires every metric to be n/a on an empty database. A counter is n/a ("no client chat requests in range") when the range holds no client chat request and its own count is 0; with chat requests, 0 is a value (the alert's case). `embed_success_rate` is n/a with no embedding call. Grouped (`group=…`), the counts have no keys, so the groups are empty.
 - **Chat requests are `messages` and `chat_completions`**: the two client chat endpoints. `count_tokens` and `embeddings` sent by a client are not a question asked.
+- **No sensor check on the start pass** (Task 7): maintenance runs at start, but the first check waits the 5 minutes the spec names, so a restart does not repeat the hour's alerts at once; every later maintenance pass is followed by a check. `now` is the worker's `reflect.now()`.
+- **An alert in `serve` is three records, by the existing pattern**: the worker's typed log line goes through `cli.ts`'s `lineLog`, which writes it to stderr and an `events` row of kind `error` (as `memory.promote_failed` beside `maintenance.failed`, evidence.md); the worker adds the `sensor` row. The Errors page therefore lists each alert under its `sensor.*` code. Count one kind, never both.
+- **`EventKind` gains `sensor`** (`src/events.ts`, outside the task's files): the plan's events row needs the kind in the union.
 - **The 24 h window ends at `now`, not at a local midnight**: the spec says "last 24 h"; the counters (per local day) and the alerts can therefore disagree near midnight.
 
 ## 4. How to test
@@ -43,11 +48,14 @@ The `embed_failing` message names the most common error code of the window's `co
 npx vitest run test/sensors.test.ts test/metrics.test.ts test/dashboard-api.test.ts
 ```
 
-`test/sensors.test.ts` (6) seeds rows by SQL on `openDb(":memory:")`: the five counters over a local day in Asia/Jerusalem with rows on both edges (and the five metrics equal to them), `no_turns` at the fifth chat request and gone with one turn, a quiet day (3 requests), side calls, `count_tokens` and own calls not counting, `embed_failing` at 10 calls / 8 ok and not at 9 calls, naming `upstream.http_401` over `upstream.timeout` (and older events left out), 90% exactly not failing, `unknown` with no cause. `dashboard-api.test.ts` checks the route on an empty database and with five client requests and no turn; its plan test covers the new route's SQL.
+`test/sensors.test.ts` (6) seeds rows by SQL on `openDb(":memory:")`: the five counters over a local day in Asia/Jerusalem with rows on both edges (and the five metrics equal to them), `no_turns` at the fifth chat request and gone with one turn, a quiet day (3 requests), side calls, `count_tokens` and own calls not counting, `embed_failing` at 10 calls / 8 ok and not at 9 calls, naming `upstream.http_401` over `upstream.timeout` (and older events left out), 90% exactly not failing, `unknown` with no cause. `dashboard-api.test.ts` checks the route on an empty database and with five client requests and no turn; its plan test covers the new route's SQL. `test/worker.test.ts` (fake timers): "the maintenance pass logs and records each open alert" (nothing at the start pass, both alerts at 5 minutes, again after the next hourly pass) and "no alert, no line".
+
+Seen in a browser (Task 7, 2026-11-26): a separate `serve` on port 4917 with its own `data_dir` in a temporary folder and a seeded database (5 client chat requests, no turn; 10 embedding calls, 5 ok, failures `upstream.http_401` ×2 and `upstream.timeout` ×1), opened in headless Edge. Overview and Errors both showed the banner with the two messages ("No turn opened in the last 24 h for 5 client chat requests…", "Embeddings failing: 5 of 10 calls ok in the last 24 h (50%); most common error upstream.http_401.") and the links; Overview's "Memory pipeline (today)" read 0, 0, 0, 0, 50.0%.
 
 ## 5. Known limits
 
 - **`embed_success_rate` mixes every embedding caller.** A dashboard preview or a maintenance re-embed counts beside the request path. `embed_timeout_rate` (metrics.md) remains the request path's own number.
 - **A failed call with no event leaves the cause `unknown`**: only `serve` (and the CLI commands that log through the events sink) writes events.
 - **`no_turns` cannot see a client that sends no user message.** It counts requests, not people.
+- **The banner is not re-fetched while a page sits open**: only on load and on a route change (the page's own data polls every 10 s; the banner does not).
 - **The alerts are evaluated on read**: `GET /sensors` runs the three counts on every call (no cache). Each is one indexed range read; the plan test pins the indexes.

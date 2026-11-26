@@ -451,3 +451,66 @@ describe("maintenance re-embeds memories saved without a vector", () => {
     expect([a, c].map((r) => embedding(db, r!.id) === null)).toEqual([false, false]);
   });
 });
+
+describe("sensor alerts after maintenance (memory Stage 1c)", () => {
+  /** Five client chat requests with no turn and ten embedding calls, five ok, in the hour before NOW: both alerts open. */
+  const seedAlerts = (db: DatabaseSync) => {
+    const at = new Date(Date.parse(NOW) - 3_600_000).toISOString();
+    db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_s', 'cv_s', 'other', ?, ?)").run(at, at);
+    const req = db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms)
+      values (?, 'cv_s', ?, ?, ?, ?, ?, 'm', 'm', 'p', 0, 1)`);
+    const meta = db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values (?, 'run', ?, 'openai')");
+    for (let i = 1; i <= 5; i++) req.run(`req_c${i}`, i, at, "messages", "client", null);
+    for (let i = 1; i <= 10; i++) {
+      req.run(`req_e${i}`, 10 + i, at, "embeddings", "commons", "embedding");
+      meta.run(`req_e${i}`, i <= 5 ? 1 : 0);
+    }
+  };
+  const sensorLines = (logs: Record<string, unknown>[]) => logs.filter((l) => String(l.code).startsWith("sensor."));
+
+  test("the maintenance pass logs and records each open alert", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = openDb(":memory:");
+      seedAlerts(db);
+      const w = worker(db);
+      const events: EventInput[] = [];
+      const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1e9, maintainMs: 3_600_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sensorLines(w.logs)).toEqual([]); // not at start: once 5 minutes after it
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(sensorLines(w.logs)).toEqual([
+        { code: "sensor.no_turns", owner: "commons", retry: "never", message: expect.stringContaining("5 client chat requests") },
+        { code: "sensor.embed_failing", owner: "commons", retry: "never", message: expect.stringContaining("5 of 10") },
+      ]);
+      expect(events.filter((e) => e.kind === "sensor")).toEqual([
+        { kind: "sensor", code: "sensor.no_turns", message: expect.any(String) },
+        { kind: "sensor", code: "sensor.embed_failing", message: expect.any(String) },
+      ]);
+      await vi.advanceTimersByTimeAsync(3_600_000); // the hourly maintenance pass: after maintain, again
+      expect(sensorLines(w.logs)).toHaveLength(4);
+      expect(events.filter((e) => e.kind === "sensor")).toHaveLength(4);
+      expect(events.at(-1)).toMatchObject({ kind: "sensor" }); // the sensors run after the pass's maintenance.done
+      await loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("no alert, no line", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = openDb(":memory:");
+      const w = worker(db);
+      const events: EventInput[] = [];
+      const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1e9, maintainMs: 3_600_000 });
+      await vi.advanceTimersByTimeAsync(3_601_000);
+      expect(sensorLines(w.logs)).toEqual([]);
+      expect(events.filter((e) => e.kind === "sensor")).toEqual([]);
+      expect(events.filter((e) => e.kind === "maintenance")).toHaveLength(2); // both passes ran
+      await loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

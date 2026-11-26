@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { EventInput } from "../events.ts";
 import { COMMONS_CONVERSATION } from "../llm.ts";
 import type { TypedError } from "../record.ts";
+import { sensorAlerts } from "../dashboard/sensors.ts";
 import { reflectConversation, type ReflectDeps, type ReflectionRun } from "./reflect.ts";
 import { saveMemory, type SaveDeps } from "./save.ts";
 import { MemoryStore, type MemoryInput } from "./store.ts";
@@ -92,7 +93,10 @@ export type WorkerDeps = {
   event?: (e: EventInput) => void; // maintenance results and failures (M6 Task 2)
 };
 
-/** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`. All work runs one piece at a time.
+/** Memory Stage 1c: the first sensor check after start; later ones follow each hourly maintenance pass. */
+export const SENSORS_AFTER_START_MS = 300_000;
+
+/** Maintenance at start and every `maintainMs`; one pick-and-reflect every `pollMs`; the sensor alerts 5 minutes after start and after every later maintenance pass. All work runs one piece at a time.
  * `request(id)` (M7 §10, the SessionEnd hook) queues one pass for that conversation on the same chain, quiet or not, claimed and released as a tick's pass is; false while one is already pending for it. */
 export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainMs?: number } = {}): { stop: () => Promise<void>; tick: () => Promise<void>; request: (conversationId: string) => boolean } {
   const { pollMs = 60_000, maintainMs = 3_600_000 } = opts;
@@ -108,10 +112,18 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
         // a throwing log must not reject the chain: every later piece of work would be skipped
       }
     }));
-  const maintainOnce = async () => {
+  // memory Stage 1c: per open alert one log line (serve.log) and one events row kind "sensor"
+  const sensorsOnce = async () => {
+    for (const a of sensorAlerts(db, new Date(deps.reflect.now()))) {
+      deps.log({ code: a.code, owner: "commons", retry: "never", message: a.message });
+      deps.event?.({ kind: "sensor", code: a.code, message: a.message });
+    }
+  };
+  const maintainOnce = async (sensors = true) => {
     const m = await maintain(db, deps.save, deps.reflect.today(), deps.log, deps.event);
     deps.log(m);
     deps.event?.({ kind: "maintenance", code: "maintenance.done", json: m });
+    if (sensors) await sensorsOnce();
   };
   const reflectClaimed = async (id: string) => {
     if (skippedProject(db, id, deps.skipProjects) || !claim(db, id, deps.reflect.now())) return; // the hook's request names any conversation
@@ -138,7 +150,12 @@ export function startWorker(deps: WorkerDeps, opts: { pollMs?: number; maintainM
     };
     return next;
   };
-  void serial(maintainOnce).then(every(maintainOnce, maintainMs));
+  void serial(() => maintainOnce(false)).then(every(maintainOnce, maintainMs)); // the start pass: the sensors wait 5 minutes (below)
+  const first = setTimeout(() => {
+    timers.delete(first);
+    if (!stopped) void serial(sensorsOnce);
+  }, SENSORS_AFTER_START_MS).unref();
+  timers.add(first);
   every(reflectOnce, pollMs)();
   return {
     tick: () => serial(reflectOnce),

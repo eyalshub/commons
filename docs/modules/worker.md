@@ -32,6 +32,8 @@ From `src/cli.ts` (not exported):
 
 M6 stage 1b (Task 4): `maintain` passes source `maintenance` to `promoteDue`, `dropPromoted`, `expireSuperseded` and the promotion's `saveMemory`; its decisions go to `save.onDecision` (the worker's deps write them under the process's engine run). Reflection's saves are source `reflection` with the run id (`reflect.md`).
 
+Memory Stage 1c (Task 7): `startWorker` runs the sensor check (`sensorAlerts(db, new Date(reflect.now()))`, `sensors.md`) once `SENSORS_AFTER_START_MS = 300_000` after start and after every later maintenance pass (not the start pass), on the same chain; per open alert one log line `{ code, owner: "commons", retry: "never", message }` and one `event` `{ kind: "sensor", code, message }`. The first check's timer is `unref`'d and cleared by `stop()`.
+
 Memory Stage 1b (Task 5): after `expireSuperseded`, when `save.embedOf` is set, `maintain` embeds up to `EMBED_PER_PASS = 20` visible rows (`active` or `scheduled`) whose `embedding` is null, oldest `created_at` first, then id. The text is the save's, `title\ncontent`, and the embedder is `save.embedOf` (the write-path one, 5,000 ms in `serve`). Each vector is written with `MemoryStore.setEmbedding(id, vector, "maintenance")` and counted in `embedded` only when it returns true: a row deleted, or given a vector by a save, while its embedding call ran is skipped without a throw (Stage 1b review). A throw or a `null` from the embedder leaves that row null for the next pass, and the loop goes on to the next row. Superseded rows are never re-embedded. With no embedder, `embedded` is 0 and nothing is read.
 
 ## 3. Decisions not in the plan, and why
