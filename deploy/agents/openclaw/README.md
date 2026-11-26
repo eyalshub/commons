@@ -145,7 +145,7 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
 8. **Keep the gateway up** (2026-11-25): `.\start-gateway.ps1 -Detached` starts it through WMI, outside any terminal or Claude Code session (closing one used to stop it); log in `~/.openclaw/gateway.log`. Run it again to restart; it stops the old one first. The spike's model `openclaw/default` (the main agent, which can write in its clone) was taken out of `commons.yaml`: from Open WebUI only `openclaw/read` exists until the write agent.
 9. **Start at logon** (2026-11-26): `powershell -NoProfile -ExecutionPolicy Bypass -File .
 egister-gateway.ps1` registers the current-user task "OpenClaw gateway": at logon, hidden, `start-gateway.ps1` (no `-Detached`: Task Scheduler is already outside every session), the same settings as the "Commons serve" task. Start it now with `Start-ScheduledTask -TaskName 'OpenClaw gateway'`. Undo: `.
-egister-gateway.ps1 -Unregister` (a running gateway keeps running until you stop its watcher). Docker Desktop must be running for the agent's sandbox.
+egister-gateway.ps1 -Unregister` (a running gateway keeps running until you stop its watcher). Docker Desktop must be running for the gateway to be useful (every agent run needs its sandbox). On 2026-11-26 it was not running after the 2026-11-25 logoff, although it is set to start at login: check it after a logon.
 
 ### Results, 2026-11-24
 
