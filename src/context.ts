@@ -25,8 +25,8 @@ type Evidence = Pick<ContextResult, "candidates" | "lostRace">;
 
 type Message = { role?: string; content?: unknown };
 
-/** The request-path embedding deadline inside the 300 ms context budget (D3): a slow embedder misses it in time and search answers from keywords. */
-export const REQUEST_EMBED_MS = 200;
+/** The request-path embedding deadline inside the 1,800 ms context budget (memory Stage 1b, replaces D3): a slower embedder misses it in time and search answers from keywords. */
+export const REQUEST_EMBED_MS = 1500;
 
 /** `serve`'s request-path embedder: each embedding is an own call recorded in the conversation it serves; cv_commons (own's) only when none is given. */
 export function requestEmbedOf(own: OwnCallDeps, embedding: { provider: string; model: string }): EmbedOf {

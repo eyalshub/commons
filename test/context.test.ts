@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { applyContext, contextQuery, itemBytes, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
@@ -231,19 +231,19 @@ test("a repeated person text never gains a block late: turn A timed out, turn B 
   expect(JSON.stringify(c.body.messages[2])).toBe(JSON.stringify(user("yes")));
 });
 
-test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with a 300 ms budget gets keyword hits, status ok, block injected", async () => {
+test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with the 1,800 ms budget gets keyword hits, status ok, block injected", async () => {
   const hang = createServer(() => {}); // never answers
   await new Promise<void>((r) => hang.listen(0, "127.0.0.1", r));
   try {
     const url = `http://127.0.0.1:${(hang.address() as AddressInfo).port}/v1`;
     const catalog = new Catalog({ providers: { slow: { kind: "openai", key: "k", url } }, models: [], aliases: {}, defaults: {} } as unknown as Config);
-    const { deps, store, db, logs } = setup();
+    const { deps, store, db, logs } = setup(null, { timeoutMs: 1800 }); // serve's budget (memory Stage 1b)
     const records = new RecordStore(db, { trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-ctx-")), "t"), storeBodies: "full", maskSecrets: true, ownSecrets: [] });
     const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: deps.log };
     deps.embedOf = requestEmbedOf(own, { provider: "slow", model: "emb" });
     const a = store.insert(mem("Deploy window", "deploy on monday"), null);
     const r = await call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
-    expect(REQUEST_EMBED_MS).toBe(200);
+    expect(REQUEST_EMBED_MS).toBe(1500);
     expect(r).toMatchObject({ status: "ok", header: "memory=1; status=ok", items: [a.id] });
     expect(JSON.stringify(r.body.messages[0])).toContain("<commons_memory");
     expect(logs).toContainEqual(expect.objectContaining({ code: "commons.embed_failed" }));
@@ -500,4 +500,26 @@ describe("the person's message wherever the client appends tool pairs", () => {
     expect(JSON.stringify(again.body.messages[0])).toBe(JSON.stringify(first.body.messages[0]));
     expect(calls).toHaveLength(1);
   });
+});
+
+test("an embedder answering in 700 ms is used", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    // an embedder that keeps the request-path deadline as embed() does: null when REQUEST_EMBED_MS passes first
+    const embedOf: EmbedOf = (text) => new Promise((resolve) => {
+      const answer = setTimeout(() => resolve(text === "when do we deploy?" ? new Float32Array([1, 0]) : null), 700);
+      setTimeout(() => (clearTimeout(answer), resolve(null)), REQUEST_EMBED_MS);
+    });
+    const { deps, store } = setup(embedOf, { timeoutMs: 1800 });
+    const a = store.insert(mem("Deploy window", "deploy on monday"), new Float32Array([1, 0]));
+    const pending = call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
+    await vi.advanceTimersByTimeAsync(700);
+    const r = await pending;
+    expect(r.status).toBe("ok");
+    expect(r.embedMs).toBeGreaterThanOrEqual(700);
+    expect(r.embedMs).toBeLessThan(800);
+    expect(r.candidates[0]).toMatchObject({ memoryId: a.id, cosine: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
 });
