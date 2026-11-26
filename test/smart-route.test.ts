@@ -7,6 +7,7 @@ import type { OwnCallDeps } from "../src/llm.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { startCommons } from "./helpers/mock-upstream.ts";
 import { jevReply, startJev } from "./helpers/mock-jev.ts";
+import { capture, planViolations } from "./helpers/plans.ts";
 import { JEV_PROMPT_VERSION } from "../src/jev.ts";
 import type { FixtureLine } from "./helpers/replay.ts";
 
@@ -682,6 +683,31 @@ test("jev: a provisional chat whose Jev call fails still upgrades on a correctio
     expect(t.decided().map((r) => [r.model, r.decided_by, r.rung])).toEqual([["a1", "model", 1], ["b1", "signal", 2]]);
     expect(t.judgments().map((j) => [j.kind, j.acted])).toEqual([["first", "provisional"], ["first", "failed"]]);
     expect(t.jev.calls).toHaveLength(2); // one failed call on the turn, no second (turn check) call
+  } finally {
+    await t.close();
+  }
+});
+
+test("brokenModels reads requests through a range on at (requests_window) in both halves, never a scan of every client row", async () => {
+  const db = openDb(":memory:");
+  const sqls = await capture(db, () => brokenModels(db, "2026-11-26T10:00:00.000Z"));
+  const { violations, reads } = planViolations(db, sqls);
+  // error_json is in no index, so the covering-index rule cannot hold without a new one; what must hold is the range on at
+  expect(reads).toBe(1);
+  expect(violations.filter((v) => !v.startsWith("reads a body column") && !v.startsWith("SEARCH requests USING INDEX requests_window (at>? AND at<?)"))).toEqual([]);
+  const plan = (db.prepare(`explain query plan ${sqls[0]}`).all("a", "b") as { detail: string }[]).map((r) => r.detail).filter((d) => /^(SCAN|SEARCH) (requests|s)\b/.test(d));
+  expect(plan).toEqual(["SEARCH requests USING INDEX requests_window (at>? AND at<?)", "SEARCH s USING INDEX requests_window (at>?)"]);
+});
+
+test("jev: over the cap, a later person turn makes no Jev call and writes no judgment", async () => {
+  const t = await withJev(inOrder(jevReply({ p: SMALL }), jevReply({ p: STRONG })));
+  try {
+    await t.chat([u("hello")]);
+    t.c.config.routing.daily_cap_usd = 0; // over the cap from now on
+    await t.chat([u("hello"), a("hi"), u("now design a full study plan")]);
+    expect(t.jev.calls).toHaveLength(1);
+    expect(t.judgments().map((j) => j.acted)).toEqual(["bind"]);
+    expect(t.decided()).toHaveLength(1);
   } finally {
     await t.close();
   }

@@ -102,6 +102,7 @@ for (const { id } of chats) {
   for (const t of args.turns ? turns.slice(1) : []) {
     if (provisional) {
       const r = await judge(t.body, true);
+      // a failed call continues here because the script simulates no signals or rules (the code takes the bound path since the Stage 3 fix)
       if (!r.ok || r.answer.opener >= cfg.opener_p) continue;
       provisional = false;
       rung = jevRung(r.answer, cfg).rung;

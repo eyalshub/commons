@@ -1,6 +1,6 @@
 # Module notes: smart-route
 
-Files: `src/smart-route.ts` (the state machine), `src/classify.ts` (classifier prompt, answer parsing, route text), `src/route-rules.ts` (free rules, tier order, correction phrases); changes in `src/server.ts` (step 3, the fallback tier), `src/router.ts` (`recordDecision`, `latestDecision`), `src/db.ts` (schema 5), `src/llm.ts` (`complete` purpose `route`, returns `requestId`), `src/config.ts` (`RoutingConfig`), `src/events.ts` (`"route"`), `test/helpers/mock-upstream.ts` (`reply`). Fixtures: `fixtures/route-cases.json` (31 cases), `fixtures/route-signals.json` (20 + 20). Tests: `test/route-rules.test.ts` (3), `test/smart-route.test.ts` (13), schema 5 in `test/record.test.ts` and `test/runs.test.ts`. Spec `docs/superpowers/specs/2026-11-15-cost-router-design.md` §5, §6.1, §6.4, §7a, Amendment A §10.1–§10.2; plan Tasks 1–6.
+Files: `src/smart-route.ts` (the state machine), `src/classify.ts` (classifier prompt, answer parsing, route text), `src/route-rules.ts` (free rules, tier order, correction phrases), `src/jev.ts` (the Jev router: questions, state, call, policy), `test/helpers/mock-jev.ts` (a fake Jev for tests), `scripts/route-eval.ts` (the Jev replay script); changes in `src/server.ts` (step 3, the fallback tier), `src/router.ts` (`recordDecision`, `latestDecision`), `src/db.ts` (schema 5), `src/llm.ts` (`complete` purpose `route`, returns `requestId`), `src/config.ts` (`RoutingConfig`), `src/events.ts` (`"route"`), `test/helpers/mock-upstream.ts` (`reply`). Fixtures: `fixtures/route-cases.json` (31 cases), `fixtures/route-signals.json` (20 + 20). Tests: `test/route-rules.test.ts` (3), `test/smart-route.test.ts` (13), schema 5 in `test/record.test.ts` and `test/runs.test.ts`. Spec `docs/superpowers/specs/2026-11-15-cost-router-design.md` §5, §6.1, §6.4, §7a, Amendment A §10.1–§10.2; plan Tasks 1–6.
 
 ## 1. What it does
 
@@ -87,7 +87,7 @@ Stage 3 reads `route_decisions` (first decision per conversation = start of coun
 
 ## Jev router, Stage 1 (Tasks 1–3, 2026-11-26)
 
-Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` §3, §4, §7, §8; plan `docs/superpowers/plans/2026-11-26-jev-router.md` Tasks 1–3. Nothing calls Jev yet: Stage 2 (Task 4 on) wires it into `decideLadder`.
+Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` §3, §4, §7, §8; plan `docs/superpowers/plans/2026-11-26-jev-router.md` Tasks 1–3. When Stage 1 was written, nothing called Jev yet; superseded by Stage 2, which wires it into `decideLadder`.
 
 ### 1. What it does
 
@@ -166,7 +166,7 @@ Jev now decides a ladder chat's first message. An opener binds a provisional cha
 ### 5. Known limits
 
 - On a first message, a Jev timeout adds `timeout_ms` (1 s by default) before the classifier's own wait. On a later turn the rules are free, so the turn only pays the timeout.
-- `brokenModels` runs one query per ladder decision. It reads `requests` by `at` over 24 h through `requests_window`, but the plan check in `helpers/plans.ts` was not run on it.
+- `brokenModels` runs one query per ladder decision. Since the review pre-check, `+origin` makes both halves a range on `at` in `requests_window`; before that the planner took `requests_metrics (origin=?)`, a scan of every client row. It is still not a covering read: `error_json` is in no index, so each row in the 24 h range is looked up in the table. Test: "brokenModels reads requests through a range on at ...".
 - A provisional chat whose Jev call fails on a turn takes the normal bound path for that turn: a signal first, then the rules upgrade, with no second Jev call (fix after the Stage 2 review). Its latest decision stays provisional until one of those moves it, so the next turn is judged as a first message again.
 - `new_task` is stored and never acted on. Shadow downs never move the chat (spec §2).
 - No Jev call is made for a chat bound before `routing.jev` was set, unless that chat's latest decision is a ladder one. It is then turn-checked like any bound chat.
@@ -195,6 +195,7 @@ With `routing.ladder: true` and `routing.jev` set, TypeSafe's Jev decides a ladd
 
 - Stage 1 and 2 decisions are listed above.
 - **Stage 3 fix:** a provisional chat whose Jev call fails takes the normal bound path (signal, then the rules upgrade) with no second Jev call. Only an ok answer with opener ≥ `opener_p` keeps it provisional with no move.
+- **Review pre-check fixes:** over the cap, a later person turn makes no Jev call (no move can happen there); `brokenModels` reads through a range on `at` (`+origin`).
 - **`jevSummary` latency covers every call,** failed ones included: the plan's six seeded `ms` give p50 200 and p90 1000 only that way. Counts are over ok rows, so `by_acted` never shows `failed` (that is `failures`).
 - **`route-eval.ts`:**
   - It refuses any `--db` path ending in `.commons/commons.db` (both `./.commons` and `~/.commons`), before reading a config or touching the network.

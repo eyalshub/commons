@@ -174,14 +174,17 @@ export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format:
   return walk(opts?.broken ?? new Set()) ?? (opts?.broken?.size ? walk(new Set()) : undefined) ?? { pool: [], rung, stepped: false, borrowed: false };
 }
 
-/** Jev router §6: models with ≥ 2 client errors marked retry never (a 4xx) in the 24 h before `now`, and no client success after the latest one. */
+/**
+ * Jev router §6: models with ≥ 2 client errors marked retry never (a 4xx) in the 24 h before `now`, and no client success after the latest one.
+ * `+origin` keeps the planner off requests_metrics (origin first, a scan of every client row) so both halves are a range on `at` in requests_window.
+ */
 export function brokenModels(db: DatabaseSync, now: string): Set<string> {
   const since = new Date(Date.parse(now) - 24 * 3600_000).toISOString();
   const rows = db
     .prepare(
       `with errs as (select served_model m, count(*) n, max(at) last from requests
-         where origin = 'client' and at > ? and at <= ? and json_extract(error_json, '$.retry') = 'never' group by served_model)
-       select m from errs where n >= 2 and not exists (select 1 from requests s where s.origin = 'client' and s.served_model = errs.m and s.error_json is null and s.at > errs.last)`,
+         where +origin = 'client' and at > ? and at <= ? and json_extract(error_json, '$.retry') = 'never' group by served_model)
+       select m from errs where n >= 2 and not exists (select 1 from requests s where +s.origin = 'client' and s.served_model = errs.m and s.error_json is null and s.at > errs.last)`,
     )
     .all(since, now) as { m: string }[];
   return new Set(rows.map((r) => r.m));
@@ -236,7 +239,6 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   const mine = (judgmentId: string) => latestDecision(db, conversationId)?.judgmentId === judgmentId; // commit returns the bound model even when a parallel request bound it
   let broken: Set<string> | undefined; // Jev router §6: read once per decision, and only with routing.jev
   const pickIn = (to: Ladder) => {
-    const jev = !!routing.jev;
     const p = jev ? ladderPool(catalog, to.family, to.rung, format, { borrow: true, broken: (broken ??= brokenModels(db, now)) }) : ladderPool(catalog, to.family, to.rung, format);
     if (!p.pool.length) return undefined;
     const w = jev ? pickWeighted(p.pool, (m) => catalog.price(m), draw, routing.explore ?? 0) : undefined;
@@ -252,10 +254,9 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     const here = { tier: last.tier, family: last.family, rung: last.rung };
     const text = turn.text;
     if (text === undefined) return { ...kept, ...here }; // a tool loop or continuation: not a new person turn
-    let jevFailed = false; // a provisional re-judge that failed: the normal bound path below (signal, rules), without a second Jev call
     const pj = jev && last.provisional ? await judge("first", last.rung) : undefined;
-    if (pj && !pj.ok) jevFailed = true;
-    else if (pj?.ok) {
+    const jevFailed = pj?.ok === false; // a provisional re-judge that failed: the normal bound path below (signal, rules), without a second Jev call
+    if (pj?.ok) {
       // PROVISIONAL (an opener's chat/1) → BOUND: the next person turn is judged as a first message; a rebind at any rung, not an upgrade (§5.3 step 1)
       const j = pj;
       if (j.answer.opener >= jev!.opener_p) return { ...kept, ...here }; // still an opener (acted none): stays provisional
@@ -276,7 +277,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     if (!upgraded && signal) {
       if (last.rung < 3) to = { family: last.family, rung: (last.rung + 1) as Rung, by: "signal", reason: signal };
     } else if (!upgraded) {
-      checked = jev?.turn_checks && !jevFailed ? await judge("turn", last.rung) : undefined;
+      checked = jev?.turn_checks && !jevFailed && !turn.capped() ? await judge("turn", last.rung) : undefined; // over the cap no move can happen
       if (checked?.ok) {
         if (checked.rung > last.rung) to = { family: checked.answer.family, rung: checked.rung, by: "upgrade", reason: `jev: ${checked.why}` };
         else setJudgmentActed(db, checked.id, checked.rung < last.rung ? "shadow_down" : "none"); // shadow: computed and shown, never acted on (§2)
