@@ -176,3 +176,55 @@ Jev now decides a ladder chat's first message. An opener binds a provisional cha
 - `route_judgments` rows: `kind` first for both a first message and a provisional re-judge; `acted` as in spec §5.4; `rung` the policy's rung, `bound_rung` the rung before the call (null on a first message). Cost is `cost_usd` (input tokens only).
 - Decision rows: `weighting` and `borrowed` are set on every ladder decision while `routing.jev` is set, Jev-decided or not. `judgment_id` links a decision to its judgment (bind, provisional, rebind and Jev upgrades).
 - Event `route.jev_failed` counts failures by `error`.
+
+## Jev router (Tasks 1–7, 2026-11-26)
+
+The whole feature in one place. The Stage 1 and Stage 2 sections above hold the per-task detail. Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` (amendments A and B); plan `docs/superpowers/plans/2026-11-26-jev-router.md`.
+
+### 1. What it does
+
+With `routing.ladder: true` and `routing.jev` set, TypeSafe's Jev decides a ladder chat's first message (family + rung). It binds an opener provisionally and checks every later person turn: one upgrade when its rung is higher, a stored `shadow_down` when lower. The ladder classifier and then the rules stay as the fallbacks. Every call is a `route_judgments` row, shown in the Routing page's Jev section and replayable with `scripts/route-eval.ts`.
+
+### 2. What it exports, and who uses it
+
+- `src/jev.ts` (questions, state, call, policy), `src/router.ts` (`recordJudgment`, `setJudgmentActed`), `src/smart-route.ts` (`ladderPool` opts, `brokenModels`, `pickWeighted`, the flow in `decideLadder`): see Stages 1 and 2 above.
+- `src/dashboard/routing.ts` `jevSummary(db, w)` → `GET /routing` `jev`; `ui/pages/routing.js` `jevView(d)` (dashboard-api.md, ui.md). `routeSavings` overhead counts judgment cost.
+- `scripts/route-eval.ts`: `node scripts/route-eval.ts --db <copy.db> [--since YYYY-MM-DD] [--turns] [--permute] [--show] [--config commons.yaml]`.
+
+### 3. Decisions not in the plan, and why
+
+- Stage 1 and 2 decisions are listed above.
+- **Stage 3 fix:** a provisional chat whose Jev call fails takes the normal bound path (signal, then the rules upgrade) with no second Jev call. Only an ok answer with opener ≥ `opener_p` keeps it provisional with no move.
+- **`jevSummary` latency covers every call,** failed ones included: the plan's six seeded `ms` give p50 200 and p90 1000 only that way. Counts are over ok rows, so `by_acted` never shows `failed` (that is `failures`).
+- **`route-eval.ts`:**
+  - It refuses any `--db` path ending in `.commons/commons.db` (both `./.commons` and `~/.commons`), before reading a config or touching the network.
+  - Its spec §4 defaults are a literal, marked as a shortcut; `--config` reads the real ones.
+  - `--permute` reuses `jevJudge` through a `fetch` wrapper that reverses the family options in the request body.
+  - It does not simulate signals or pools: it compares the policy's rung with the stored first decision's rung.
+  - With `--turns`, the "simulated rung" is the rung after any rebind or upgrade.
+
+### 4. How to test
+
+- `npx vitest run test/config.test.ts test/jev.test.ts test/smart-route.test.ts test/record.test.ts test/router.test.ts test/runs.test.ts test/route-savings.test.ts test/dashboard-api.test.ts`: all pass, no network.
+- `route-eval.ts` has no test: it is a paid analysis tool over the tested functions. Offline checks:
+  - `node scripts/route-eval.ts --db .commons/commons.db` exits 2 with "use a copy".
+  - An empty copy prints zero counts and makes no call.
+
+### 5. Known limits
+
+- Thresholds (`small_p`, `strong_p`, `min_confidence`, `opener_p`) were tuned on 34 chats with almost no quality labels. Revisit them after two weeks of `route_judgments`.
+- Downgrade and `new_task` are shadow only: stored and shown, never acted on.
+- Jev reads only the newest message (≤ `max_chars`) plus at most `context_turns` earlier snippets of ≤ `context_chars` each, never a full transcript.
+- Hebrew support is measured on our traffic (spec §10.1, amendment B), not documented by TypeSafe.
+- `brokenModels` reads 24 h, so a model fixed an hour ago stays out until its next success.
+- A Jev timeout on a first message adds up to `timeout_ms` before the fallback classifier's own wait.
+- The `<attached_files>` document marker applies with Jev off too.
+- The schema number (7) is provisional until memory and Guardrails merge.
+
+### 6. What the next stage needs to know
+
+- The smoke (plan Task 7 Step 6) is not run yet. It needs the user's OK and `routing.jev: { key: $TYPESAFE_API_KEY }` in `commons.yaml`. Restart `serve` only when no session has uncommitted `src/` edits.
+- At merge:
+  - Renumber `MIGRATION_JEV` after memory (7) and Guardrails (8), and bump the schema pins in `test/runs.test.ts` and `test/record.test.ts`.
+  - Expect `src/AGENTS.md` / `test/AGENTS.md` line conflicts with the memory and OpenClaw Stage 0b branches.
+- Handoff items left out of scope (spec §10.6): the trajectory masker breaks stored JSON (`route-eval.ts` counts those bodies as bad JSON); eval traffic is mixed into regret.
