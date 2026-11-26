@@ -672,3 +672,17 @@ test("jev absent: decideLadder makes no Jev call and writes no judgment", async 
     await t.close();
   }
 });
+
+test("jev: a provisional chat whose Jev call fails still upgrades on a correction signal", async () => {
+  let n = 0;
+  const t = await withJev(() => (n++ === 0 ? { json: jevReply({ opener: 0.98 }) } : { status: 401, json: {} }));
+  try {
+    await t.chat([u("hi")]);
+    await t.chat([u("hi"), a("hello"), u("wrong")]);
+    expect(t.decided().map((r) => [r.model, r.decided_by, r.rung])).toEqual([["a1", "model", 1], ["b1", "signal", 2]]);
+    expect(t.judgments().map((j) => [j.kind, j.acted])).toEqual([["first", "provisional"], ["first", "failed"]]);
+    expect(t.jev.calls).toHaveLength(2); // one failed call on the turn, no second (turn check) call
+  } finally {
+    await t.close();
+  }
+});

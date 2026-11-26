@@ -252,10 +252,13 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     const here = { tier: last.tier, family: last.family, rung: last.rung };
     const text = turn.text;
     if (text === undefined) return { ...kept, ...here }; // a tool loop or continuation: not a new person turn
-    if (jev && last.provisional) {
+    let jevFailed = false; // a provisional re-judge that failed: the normal bound path below (signal, rules), without a second Jev call
+    const pj = jev && last.provisional ? await judge("first", last.rung) : undefined;
+    if (pj && !pj.ok) jevFailed = true;
+    else if (pj?.ok) {
       // PROVISIONAL (an opener's chat/1) → BOUND: the next person turn is judged as a first message; a rebind at any rung, not an upgrade (§5.3 step 1)
-      const j = await judge("first", last.rung);
-      if (!j.ok || j.answer.opener >= jev.opener_p) return { ...kept, ...here }; // failed (acted failed) or still an opener (acted none): stays provisional
+      const j = pj;
+      if (j.answer.opener >= jev!.opener_p) return { ...kept, ...here }; // still an opener (acted none): stays provisional
       const target = pickIn({ family: j.answer.family, rung: j.rung });
       if (!target || turn.capped()) return { ...kept, ...here };
       const d: RouteDecision = { ...jevFields(j), conversationId, at: now, tier: tierOf(j.answer.family, target.rung), model: target.model.model, decidedBy: "model", reason: `rebind; jev: ${j.why}`,
@@ -273,7 +276,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     if (!upgraded && signal) {
       if (last.rung < 3) to = { family: last.family, rung: (last.rung + 1) as Rung, by: "signal", reason: signal };
     } else if (!upgraded) {
-      checked = jev?.turn_checks ? await judge("turn", last.rung) : undefined;
+      checked = jev?.turn_checks && !jevFailed ? await judge("turn", last.rung) : undefined;
       if (checked?.ok) {
         if (checked.rung > last.rung) to = { family: checked.answer.family, rung: checked.rung, by: "upgrade", reason: `jev: ${checked.why}` };
         else setJudgmentActed(db, checked.id, checked.rung < last.rung ? "shadow_down" : "none"); // shadow: computed and shown, never acted on (§2)

@@ -167,7 +167,7 @@ Jev now decides a ladder chat's first message. An opener binds a provisional cha
 
 - On a first message, a Jev timeout adds `timeout_ms` (1 s by default) before the classifier's own wait. On a later turn the rules are free, so the turn only pays the timeout.
 - `brokenModels` runs one query per ladder decision. It reads `requests` by `at` over 24 h through `requests_window`, but the plan check in `helpers/plans.ts` was not run on it.
-- A provisional chat whose Jev call keeps failing stays at chat/1 until a turn succeeds. The once-only upgrade path (signals) does not run while the chat is provisional.
+- A provisional chat whose Jev call fails on a turn takes the normal bound path for that turn: a signal first, then the rules upgrade, with no second Jev call (fix after the Stage 2 review). Its latest decision stays provisional until one of those moves it, so the next turn is judged as a first message again.
 - `new_task` is stored and never acted on. Shadow downs never move the chat (spec §2).
 - No Jev call is made for a chat bound before `routing.jev` was set, unless that chat's latest decision is a ladder one. It is then turn-checked like any bound chat.
 
