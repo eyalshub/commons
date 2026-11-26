@@ -3,7 +3,8 @@
   Starts the OpenClaw gateway outside any terminal or Claude Code session, so closing one does not stop it.
 
 .DESCRIPTION
-  With -Detached (the normal use) it starts itself again through WMI (Win32_Process.Create, parent WmiPrvSE) and returns.
+  With -Detached and the "OpenClaw gateway" logon task registered (register-gateway.ps1), it restarts that task
+  (Stop-/Start-ScheduledTask), so only one watcher ever runs. Without the task, -Detached starts itself again through WMI (Win32_Process.Create, parent WmiPrvSE) and returns.
   Without it, it loads the user-level variables the live config needs (never printed), stops a gateway already on the
   port, and runs `openclaw gateway run` in its own hidden console, output appended to ~/.openclaw/gateway.log,
   restarting it when it stops (a Ctrl+C included). To stop it for good, stop this script's powershell first.
@@ -16,6 +17,14 @@ param([switch] $Detached)
 $ErrorActionPreference = 'Stop'
 
 if ($Detached) {
+    # With the logon task registered, a second watcher would fight it over the port: restart through the task instead
+    $task = 'OpenClaw gateway'
+    if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $task
+        Start-ScheduledTask -TaskName $task
+        Write-Host "restarted through the '$task' task (one watcher); log: $(Join-Path $env:USERPROFILE '.openclaw\gateway.log')"
+        exit 0
+    }
     $cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $PSScriptRoot }
     if ($r.ReturnValue -ne 0) { throw "WMI could not start the gateway (code $($r.ReturnValue))" }
