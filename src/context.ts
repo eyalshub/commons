@@ -140,21 +140,19 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
       return row?.block;
     });
 
-    // 2. retrieval only for a person's new text in a real (tool-carrying, non-counting) request; in chat mode "real" is "not a side call"
+    // 2. retrieval only for a real (tool-carrying, non-counting) request with a person's message; in chat mode "real" is "not a side call"
     const real = args.chat ? delta.kind !== "side_call" : Array.isArray(body.tools) && body.tools.length > 0;
-    if (args.endpoint === "count_tokens" || !real || delta.kind !== "user_text") return result(body, "skipped");
+    const user = delta.kind === "side_call" ? null : delta.user;
+    if (args.endpoint === "count_tokens" || !real || !user) return result(body, "skipped");
 
-    // 3. the newest user message: deltaOf found it after trailing system messages
-    let end = messages.length;
-    while (end > 0 && messages[end - 1]!.role === "system") end--;
-    const newest = personText(messages[end - 1]?.content);
-    const key = turnKey(newest);
+    // 3. the person's newest message, wherever the client appended tool pairs after it (latestUserMessage, memory Stage 1)
+    const { index, key, text: newest } = user;
     const cached = stored(key);
     if (cached) return result(body, "cached", JSON.parse(cached.item_ids));
     // an earlier turn with this text got no block; storing one now would re-insert it into that turn too and break the cached prefix
-    if (messages.slice(0, end - 1).some((m) => m.role === "user" && personText(m.content) === newest)) return result(body, "skipped");
+    if (messages.slice(0, index).some((m) => m.role === "user" && personText(m.content) === newest)) return result(body, "skipped");
 
-    const found = await search(deps, contextQuery(deps.store.mask, delta.text), args.project, conversationId);
+    const found = await search(deps, contextQuery(deps.store.mask, newest), args.project, conversationId);
     if (found === null) return result(body, "timeout");
     // no repeats (M7 §7): a memory already carried by a block re-inserted into this request's body is not rendered again
     const seen = new Set(present.flatMap((p) => JSON.parse(p.item_ids) as string[]));
@@ -181,7 +179,7 @@ async function decide(deps: ContextDeps, args: Args, evidence: Evidence): Promis
     const none: ContextStatus = over ? "budget" : "empty";
     if (!row.block) return result(body, none);
     const out = [...(body.messages as unknown[])];
-    out[end - 1] = withBlock(out[end - 1], row.block, format);
+    out[index] = withBlock(out[index], row.block, format);
     return result({ ...body, messages: out }, items.length ? "ok" : none, items); // a date-only block is inserted with status empty or budget
   } catch (e) {
     deps.log({ code: "context.failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });

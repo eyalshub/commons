@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { applyContext, contextQuery, itemBytes, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
@@ -14,7 +14,7 @@ import { openDb } from "../src/db.ts";
 import type { TypedError } from "../src/record.ts";
 import type { EmbedOf, MemoryHit } from "../src/memory/search.ts";
 import { MemoryStore, UNASSIGNED, type MemoryInput } from "../src/memory/store.ts";
-import type { Delta } from "../src/turns.ts";
+import { deltaOf, latestUserMessage, type Delta } from "../src/turns.ts";
 import { redactSecrets } from "../src/redact.ts";
 
 type Obj = Record<string, any>;
@@ -40,8 +40,11 @@ const hit = (over: Partial<MemoryHit>): MemoryHit => ({
 const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
 const userText = (text: string): Delta => ({ kind: "user_text", text });
 const blocksOf = (db: DatabaseSync) => db.prepare("select * from context_blocks").all() as Obj[];
-const call = async (deps: ContextDeps, body: Obj, delta: Delta, over: Obj = {}) =>
-  (await applyContext(deps, { body, format: "anthropic", conversationId: CONV, project: "p1", delta, endpoint: "messages", ...over })) as Omit<ContextResult, "body"> & { body: Obj };
+/** A hand-built user_text delta gets the user pair deltaOf would attach (memory Stage 1); other deltas go as given. */
+const call = async (deps: ContextDeps, body: Obj, delta: Delta, over: Obj = {}) => {
+  const d = delta.kind === "user_text" && delta.user === undefined ? { ...delta, user: latestUserMessage(body.messages ?? [], "anthropic") } : delta;
+  return (await applyContext(deps, { body, format: "anthropic", conversationId: CONV, project: "p1", delta: d, endpoint: "messages", ...over })) as Omit<ContextResult, "body"> & { body: Obj };
+};
 
 test("renderBlock: kind, since date, recorded_by when present, (from date) for scheduled, XML-escaped content, 300-char cut before escaping", () => {
   const block = renderBlock(
@@ -467,4 +470,34 @@ test("itemBytes counts bytes, not characters: 400 Hebrew characters of items are
   expect(itemBytes(dated)).toBe(itemBytes(renderBlock(items, TODAY))); // the header counts 0
   expect(itemBytes(renderBlock([], TODAY, HEADER))).toBe(0);
   expect(itemBytes("")).toBe(0);
+});
+
+describe("the person's message wherever the client appends tool pairs", () => {
+  const skills = [
+    { role: "assistant", content: [{ type: "tool_use", id: "toolu_s", name: "list_available_skills", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_s", content: "[]" }] },
+  ];
+  test("injects into the user message before a Skills pair", async () => {
+    const { deps, store } = setup();
+    store.insert(mem("Deploy window", "deploy on monday"), null);
+    const body = { tools: TOOLS, messages: [user("when do we deploy?"), ...skills] };
+    const r = await call(deps, body, deltaOf(body, "anthropic"));
+    expect(r.status).toBe("ok");
+    expect(r.body.messages[0].content.at(-1).text).toContain("Deploy window: deploy on monday");
+    expect(JSON.stringify(r.body.messages.slice(1))).toBe(JSON.stringify(skills));
+  });
+  test("retrieves once per turn across tool-loop steps", async () => {
+    const calls: string[] = [];
+    const { deps, store } = setup(async (t) => (calls.push(t), null));
+    store.insert(mem("Deploy window", "deploy on monday"), null);
+    const one = { tools: TOOLS, messages: [user("when do we deploy?"), ...skills] };
+    const first = await call(deps, one, deltaOf(one, "anthropic"));
+    const step = { role: "assistant", content: [{ type: "tool_use", id: "toolu_2", name: "Bash", input: {} }] };
+    const two = { tools: TOOLS, messages: [...one.messages, step, { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_2", content: "ok" }] }] };
+    const again = await call(deps, two, deltaOf(two, "anthropic"));
+    expect(first.status).toBe("ok");
+    expect(again.status).toBe("cached");
+    expect(JSON.stringify(again.body.messages[0])).toBe(JSON.stringify(first.body.messages[0]));
+    expect(calls).toHaveLength(1);
+  });
 });
