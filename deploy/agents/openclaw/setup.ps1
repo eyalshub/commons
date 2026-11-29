@@ -8,6 +8,7 @@
     commons\     a fresh clone of this repo (branch main); no .env, commons.yaml or .commons\ (they are gitignored)
     ro\<name>\   clones of projects added with -Add
     out\         bundles written by export-branch.ps1
+  and beside it, $env:OPENCLAW_AGENT_SPACE-read\ (Stage B): the read agent's own workspace, with read-agent.md as its AGENTS.md
 
   Trust rule (README "Never on the host"): once the agent has run, everything in the workspace is agent-controlled.
   So this script runs git on the host only on clones it has just created (projects in a staging folder outside the workspace), deletes agent-touched folders from inside
@@ -56,8 +57,9 @@ function Read-Sources {
 
 # A fresh copy: --no-local copies objects instead of hardlinking them to the source repo,
 # so nothing the agent does to its copy can reach the original.
+# core.autocrlf=false: the agent's git runs on Linux; a CRLF checkout (Windows' default) shows it every file as modified.
 function New-Clone([string] $Source, [string] $Target, [string[]] $Extra) {
-    Invoke-Native 'git' (@('clone', '--quiet', '--no-local') + $Extra + @($Source, $Target))
+    Invoke-Native 'git' (@('clone', '--quiet', '--no-local', '-c', 'core.autocrlf=false') + $Extra + @($Source, $Target))
 }
 
 # Deletes an agent-touched folder from inside a container that sees only the workspace.
@@ -79,10 +81,14 @@ function Copy-ProjectIn([string] $Source, [string] $Name) {
 }
 
 function Initialize-Workspace {
-    foreach ($dir in @($Space, $Ro, (Join-Path $Space 'out'))) {
+    foreach ($dir in @($Space, $Ro, (Join-Path $Space 'out'), "$Space-read")) {
         if (Test-Path $dir) { Write-Host "exists: $dir" }
         elseif ($PSCmdlet.ShouldProcess($dir, 'create folder')) { New-Item -ItemType Directory -Path $dir | Out-Null }
     }
+    # Stage B: the read agent's instructions; written once, never over what is there (the agent may have changed it)
+    $readAgents = Join-Path "$Space-read" 'AGENTS.md'
+    if (Test-Path $readAgents) { Write-Host "exists: $readAgents" }
+    elseif ($PSCmdlet.ShouldProcess($readAgents, 'copy read-agent.md')) { Copy-Item (Join-Path $PSScriptRoot 'read-agent.md') $readAgents }
 
     if (Test-Path $Clone) {
         # After an agent run, package.json is the agent's: npm ci with network would run its scripts. So no re-install.

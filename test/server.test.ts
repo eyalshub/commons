@@ -604,6 +604,56 @@ const startChat = (over: Parameters<typeof startCommons>[1] = {}) =>
   startCommons(script, { clients: CHAT_CLIENTS, aliases: { "commons-task": { model: "gpt-5-codex" } }, ...over });
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
+test("routing.read_agent: commons-auto with @read in the last user message goes to the read agent; without it, the normal pick; side calls never", async () => {
+  await c.close();
+  script.push(line(), line());
+  c = await startChat({
+    providers: (u) => ({ claw: { kind: "openai", key: "k", url: `${u}/v1`, session_user: true } }),
+    models: [{ name: "openclaw/read", provider: "claw", tier: "long_context", price: { in: 0, out: 0 } }],
+    aliases: { "commons-task": { model: "gpt-5-codex" }, "commons-auto": { pick: "code" } },
+    routing: { fallback: true, smart: false, read_agent: "openclaw/read" },
+  });
+  const send = async (b: Obj) => (await post("/v1/chat/completions", JSON.stringify(b), { ...OW, "x-openwebui-chat-id": "chat-R" })).text();
+  await send(chatBody("commons-auto", "@read what is in /projects/Foo?"));
+  await send(chatBody("commons-auto", "@read what is in /projects/Foo?", "Foo has a README.", "now tell me a joke"));
+  await send(chatBody("commons-task", "@read title please"));
+  const models = c.mock.calls.map((call) => (call.body as Obj).model);
+  expect(models[0]).toBe("openclaw/read");
+  expect(models[1]).not.toBe("openclaw/read");
+  expect(models[2]).not.toBe("openclaw/read");
+});
+
+test("routing.read_agent: an unreachable read agent fails the message; no fallback to a chat model (it would invent tool results)", async () => {
+  await c.close();
+  c = await startChat({
+    providers: () => ({ claw: { kind: "openai", key: "k", url: "http://127.0.0.1:9/v1", session_user: true } }), // nothing listens on port 9
+    models: [{ name: "openclaw/read", provider: "claw", tier: "long_context", price: { in: 0, out: 0 } }],
+    aliases: { "commons-task": { model: "gpt-5-codex" }, "commons-auto": { pick: "code" } },
+    routing: { fallback: true, smart: false, read_agent: "openclaw/read" },
+  });
+  const res = await post("/v1/chat/completions", JSON.stringify(chatBody("commons-auto", "@read what is in /projects/Foo?")), { ...OW, "x-openwebui-chat-id": "chat-U" });
+  await res.text();
+  expect(res.status).toBeGreaterThanOrEqual(500);
+  expect(c.mock.calls).toHaveLength(0);
+});
+
+test("session_user provider: the Open WebUI chat id keys `user`, not the first message; two chats get two values (OpenClaw Stage B)", async () => {
+  await c.close();
+  script.push(line(), line());
+  c = await startChat({
+    providers: (u) => ({ claw: { kind: "openai", key: "k", url: `${u}/v1`, session_user: true } }),
+    models: [{ name: "openclaw/read", provider: "claw", tier: "long_context", price: { in: 0, out: 0 } }],
+  });
+  const send = async (chat: string, ...texts: string[]) => (await post("/v1/chat/completions", JSON.stringify(chatBody("openclaw/read", ...texts)), { ...OW, "x-openwebui-chat-id": chat })).text();
+  await send("chat-A", "remember HERON");
+  await send("chat-A", "what word?"); // same chat, another first message (a client that sends no history)
+  await send("chat-B", "what word?");
+  const users = c.mock.calls.map((call) => (call.body as Obj).user);
+  expect(typeof users[0]).toBe("string");
+  expect(users[1]).toBe(users[0]);
+  expect(users[2]).not.toBe(users[0]);
+});
+
 test("side request with the chat's history → that conversation, purpose side, no turn; folded prompt → cv_side; never a new conversation", async () => {
   await c.close();
   c = await startChat({ memory: { enabled: true, seed: [{ kind: "preference", title: "Trips", content: "plan a trip by train", project: null }] } });

@@ -14,7 +14,7 @@ import { conversationIdOf, firstPersonText, identify, type Identity } from "./id
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import { TOOLS_PREFIX, type Tools } from "./tools/server.ts";
-import { AUTO_ALIAS, route as routeModel } from "./router.ts";
+import { AUTO_ALIAS, readAgentAsked, route as routeModel } from "./router.ts";
 import type { RouteTier } from "./route-rules.ts";
 import { smartOn, smartRoute, type SmartState } from "./smart-route.ts";
 import { hasImage } from "./classify.ts";
@@ -227,12 +227,18 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   let switchedFrom: string | null = null;
   let smartTier: RouteTier | undefined;
   let smartLadder: { family: Family; rung: Rung } | undefined;
+  let agentRouted = false; // Stage B1.5: an @read message went to the read agent
   try {
     if (body.model === AUTO_ALIAS) {
       try {
         const at = new Date(t0).toISOString();
         deps.store.ensureConversation(identity, at);
-        if (smartOn(deps.config, !!chat, body.model)) {
+        const readAgent = deps.config.routing.read_agent;
+        if (readAgent && chat && !side && deps.catalog.has(readAgent) && readAgentAsked(body)) {
+          // OpenClaw Stage B1.5: this message only; the chat's binding is untouched, so the next untagged message goes back
+          resolved = { ...deps.catalog.resolve(readAgent, format), requested: AUTO_ALIAS };
+          agentRouted = true;
+        } else if (smartOn(deps.config, !!chat, body.model)) {
           // M11: the chat's tier from its first message (classifier, rules, cap), one upgrade later; fails open inside
           const own = { catalog: deps.catalog, store: deps.store, conversationId: identity.conversationId, log };
           const smart = await smartRoute(
@@ -285,7 +291,8 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   // 3b. fallback (M7 §8): only a tier alias (pick:), on every URL as aliases resolve everywhere (C1), not count_tokens; agent mode stays on the provider kind.
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
   const cool = (deps.cooldowns ??= new Cooldowns());
-  const tier = deps.config.routing.fallback && endpoint !== "count_tokens" ? (smartTier ?? deps.catalog.aliasPick(body.model)) : undefined; // M11 §7a.5: the decided tier
+  // an agent run never falls back to a chat model: that model would answer as if it had run tools
+  const tier = !agentRouted && deps.config.routing.fallback && endpoint !== "count_tokens" ? (smartTier ?? deps.catalog.aliasPick(body.model)) : undefined; // M11 §7a.5: the decided tier
   const all = tier ? deps.catalog.ofTier(tier, format, chat ? undefined : kind).filter((r) => scope === undefined || r.providerName === scope) : []; // /p/<provider>: that provider's models only
   let fallback: Resolved | undefined;
   let skipped: Resolved | undefined;
@@ -321,14 +328,16 @@ async function handle(deps: ServerDeps, log: Log, req: IncomingMessage, res: Ser
   const commonsMs = Math.ceil(since(arrival));
   // a failed model is cooled the moment its attempt is classified, not after the fallback's stream ends; forward only calls this when a fallback was attempted
   const onAttempt = (a: Attempt) => cool.coolDown(a.model, a.retryAfter);
-  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt }, res);
+  const captured = await forward({ resolved, format, body: ctx?.body ?? body, headers, signal: ac.signal, endpoint: endpoint === "count_tokens" ? "count_tokens" : "messages", fallback, onAttempt, session: identity.conversationId === SIDE_CONVERSATION ? undefined : identity.conversationId }, res);
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
+  // the user pair is the tracker's input, not the record's: its sha256 key would be masked as a secret and the text stored twice (memory Stage 1a)
+  const recorded = { ...delta, user: undefined };
   const rec: RequestRecord = {
     identity, at: new Date(t0).toISOString(), endpoint, origin: "client", ...(side ? { purpose: "side" } : {}),
     requestedModel: body.model, servedModel: captured.servedModel, servedProvider: captured.servedProvider, stream: captured.stream,
-    requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...delta, context: { status: ctx.status, items: ctx.items } } : delta,
+    requestBody: body, responseBody: captured.responseBody, delta: ctx ? { ...recorded, context: { status: ctx.status, items: ctx.items } } : recorded,
     usage: captured.usage, costUsd: captured.costUsd, firstByteMs: captured.firstByteMs, durationMs: Date.now() - t0,
     stopReason: captured.summary.stopReason, error: captured.error, switchedFrom,
     meta: {

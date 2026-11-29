@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, expect } from "vitest";
 import { loadConfig, defaultConfigText, ConfigError } from "../src/config.ts";
+import { ownSecrets } from "../src/profiles.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "cm-config-"));
 let n = 0;
@@ -210,6 +211,21 @@ test("config: memory.withheld_tools defaults to the twelve names; an empty list 
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
 });
 
+test("config: routing.read_agent is optional (unset = off) and takes a model name", () => {
+  expect(loadConfig(write(base), { A: "k" }).routing.read_agent).toBeUndefined();
+  expect(loadConfig(write(base + "routing: { read_agent: openclaw/read }\n"), { A: "k" }).routing.read_agent).toBe("openclaw/read");
+});
+
+test("config: providers accept strip_tools, default false", () => {
+  expect(loadConfig(write(base), { A: "k" }).providers.anthropic.strip_tools).toBe(false);
+  expect(loadConfig(write(base.replace("key: $A }", "key: $A, strip_tools: true }")), { A: "k" }).providers.anthropic.strip_tools).toBe(true);
+});
+
+test("config: providers accept session_user, default false", () => {
+  expect(loadConfig(write(base), { A: "k" }).providers.anthropic.session_user).toBe(false);
+  expect(loadConfig(write(base.replace("key: $A }", "key: $A, session_user: true }")), { A: "k" }).providers.anthropic.session_user).toBe(true);
+});
+
 test("config: discover defaults false; discovery.refresh_hours defaults 6; 0, 'x' or below 0.1 is a ConfigError naming discovery.refresh_hours", () => {
   const c = loadConfig(write(base), { A: "k" });
   expect(c.providers.anthropic.discover).toBe(false);
@@ -323,4 +339,24 @@ test("max_usd_per_scan must be positive", () => {
 test("concurrency 1..8", () => {
   for (const v of [0, 9, 1.5]) expect(() => loadConfig(write(base + `guardrails: { concurrency: ${v} }\n`), { A: "k" })).toThrow(/^guardrails\.concurrency: /);
   expect(loadConfig(write(base + "guardrails: { concurrency: 8 }\n"), { A: "k" }).guardrails?.concurrency).toBe(8);
+});
+
+const jevYaml = "routing: { jev: { key: $TYPESAFE_API_KEY } }\n";
+
+test("routing.jev: absent stays undefined; set with only key fills every spec §4 default", () => {
+  expect(loadConfig(write(base), { A: "k" }).routing.jev).toBeUndefined();
+  expect(loadConfig(write(base + jevYaml), { A: "k", TYPESAFE_API_KEY: "k-test-jev-0001" }).routing.jev).toEqual({
+    key: "k-test-jev-0001", model: "jev-1.14.0", url: "https://api.typesafe.ai/v1/systemone", timeout_ms: 1000, max_chars: 6000, context_turns: 4, context_chars: 400,
+    price_in_per_mtok: 0.042, small_p: 0.6, min_confidence: 0.5, strong_p: 0.35, opener_p: 0.7, turn_checks: true,
+  });
+});
+
+test("routing.jev: probabilities outside [0,1] and timeout_ms under 100 are rejected", () => {
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, small_p: 1.2 } }\n"), { A: "k" })).toThrow(/routing\.jev\.small_p: /);
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, small_p: 1.2 } }\n"), { A: "k" })).toThrow(ConfigError);
+  expect(() => loadConfig(write(base + "routing: { jev: { key: x, timeout_ms: 50 } }\n"), { A: "k" })).toThrow(/routing\.jev\.timeout_ms: /);
+});
+
+test("ownSecrets includes routing.jev.key", () => {
+  expect(ownSecrets(loadConfig(write(base + jevYaml), { A: "k", TYPESAFE_API_KEY: "k-test-jev-0001" }))).toContain("k-test-jev-0001");
 });

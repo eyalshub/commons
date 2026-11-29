@@ -79,7 +79,7 @@ export function parseLadder(text: string): Laddered | null {
 }
 
 type Msg = { role?: string; content?: unknown };
-const DOC = /<source\b|<context>|\[document\]|<file\b/i; // shortcut: Open WebUI file/RAG markers seen in its prompts; pin with a capture if it misses files
+const DOC = /<source\b|<context>|\[document\]|<file\b|<attached_files\b/i; // shortcut: Open WebUI file/RAG markers seen in its prompts; pin with a capture if it misses files
 
 /** The newest person text of a request (text parts only, scaffolding removed) and whether a document rides with it. */
 export function routeText(body: Record<string, unknown>): { text: string; hasDocument: boolean } {

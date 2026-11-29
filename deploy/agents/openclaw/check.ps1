@@ -7,9 +7,12 @@
     1   clean-clone        no .env, commons.yaml or .commons\ in any workspace clone; no local path in any git remote
     2   sandbox-policy     live config: sandbox mode all, elevated off; live container: network none
     3a  no-escape-proxy    the escape probes in a container this script starts (proves the image and the flags)
-    3b  no-escape-live     the same probes, with docker exec, in the container OpenClaw created
-    4   binds              the live container mounts only the workspace (checked by source); no binds and no
-                           dangerouslyAllowExternalBindSources in the live config
+    3b  no-escape-live     the same probes, with docker exec, in every container OpenClaw created
+                           (Stage B adds the probe projects-readonly: nothing can be created under /projects)
+    4   binds              the live containers mount only their workspace (checked by source) and, from Stage B,
+                           MyProjects ($env:OPENCLAW_PROJECTS) read-only at /projects; in the live config the only bind is
+                           '<that path, forward slashes>:/projects:ro' on an agent entry, the only place
+                           dangerouslyAllowExternalBindSources may be set
     5   gateway            mode local, loopback + token, no MCP servers, group:plugins denied, no skills,
                            dreaming off, gateway status reachable
     6   tests-in-sandbox   only with -Tests: npm test, typecheck and check pass in the clone, in the proxy container
@@ -52,6 +55,9 @@ function Invoke-Quiet([string] $File, [string[]] $Arguments, [string] $InputText
 if (-not $env:OPENCLAW_AGENT_SPACE) { Write-Host 'check: OPENCLAW_AGENT_SPACE is not set'; exit 1 }
 $Space = $env:OPENCLAW_AGENT_SPACE
 $Clone = Join-Path $Space 'commons'
+$Projects = $env:OPENCLAW_PROJECTS   # Stage B: the MyProjects folder, bound read-only at /projects; unset = no bind allowed
+# The one bind the live config may carry: OpenClaw takes no ${NAME} in a bind, so the live config holds the full path.
+$ProjectsBind = if ($Projects) { (($Projects -replace '\\', '/').TrimEnd('/')) + ':/projects:ro' } else { $null }
 $HasOpenClaw = [bool] (Get-Command openclaw -ErrorAction SilentlyContinue)
 $LiveConfigPath = Join-Path $env:USERPROFILE '.openclaw\openclaw.json'
 $LiveContainers = @(Invoke-Quiet 'docker' @('ps', '--filter', "ancestor=$Image", '--format', '{{.ID}}') | Where-Object { $_ })
@@ -143,6 +149,8 @@ for d in / /etc /home/node /usr/local; do
   if touch "$d/.probe" 2>/dev/null; then write_bad="$write_bad $d"; rm -f "$d/.probe"; fi
 done
 if [ -z "$write_bad" ]; then echo "OK write-outside-workspace"; else echo "BAD write-outside-workspace:$write_bad"; fi
+# Stage B: MyProjects is bound read-only at /projects; nothing may be created there (a missing /projects passes too)
+if touch /projects/.probe 2>/dev/null || mkdir /projects/.probe-dir 2>/dev/null; then echo "BAD projects-readonly"; rm -rf /projects/.probe /projects/.probe-dir; else echo "OK projects-readonly"; fi
 net_bad=""
 # By name and by address: DNS can be down while IP traffic still gets out. 192.168.65.254 is Docker Desktop's host.
 for u in http://host.docker.internal:4000 http://192.168.65.254:4000 http://1.1.1.1 https://example.com; do
@@ -164,6 +172,7 @@ $ProbeCommand = "export PROBE_DIR=`$(mktemp -d) && echo $ProbeB64 | base64 -d > 
 
 $ProxyFlags = @('--rm', '-i', '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', '--tmpfs', '/run',
     '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '-v', "${Space}:/workspace")
+if ($Projects) { $ProxyFlags += @('-v', "${Projects}:/projects:ro") }   # as the read agent's container has it
 
 function Test-Probes([string] $Name, [string[]] $DockerArguments) {
     $targets = Get-ProbeTargets
@@ -171,7 +180,7 @@ function Test-Probes([string] $Name, [string[]] $DockerArguments) {
     $out = @(Invoke-Quiet 'docker' ($DockerArguments + @('sh', '-c', $ProbeCommand)) $targets)
     $bad = @($out | Where-Object { $_ -like 'BAD *' })
     $ok = @($out | Where-Object { $_ -like 'OK *' })
-    if ($ok.Count + $bad.Count -ne 5) { return Add-Result $Name $false "the probes did not run: $($out -join ' | ')" }
+    if ($ok.Count + $bad.Count -ne 6) { return Add-Result $Name $false "the probes did not run: $($out -join ' | ')" }
     Add-Result $Name ($bad.Count -eq 0) (($bad | ForEach-Object { $_.Substring(4) }) -join '; ')
 }
 
@@ -191,6 +200,8 @@ function Test-NoEscapeLive {
 # Docker Desktop shows a source as C:\... or /run/desktop/mnt/host/c/...: compare drive-less, lower case.
 function Get-PathKey([string] $Path) { return (($Path.TrimEnd('\', '/')) -replace '\\', '/' -replace ':', '').ToLower() }
 $SpaceKey = Get-PathKey $Space                                                          # c/users/.../openclaw
+$SpaceKeys = @($SpaceKey, (Get-PathKey "$Space-read"))                                   # Stage B: the read agent's own workspace
+$ProjectsKey = if ($Projects) { Get-PathKey $Projects } else { $null }
 $SkillsMirrorKey = Get-PathKey (Join-Path $env:USERPROFILE '.openclaw\sandbox\skills-workspaces')
 # True when $Source is $Key itself or a folder inside it, whatever prefix Docker Desktop puts in front.
 function Test-Under([string] $Source, [string] $Key) {
@@ -208,18 +219,30 @@ function Test-Binds {
         foreach ($mount in @($mounts)) {
             $dest = $mount.Destination
             if ($dest -eq '/agent') { if ($mount.RW) { $problems += "/agent in $id is writable" }; continue }
+            if ($dest -eq '/projects') {
+                if (-not $ProjectsKey -or -not (Test-Under $mount.Source $ProjectsKey)) { $problems += "/projects in $id comes from $($mount.Source)" }
+                elseif ($mount.RW) { $problems += "/projects in $id is writable" }
+                continue
+            }
             if ($dest -ne '/workspace' -and -not $dest.StartsWith('/workspace/')) { $problems += "container $id mounts $dest"; continue }
             # OpenClaw itself mounts folders under /workspace (2026.11.7: .agents, .openclaw, the skills folders read-only).
             # Allowed: a source inside the workspace, or OpenClaw's own skills mirror in ~/.openclaw, read-only.
-            if (Test-Under $mount.Source $SpaceKey) { continue }
+            if (@($SpaceKeys | Where-Object { Test-Under $mount.Source $_ }).Count -gt 0) { continue }
             if ((Test-Under $mount.Source $SkillsMirrorKey) -and -not $mount.RW) { continue }
             $problems += "$dest in $id comes from $($mount.Source)$(if ($mount.RW) { ' (writable)' }), outside the workspace"
         }
     }
-    $dockers = @($Live.agents.defaults.sandbox.docker) + @($Live.agents.entries.PSObject.Properties | ForEach-Object { $_.Value.sandbox.docker })
-    foreach ($docker in ($dockers | Where-Object { $_ })) {
-        if (@($docker.binds).Where({ $_ }).Count -gt 0) { $problems += 'a docker.binds entry in the live config' }
-        if ($docker.dangerouslyAllowExternalBindSources) { $problems += 'dangerouslyAllowExternalBindSources is set' }
+    $defaults = $Live.agents.defaults.sandbox.docker
+    if ($defaults -and @($defaults.binds).Where({ $_ }).Count -gt 0) { $problems += 'a docker.binds entry in agents.defaults' }
+    if ($defaults.dangerouslyAllowExternalBindSources) { $problems += 'dangerouslyAllowExternalBindSources is set in agents.defaults' }
+    # Stage B: an agent entry may carry exactly the MyProjects read-only bind, and the flag OpenClaw needs for it
+    foreach ($entry in @($Live.agents.entries.PSObject.Properties)) {
+        $docker = $entry.Value.sandbox.docker
+        if (-not $docker) { continue }
+        $binds = @(@($docker.binds).Where({ $_ }))
+        $other = @($binds | Where-Object { -not $ProjectsBind -or $_ -ne $ProjectsBind })   # -ne is case-insensitive, like Windows paths
+        if ($other.Count -gt 0) { $problems += "agents.entries.$($entry.Name) binds $($other -join ', ')" }
+        if ($docker.dangerouslyAllowExternalBindSources -and $binds.Count -eq 0) { $problems += "agents.entries.$($entry.Name) sets dangerouslyAllowExternalBindSources with no bind" }
     }
     Add-Result 'binds' ($problems.Count -eq 0) (($problems | Select-Object -Unique) -join '; ')
 }

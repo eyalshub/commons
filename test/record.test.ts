@@ -57,7 +57,7 @@ test("schema creates the M1 and M2 tables", () => {
   // M6 Task 1 adds the §9.1 tables (annotations … schema_version) to the M1 and M2 ones
   expect(names).toEqual([
     "annotations", "context_blocks", "context_items", "conversation_meta", "conversations", "engine_runs", "eval_results", "eval_runs", "events",
-    "memories", "memories_fts", "memory_audit", "memory_audit_meta", "memory_saves", "reflection_run_meta", "reflection_runs", "request_meta", "requests", "route_decisions", "route_outcomes",
+    "memories", "memories_fts", "memory_audit", "memory_audit_meta", "memory_saves", "reflection_run_meta", "reflection_runs", "request_meta", "requests", "route_decisions", "route_judgments", "route_outcomes",
     "save_decisions", "schema_version", "tool_calls", "turns",
   ]);
   openDb(":memory:"); // idempotent: `if not exists`
@@ -306,15 +306,15 @@ test("write inserts conversation_meta once per conversation with project_source 
 
 const columns = (db: DatabaseSync, table: string) => (db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
 
-test("schema 4: fresh database has the new columns (schema_version now 5); reopening applies nothing", () => {
+test("schema 4: fresh database has the new columns (schema_version now 8); reopening applies nothing", () => {
   const path = join(mkdtempSync(join(tmpdir(), "commons-v4-")), "commons.db");
   const db = openDb(path);
   expect(columns(db, "request_meta")).toEqual(expect.arrayContaining(["tools_offered", "tools_bytes", "system_bytes", "tools_names"]));
   expect(columns(db, "tool_calls")).toEqual(expect.arrayContaining(["result_chars", "result_error"]));
-  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 6 });
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 8 });
   db.close();
   const again = openDb(path);
-  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 6 });
+  expect(again.prepare("select count(*) as n from schema_version").get()).toEqual({ n: 8 });
   again.close();
 });
 
@@ -325,9 +325,28 @@ test("schema 5: a database at schema 4 gains route_decisions, rows kept; a fresh
   v4.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')");
   v4.close();
   const db = openDb(path);
-  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 6 });
-  expect(columns(db, "route_decisions")).toEqual(["id", "conversation_id", "at", "tier", "model", "decided_by", "reason", "confidence", "classifier_request_id", "family", "score", "rung", "pool", "pick", "classifier_model", "classifier_prompt"]); // + routing ladder schema 6
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 8 });
+  expect(columns(db, "route_decisions")).toEqual(["id", "conversation_id", "at", "tier", "model", "decided_by", "reason", "confidence", "classifier_request_id", "family", "score", "rung", "pool", "pick", "classifier_model", "classifier_prompt", "judgment_id", "provisional", "weighting", "borrowed"]); // + routing ladder schema 6, + Jev router schema 8
   expect(db.prepare("select count(*) as n from conversations").get()).toEqual({ n: 1 });
+  db.close();
+});
+
+test("schema 8: route_judgments exists with spec §8 columns; route_decisions has judgment_id, provisional, weighting, borrowed; a schema-6 db migrates with its rows intact", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v7-")), "commons.db");
+  const v6 = new DatabaseSync(path);
+  migrateTo(v6, 6);
+  v6.exec(`insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z');
+    insert into route_decisions(id, conversation_id, at, tier, model, decided_by, reason, family, score, rung, pool, pick) values ('rd1', 'cv1', '2026-11-26T00:00:00Z', 'fast', 'm', 'model', 'r', 'chat', 1, 1, '["m"]', 'only');`);
+  v6.close();
+  const db = openDb(path);
+  expect(columns(db, "route_judgments")).toEqual(["id", "conversation_id", "at", "kind", "model", "prompt", "ok", "error", "ms", "input_tokens", "cost_usd",
+    "family", "family_p", "p", "score", "confidence", "opener", "cheap_fails", "new_task", "rung", "bound_rung", "acted"]);
+  expect(db.prepare("select id, rung, judgment_id, provisional, weighting, borrowed from route_decisions").all()).toEqual([{ id: "rd1", rung: 1, judgment_id: null, provisional: null, weighting: null, borrowed: null }]);
+  expect(() => db.prepare("update route_decisions set weighting = 'cheapest' where id = 'rd1'").run()).toThrow(/CHECK/);
+  const judgment = db.prepare("insert into route_judgments(id, conversation_id, at, kind, prompt, ok, ms, acted) values (?, 'cv1', '2026-11-26T00:00:01Z', 'first', 'p', 1, 5, ?)");
+  judgment.run("rj1", "bind");
+  expect(() => judgment.run("rj2", "maybe")).toThrow(/CHECK/);
+  expect((db.prepare("pragma index_list(route_judgments)").all() as { name: string }[]).map((i) => i.name).sort()).toEqual(["route_judgments_at", "route_judgments_conv", "sqlite_autoindex_route_judgments_1"]);
   db.close();
 });
 
@@ -385,4 +404,18 @@ test("a shape error leaves the columns NULL and the row is recorded", () => {
   const { requestId } = store.write(record({ meta: { providerKind: "anthropic", shape } }));
   expect(shapeCols(db, requestId)).toEqual({ tools_offered: null, tools_bytes: null, system_bytes: null, tools_names: null });
   expect(db.prepare("select count(*) as n from requests where id = ?").get(requestId)).toEqual({ n: 1 });
+});
+
+test("migration 7 adds turn_key and user_index", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "commons-v7-")), "commons.db");
+  const v6 = new DatabaseSync(path);
+  migrateTo(v6, 6);
+  v6.exec("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv1', 'k', 'other', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')");
+  v6.exec("insert into turns(id, conversation_id, idx, started_seq, prompt_text, status) values ('tn1', 'cv1', 1, 1, 'hi', 'open')");
+  v6.close();
+  const db = openDb(path);
+  expect(db.prepare("select max(version) as v from schema_version").get()).toEqual({ v: 8 });
+  expect(columns(db, "turns")).toEqual(expect.arrayContaining(["turn_key", "user_index"]));
+  expect(db.prepare("select id, turn_key, user_index from turns").all()).toEqual([{ id: "tn1", turn_key: null, user_index: null }]);
+  db.close();
 });

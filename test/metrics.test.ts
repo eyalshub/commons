@@ -394,12 +394,12 @@ test("group config splits agent_spend_usd by config_hash", () => {
 test("every metric: n/a with a reason on an empty db; group=version splits by engine run version", () => {
   const empty = openDb(":memory:");
   expect(Object.keys(METRICS).sort()).toEqual([
-    "abandoned_turn_share", "agent_input_tokens_p50", "agent_input_tokens_p95", "agent_spend_usd", "base_overhead_tokens_p50", "below_floor_share", "cache_breaks", "cache_read_share",
+    "abandoned_turn_share", "agent_input_tokens_p50", "agent_input_tokens_p95", "agent_spend_usd", "base_overhead_tokens_p50", "below_floor_share", "cache_breaks", "cache_read_share", "candidates_admitted", "candidates_extracted",
     "client_ttfb_ms_p95", "commons_added_ms_p95", "context_ms_p95", "context_status_split", "conversation_splits", "cost_per_conversation_usd_p50", "cost_per_conversation_usd_p95",
-    "cost_per_turn_usd_p50", "cost_per_turn_usd_p95", "dashboard_api_ms_p95", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
+    "cost_per_turn_usd_p50", "cost_per_turn_usd_p95", "dashboard_api_ms_p95", "embed_success_rate", "embed_timeout_rate", "error_rate", "first_message_collisions", "flag_rate", "injected_per_turn",
     "judge_ms_p95", "judge_silent_rate", "memory_baseline_win_rate", "memory_correction_rate", "memory_yield", "model_spend_share", "overhead_spend_usd", "oversized_tool_results", "promote_failures", "redactions_per_day",
-    "reflection_failure_rate", "requests_per_turn_p50", "requests_per_turn_p95", "save_outcome_mix", "searches_per_turn_p95", "side_spend_usd", "stale_open_turns", "switch_rate",
-    "tool_calls_by_name", "tool_def_share", "tool_error_rate", "tool_result_chars_p95", "tool_unused_share", "tools_offered_mean", "translation_fault_rate",
+    "reflection_failure_rate", "reflections_run", "requests_per_turn_p50", "requests_per_turn_p95", "save_outcome_mix", "searches_per_turn_p95", "side_spend_usd", "stale_open_turns", "switch_rate",
+    "tool_calls_by_name", "tool_def_share", "tool_error_rate", "tool_result_chars_p95", "tool_unused_share", "tools_offered_mean", "translation_fault_rate", "turns_detected",
     "unassigned_queue", "unjoined_tool_call_share", "unknown_cost_rows", "upstream_ttfb_ms_p50", "upstream_ttfb_ms_p95",
   ]);
   for (const [name, f] of Object.entries(METRICS)) {
@@ -489,8 +489,9 @@ test("every metric equals its stage 3a value on the seeded metrics db (no defini
     Object.fromEntries(Object.entries(ranges).map(([k, r]) => [k, Object.fromEntries(Object.keys(METRICS).map((n) => [n,
       Object.fromEntries((["none", "version", "profile", "model", "project"] as const).map((g) => [g, metric(db, n, r, g === "none" ? undefined : g)]))]))]));
   const now = JSON.parse(JSON.stringify(all(build())));
-  // the two metrics added by the M6 closing fixes did not exist then (their own test computes them by hand)
-  for (const r of Object.values(now) as Record<string, unknown>[]) for (const n of ["promote_failures", "redactions_per_day"]) delete r[n];
+  // the two metrics added by the M6 closing fixes and memory Stage 1's five sensors did not exist then (their own tests compute them by hand)
+  const later = ["promote_failures", "redactions_per_day", "turns_detected", "reflections_run", "candidates_extracted", "candidates_admitted", "embed_success_rate"];
+  for (const r of Object.values(now) as Record<string, unknown>[]) for (const n of later) delete r[n];
   const golden = JSON.parse(readFileSync("test/fixtures/metrics-stage3a.json", "utf8"));
   // the one change: stale_open_turns reads open turns only (stage 3c), so a group key with no open turn is absent where it showed 0
   for (const r of Object.values(golden) as Record<string, Record<string, { groups?: Record<string, number> }>>[])

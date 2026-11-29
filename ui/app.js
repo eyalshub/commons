@@ -1,9 +1,10 @@
 // @ts-check
-// The dashboard shell: left navigation, hash routes, keyboard (`/`, j/k), the browser's time zone. Pages live in ui/pages/.
+// The dashboard shell: left navigation, hash routes, keyboard (`/`, j/k), the browser's time zone, the memory pipeline alert banner. Pages live in ui/pages/.
 import { Component, render } from "./vendor/preact.module.js";
 import { html } from "./lib/view.js";
 import { link, route } from "./lib/url.js";
 import { browserTz } from "./lib/format.js";
+import { get } from "./lib/api.js";
 import { Overview } from "./pages/overview.js";
 import { Inbox } from "./pages/inbox.js";
 import { Conversations } from "./pages/conversations.js";
@@ -41,18 +42,38 @@ export const PAGES = [
 
 const tz = browserTz();
 
-/** @extends {Component<{}, { hash: string }>} */
+/** @typedef {{ code: string, message: string }} SensorAlert */
+
+/**
+ * Memory Stage 1c: the open sensor alerts above every page, each with a link to Overview; nothing when none. Text children only (ui rule 1).
+ * @param {SensorAlert[]} alerts
+ */
+export function alertBanner(alerts) {
+  if (!alerts.length) return null;
+  return html`<div class="alert-banner" role="status">
+    <strong>Memory pipeline</strong>
+    <ul>${alerts.map((a) => html`<li key=${a.code}>${a.message} <a href=${link("overview")}>See Overview</a></li>`)}</ul>
+  </div>`;
+}
+
+/** @extends {Component<{}, { hash: string, alerts: SensorAlert[] }>} */
 class App extends Component {
   constructor() {
     super();
-    this.state = { hash: location.hash };
+    this.state = { hash: location.hash, alerts: [] };
+    // fetched on load and on every route change; a failed fetch keeps the last answer (the page shows its own error)
+    this.loadAlerts = () => {
+      get("sensors").then((b) => this.setState({ alerts: b.alerts ?? [] }), () => {});
+    };
     this.onHash = () => {
       this.setState({ hash: location.hash });
+      this.loadAlerts();
       document.getElementById("main")?.focus({ preventScroll: true });
       scrollTo(0, 0);
     };
   }
   componentDidMount() {
+    this.loadAlerts();
     addEventListener("hashchange", this.onHash);
     addEventListener("keydown", onKey);
   }
@@ -70,7 +91,7 @@ class App extends Component {
         <ul>${PAGES.map((p) => html`<li><a href=${link(p.key)} aria-current=${p.key === r.page ? "page" : undefined}>${p.title}</a></li>`)}</ul>
         <p class="tz" title="Times and days are shown in this zone">${tz}</p>
       </nav>
-      <main id="main" tabindex="-1">${page ? html`<${page.view} key=${this.state.hash} id=${r.id} state=${r.state} tz=${tz} />` : html`<h1>Not found</h1><p class="empty">No page "${r.page}". Pick one on the left.</p>`}</main>`;
+      <main id="main" tabindex="-1">${alertBanner(this.state.alerts)}${page ? html`<${page.view} key=${this.state.hash} id=${r.id} state=${r.state} tz=${tz} />` : html`<h1>Not found</h1><p class="empty">No page "${r.page}". Pick one on the left.</p>`}</main>`;
   }
 }
 

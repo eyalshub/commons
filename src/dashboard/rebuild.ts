@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { CatalogError, type Catalog, type Format } from "../catalog.ts";
-import { turnKey, withStoredBlocks } from "../context.ts";
+import { withStoredBlocks } from "../context.ts";
 import { prepareBody } from "../forward.ts";
-import { personText } from "../turns.ts";
+import { latestUserMessage } from "../turns.ts";
 
 type Row = { at: string; endpoint: string; conversation_id: string; served_model: string; request_json: string | null; delta_json: string | null; translated: number | null };
 type Failed = { ok: false; reason: string };
@@ -27,11 +27,8 @@ export function rebuildClientBody(db: DatabaseSync, requestId: string): ClientBo
   const own = context?.status === "ok" || context?.status === "cached";
   const memoryIds = new Set<string>();
   if (context) {
-    // applyContext ran (memory on, not a side call): the newest user message's key, after trailing system messages, as deltaOf finds it
-    const messages = (Array.isArray(body.messages) ? body.messages : []) as { role?: string; content?: unknown }[];
-    let end = messages.length;
-    while (end > 0 && messages[end - 1]!.role === "system") end--;
-    const ownKey = own ? turnKey(personText(messages[end - 1]?.content)) : null;
+    // applyContext ran (memory on, not a side call): the person's newest message's key, as deltaOf and applyContext find it
+    const ownKey = own ? (latestUserMessage(Array.isArray(body.messages) ? body.messages : [], format)?.key ?? null) : null;
     const blocks = new Map(
       (db.prepare("select turn_key, block, item_ids, created_at from context_blocks where conversation_id = ?").all(row.conversation_id) as { turn_key: string; block: string; item_ids: string; created_at: string }[])
         .filter((b) => b.created_at <= row.at || b.turn_key === ownKey)

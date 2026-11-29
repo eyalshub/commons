@@ -1,5 +1,5 @@
 // @ts-check
-// Overview (§7.1): healthy? what did it cost? §8 tiles with warnings, spend by day, the D1 client comparison, top conversations, Inbox count, storage.
+// Overview (§7.1): healthy? what did it cost? §8 tiles with warnings, spend by day, the D1 client comparison, the memory pipeline today, top conversations, Inbox count, storage.
 import { html, Load, table, facts, figure } from "../lib/view.js";
 import { get, post } from "../lib/api.js";
 import { link } from "../lib/url.js";
@@ -103,8 +103,18 @@ export function spendToday(t) {
     ${over ? html`<form class="row" onSubmit=${allow}><label>Allow more today (USD) <input name="usd" type="number" min="0.01" max="100" step="0.01" value=${t.hard_usd ?? 1} /></label> <button type="submit">Allow more today</button></form>` : null}`;
 }
 
-/** The page body for one answer of each read (exported for the XSS test). @param {{ overview: any, metrics: any, cost: any }} d */
-export function view({ overview: o, metrics, cost }) {
+/**
+ * Memory Stage 1c: today's five pipeline counters (`GET /sensors`), as facts; the embedding rate n/a with no call today.
+ * @param {{ turns_detected: number, reflections_run: number, candidates_extracted: number, candidates_admitted: number, embed_success_rate: number | null }} t
+ * @returns {[string, string][]}
+ */
+export const pipelineFacts = (t) => [
+  ["Turns detected", num(t.turns_detected)], ["Reflections run", num(t.reflections_run)], ["Candidates extracted", num(t.candidates_extracted)],
+  ["Candidates admitted", num(t.candidates_admitted)], ["Embedding success", t.embed_success_rate === null ? "n/a (no calls today)" : pct(t.embed_success_rate)],
+];
+
+/** The page body for one answer of each read (exported for the XSS test). @param {{ overview: any, metrics: any, cost: any, sensors?: any }} d */
+export function view({ overview: o, metrics, cost, sensors }) {
   const tiles = metricTiles(metrics.metrics);
   const warned = tiles.filter((t) => t.warn).length;
   const s = o.storage;
@@ -121,6 +131,9 @@ export function view({ overview: o, metrics, cost }) {
     <h2>Clients side by side</h2>
     <p class="muted">LibreChat and Open WebUI (chat profiles) and the agent (requests with no profile), ${o.range.from} to ${o.range.to}. Turns and context status count turn-starting requests; cost is known cost, unknown rows beside it.</p>
     ${table(profileTable(o.profiles))}
+    ${sensors ? html`<h2>Memory pipeline (today)</h2>
+      ${sensors.alerts.length ? html`<p class="warn tile">${sensors.alerts.map((/** @type {{ message: string }} */ a) => a.message).join(" ")}</p>` : html`<p class="muted">No pipeline alert in the last 24 hours.</p>`}
+      ${facts(pipelineFacts(sensors.today))}` : null}
     <h2>Metrics</h2>
     <div class="tiles">${tiles.map(tile)}</div>
     <h2>Top conversations by cost</h2>
@@ -138,8 +151,8 @@ export function view({ overview: o, metrics, cost }) {
 export function Overview({ state, tz }) {
   const range = ["1d", "7d", "30d"].includes(state.range ?? "") ? /** @type {string} */ (state.range) : "7d";
   const load = async () => {
-    const [overview, metrics, cost] = await Promise.all([get("overview", { range, tz }), get("metrics", { range, tz }), get("cost", { range, tz, group: "day" })]);
-    return { overview, metrics, cost };
+    const [overview, metrics, cost, sensors] = await Promise.all([get("overview", { range, tz }), get("metrics", { range, tz }), get("cost", { range, tz, group: "day" }), get("sensors").catch(() => null)]); // a failed /sensors leaves the rest of Overview working (no pipeline section)
+    return { overview, metrics, cost, sensors };
   };
   return html`<h1>Overview</h1>
     <nav class="seg" aria-label="Range">${RANGES.map(([k, label]) => html`<a href=${link("overview", null, { range: k })} aria-current=${k === range ? "true" : undefined}>${label}</a>`)}</nav>

@@ -1,0 +1,50 @@
+{
+  "note": "Hand-written, no real content: one Open WebUI turn with the Skills pair (spec 2026-11-24 §1), a tool loop, a final answer.",
+  "requests": [
+    {
+      "body": {
+        "model": "mock-chat",
+        "tools": [{ "type": "function", "function": { "name": "list_available_skills" } }, { "type": "function", "function": { "name": "search_web" } }],
+        "messages": [
+          { "role": "system", "content": "You are a helpful assistant." },
+          { "role": "user", "content": "plan a picnic for saturday" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_skills", "type": "function", "function": { "name": "list_available_skills", "arguments": "{}" } }] },
+          { "role": "tool", "tool_call_id": "call_skills", "content": "[]" }
+        ]
+      },
+      "response": { "text": "", "toolCalls": [{ "id": "call_w1", "name": "search_web", "arguments": { "q": "weather saturday" } }], "stopReason": "tool_calls" }
+    },
+    {
+      "body": {
+        "model": "mock-chat",
+        "tools": [{ "type": "function", "function": { "name": "list_available_skills" } }, { "type": "function", "function": { "name": "search_web" } }],
+        "messages": [
+          { "role": "system", "content": "You are a helpful assistant." },
+          { "role": "user", "content": "plan a picnic for saturday" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_skills", "type": "function", "function": { "name": "list_available_skills", "arguments": "{}" } }] },
+          { "role": "tool", "tool_call_id": "call_skills", "content": "[]" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_w1", "type": "function", "function": { "name": "search_web", "arguments": "{\"q\":\"weather saturday\"}" } }] },
+          { "role": "tool", "tool_call_id": "call_w1", "content": "sunny, 24C" }
+        ]
+      },
+      "response": { "text": "", "toolCalls": [{ "id": "call_w2", "name": "search_web", "arguments": { "q": "parks nearby" } }], "stopReason": "tool_calls" }
+    },
+    {
+      "body": {
+        "model": "mock-chat",
+        "tools": [{ "type": "function", "function": { "name": "list_available_skills" } }, { "type": "function", "function": { "name": "search_web" } }],
+        "messages": [
+          { "role": "system", "content": "You are a helpful assistant." },
+          { "role": "user", "content": "plan a picnic for saturday" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_skills", "type": "function", "function": { "name": "list_available_skills", "arguments": "{}" } }] },
+          { "role": "tool", "tool_call_id": "call_skills", "content": "[]" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_w1", "type": "function", "function": { "name": "search_web", "arguments": "{\"q\":\"weather saturday\"}" } }] },
+          { "role": "tool", "tool_call_id": "call_w1", "content": "sunny, 24C" },
+          { "role": "assistant", "content": null, "tool_calls": [{ "id": "call_w2", "type": "function", "function": { "name": "search_web", "arguments": "{\"q\":\"parks nearby\"}" } }] },
+          { "role": "tool", "tool_call_id": "call_w2", "content": "the north park has shade" }
+        ]
+      },
+      "response": { "text": "Saturday looks sunny: the north park has shade.", "toolCalls": [], "stopReason": "stop" }
+    }
+  ]
+}

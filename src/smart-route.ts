@@ -5,10 +5,11 @@ import { classify, classifyLadder, LADDER_PROMPT_VERSION, routeText } from "./cl
 import type { Config, Family, Rung } from "./config.ts";
 import { spentTodayAll } from "./dashboard/spend.ts";
 import type { EventInput } from "./events.ts";
+import { JEV_PROMPT_VERSION, jevJudge, jevRung, jevState, type JevAnswer } from "./jev.ts";
 import type { OwnCallDeps } from "./llm.ts";
 import type { TypedError } from "./record.ts";
 import { correctionOf, ladderOfTier, nextStronger, rulesTier, stronger, type RouteTier } from "./route-rules.ts";
-import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, recordDecision, route, type RouteDecision, type Routed } from "./router.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, recordDecision, recordJudgment, route, setJudgmentActed, type Acted, type RouteDecision, type Routed } from "./router.ts";
 import { todayIn } from "./time.ts";
 import type { Delta } from "./turns.ts";
 
@@ -32,6 +33,15 @@ import type { Delta } from "./turns.ts";
  *   BOUND ──new person turn──▶ UPGRADED               once: a signal → rung + 1 in the family, else the rules' (family, rung) when its rung is higher;
  *                                                      no model at or above the target → stays (the signal event says upgraded: false)
  *   A live binding whose latest decision has no rung (an M11 row) keeps the M11 logic above.
+ *
+ * Jev router (`routing.jev` set; spec §5–§6), same states plus PROVISIONAL; every Jev call is one `route_judgments` row:
+ *
+ *   UNBOUND ──first message──▶ PROVISIONAL(chat/1)   Jev says opener ≥ opener_p
+ *   UNBOUND ──first message──▶ BOUND(family, rung)   cap ? chat/1 : Jev family + jevRung ?? (route.jev_failed) the ladder classifier ?? the rules
+ *   PROVISIONAL ──new person turn──▶ BOUND           Jev judges it as a first message: still an opener → stays; else a rebind at any rung (not an upgrade)
+ *   BOUND ──new person turn──▶ UPGRADED              once: a signal first; else (turn_checks) Jev's rung when higher, lower = shadow_down (stays);
+ *                                                     Jev failing → the rules, as above. Already upgraded → no Jev call
+ *   Every pool borrows the same rung of another family (chat, deep, code) before stepping up, leaves out broken models, and prefers cheaper ones.
  */
 export type SmartRouted = Routed & { tier?: RouteTier; rung?: Rung; family?: Family };
 export type SmartState = { lastText: Map<string, string>; capDay?: string }; // shortcut: regenerate detection is per process; a restart misses one signal
@@ -137,26 +147,68 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
   return { resolved: target, switchedFrom: row.bound_model && row.bound_model !== target.model ? row.bound_model : null, tier: d.tier };
 }
 
-/** Routing ladder §5.3.2: deep → 3; else 1–2 → 1, 3–4 → 2, 5 → 3; then +1 (capped at 3) when confidence is missing or below `min`. */
-export function rungOf(family: Family, score: number, confidence: number | null, min: number): Rung {
-  if (family === "deep") return 3;
+/** Routing ladder §5.3.2, amended 2026-11-29 (deep follows its score too: "deep → 3" sent a complexity-4 comparison to the expensive pool): 1–2 → 1, 3–4 → 2, 5 → 3; then +1 (capped at 3) when confidence is missing or below `min`. */
+export function rungOf(_family: Family, score: number, confidence: number | null, min: number): Rung {
   const rung = score <= 2 ? 1 : score <= 4 ? 2 : 3;
   return (confidence === null || confidence < min ? Math.min(rung + 1, 3) : rung) as Rung;
 }
 
-/** Routing ladder §5.3.3: the family's models on the first non-empty rung from `rung` up to 3, for this format; an empty pool when none. */
-export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format: Format): { pool: Resolved[]; rung: Rung; stepped: boolean } {
-  for (let r = rung; r <= 3; r++) {
-    const pool = catalog.onRung(family, r as Rung, format);
-    if (pool.length) return { pool, rung: r as Rung, stepped: r !== rung };
-  }
-  return { pool: [], rung, stepped: false };
+const FAMILIES: Family[] = ["chat", "deep", "code"]; // Jev router §6 amendment A: the borrowing order
+
+/**
+ * Routing ladder §5.3.3: the family's models on the first non-empty rung from `rung` up to 3, for this format; an empty pool when none.
+ * Jev router §6 (`opts`, only with routing.jev): `borrow` tries the same rung of the other families (chat, deep, code) before stepping up;
+ * `broken` models are left out, unless that empties every rung: then the same walk with them.
+ */
+export function ladderPool(catalog: Catalog, family: Family, rung: Rung, format: Format, opts?: { borrow?: boolean; broken?: Set<string> }): { pool: Resolved[]; rung: Rung; stepped: boolean; borrowed: boolean } {
+  const walk = (broken: Set<string>) => {
+    const families = opts?.borrow ? [family, ...FAMILIES.filter((f) => f !== family)] : [family];
+    for (let r = rung; r <= 3; r++)
+      for (const f of families) {
+        const pool = catalog.onRung(f, r as Rung, format).filter((m) => !broken.has(m.model));
+        if (pool.length) return { pool, rung: r as Rung, stepped: r !== rung, borrowed: f !== family };
+      }
+    return undefined;
+  };
+  return walk(opts?.broken ?? new Set()) ?? (opts?.broken?.size ? walk(new Set()) : undefined) ?? { pool: [], rung, stepped: false, borrowed: false };
+}
+
+/**
+ * Jev router §6: models with ≥ 2 client errors marked retry never (a 4xx) in the 24 h before `now`, and no client success after the latest one.
+ * `+origin` keeps the planner off requests_metrics (origin first, a scan of every client row) so both halves are a range on `at` in requests_window.
+ */
+export function brokenModels(db: DatabaseSync, now: string): Set<string> {
+  const since = new Date(Date.parse(now) - 24 * 3600_000).toISOString();
+  const rows = db
+    .prepare(
+      `with errs as (select served_model m, count(*) n, max(at) last from requests
+         where +origin = 'client' and at > ? and at <= ? and json_extract(error_json, '$.retry') = 'never' group by served_model)
+       select m from errs where n >= 2 and not exists (select 1 from requests s where +s.origin = 'client' and s.served_model = errs.m and s.error_json is null and s.at > errs.last)`,
+    )
+    .all(since, now) as { m: string }[];
+  return new Set(rows.map((r) => r.m));
+}
+
+/**
+ * Jev router §6: with the first draw below `explore`, uniform (a second draw), so every model keeps getting data; else one draw over 1 / (in + out),
+ * a free model counted as 0.01 and an unpriced one at the pool's smallest priced weight (1 when none is priced).
+ */
+export function pickWeighted(pool: Resolved[], price: (m: string) => { in?: number; out?: number } | undefined, draw: () => number, explore: number): { model: Resolved; weighting: "uniform" | "price" } {
+  if (draw() < explore) return { model: pool[Math.floor(draw() * pool.length)]!, weighting: "uniform" };
+  const priced = pool.map((r) => { const p = price(r.model); return p?.in === undefined || p.out === undefined ? undefined : 1 / Math.max(p.in + p.out, 0.01); });
+  const known = priced.filter((w): w is number => w !== undefined);
+  const floor = known.length ? Math.min(...known) : 1;
+  const weights = priced.map((w) => w ?? floor);
+  let x = draw() * weights.reduce((s, w) => s + w, 0);
+  const i = weights.findIndex((w) => (x -= w) < 0);
+  return { model: pool[i === -1 ? pool.length - 1 : i]!, weighting: "price" };
 }
 
 /** §6.2: the nearest M11 tier, still written so the M11 tables and the fallback tier keep working. */
 const tierOf = (family: Family, rung: Rung): RouteTier => (rung === 1 ? "fast" : rung === 2 ? (family === "code" ? "code" : "balanced") : "deep");
 
 type Ladder = { family: Family; rung: Rung };
+type Judged = ({ ok: true; answer: JevAnswer; rung: Rung; why: string } | { ok: false }) & { id: string };
 type Turn = { text: string | undefined; repeat: boolean; capped: () => boolean };
 
 /**
@@ -168,11 +220,30 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   const { format, conversationId, now } = req;
   const routing = config.routing;
   const draw = deps.random ?? Math.random;
+  const jev = routing.jev;
+  /** One Jev call, stored before any commit (acted none or failed; the caller corrects it); a failure is a route.jev_failed event. */
+  const judge = async (kind: "first" | "turn", boundRung: Rung | null): Promise<Judged> => {
+    const first = kind === "first";
+    const result = await jevJudge(jev!, jevState(req.body, jev!, first), first);
+    const policy = result.ok ? jevRung(result.answer, jev!) : undefined;
+    const acted: Acted = result.ok ? "none" : "failed";
+    const id = recordJudgment(db, { conversationId, at: now, kind, result, rung: policy?.rung ?? null, boundRung, acted });
+    if (!result.ok) {
+      deps.event?.({ kind: "route", code: "route.jev_failed", conversationId, json: { error: result.error, kind } });
+      return { ok: false, id };
+    }
+    return { ok: true, id, answer: result.answer, rung: policy!.rung, why: policy!.why };
+  };
+  const jevFields = (j: Judged & { ok: true }) => ({ confidence: j.answer.confidence, score: Math.round(j.answer.score), classifierModel: j.answer.model, classifierPrompt: JEV_PROMPT_VERSION, judgmentId: j.id });
+  const mine = (judgmentId: string) => latestDecision(db, conversationId)?.judgmentId === judgmentId; // commit returns the bound model even when a parallel request bound it
+  let broken: Set<string> | undefined; // Jev router §6: read once per decision, and only with routing.jev
   const pickIn = (to: Ladder) => {
-    const p = ladderPool(catalog, to.family, to.rung, format);
+    const p = jev ? ladderPool(catalog, to.family, to.rung, format, { borrow: true, broken: (broken ??= brokenModels(db, now)) }) : ladderPool(catalog, to.family, to.rung, format);
     if (!p.pool.length) return undefined;
-    const model = p.pool[Math.floor(draw() * p.pool.length)]!;
-    return { model, rung: p.rung, names: p.pool.map((r) => r.model), how: p.stepped ? ("stepped_up" as const) : p.pool.length === 1 ? ("only" as const) : ("random" as const) };
+    const w = jev ? pickWeighted(p.pool, (m) => catalog.price(m), draw, routing.explore ?? 0) : undefined;
+    const model = w ? w.model : p.pool[Math.floor(draw() * p.pool.length)]!;
+    const how = p.stepped ? ("stepped_up" as const) : p.pool.length === 1 ? ("only" as const) : ("random" as const);
+    return { model, rung: p.rung, names: p.pool.map((r) => r.model), how, ...(w ? { weighting: w.weighting, borrowed: p.borrowed } : {}) };
   };
 
   if (live) {
@@ -182,22 +253,46 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     const here = { tier: last.tier, family: last.family, rung: last.rung };
     const text = turn.text;
     if (text === undefined) return { ...kept, ...here }; // a tool loop or continuation: not a new person turn
+    const pj = jev && last.provisional && !turn.capped() ? await judge("first", last.rung) : undefined; // over the cap: the bound path, whose cap guards block any move
+    const jevFailed = pj?.ok === false; // a provisional re-judge that failed: the normal bound path below (signal, rules), without a second Jev call
+    if (pj?.ok) {
+      // PROVISIONAL (an opener's chat/1) → BOUND: the next person turn is judged as a first message; a rebind at any rung, not an upgrade (§5.3 step 1)
+      const j = pj;
+      if (j.answer.opener >= jev!.opener_p) return { ...kept, ...here }; // still an opener (acted none): stays provisional
+      const target = pickIn({ family: j.answer.family, rung: j.rung });
+      if (!target || turn.capped()) return { ...kept, ...here };
+      const d: RouteDecision = { ...jevFields(j), conversationId, at: now, tier: tierOf(j.answer.family, target.rung), model: target.model.model, decidedBy: "model", reason: `rebind; jev: ${j.why}`,
+        family: j.answer.family, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed, provisional: false };
+      const moved = commit(db, row.bound_model, d) === d.model && mine(j.id);
+      setJudgmentActed(db, j.id, moved ? "rebind" : "none");
+      return moved ? { resolved: target.model, switchedFrom: row.bound_model !== d.model ? row.bound_model : null, tier: d.tier, family: d.family, rung: d.rung } : { ...kept, ...here };
+    }
     const signal = routing.signals !== false ? (turn.repeat && answered(db, conversationId, now) ? "regenerate" : (correctionOf(text) && `correction: ${correctionOf(text)}`)) : undefined;
     const upgraded = last.decidedBy === "upgrade" || last.decidedBy === "signal";
-    // BOUND → UPGRADED, once and only upward: a signal → rung + 1 in the family; else the rules' (family, rung) when that rung is higher
+    // BOUND → UPGRADED, once and only upward: a signal → rung + 1 in the family; else (routing.jev) Jev's (family, rung) when its rung is higher,
+    // Jev failing → the rules; else the rules' (family, rung) when that rung is higher
     let to: (Ladder & { by: "signal" | "upgrade"; reason: string }) | undefined;
+    let checked: Judged | undefined;
     if (!upgraded && signal) {
       if (last.rung < 3) to = { family: last.family, rung: (last.rung + 1) as Rung, by: "signal", reason: signal };
     } else if (!upgraded) {
-      const r = rulesTier(text, routeText(req.body).hasDocument);
-      const l = ladderOfTier(r.tier);
-      if (l.rung > last.rung) to = { ...l, by: "upgrade", reason: r.reason };
+      checked = jev?.turn_checks && !jevFailed && !turn.capped() ? await judge("turn", last.rung) : undefined; // over the cap no move can happen
+      if (checked?.ok) {
+        if (checked.rung > last.rung) to = { family: checked.answer.family, rung: checked.rung, by: "upgrade", reason: `jev: ${checked.why}` };
+        else setJudgmentActed(db, checked.id, checked.rung < last.rung ? "shadow_down" : "none"); // shadow: computed and shown, never acted on (§2)
+      } else {
+        const r = rulesTier(text, routeText(req.body).hasDocument);
+        const l = ladderOfTier(r.tier);
+        if (l.rung > last.rung) to = { ...l, by: "upgrade", reason: r.reason };
+      }
     }
     const target = to && pickIn(to);
     const d: RouteDecision | undefined = to && target && !turn.capped()
-      ? { conversationId, at: now, tier: tierOf(to.family, target.rung), model: target.model.model, decidedBy: to.by, reason: to.reason, family: to.family, score: null, rung: target.rung, pool: target.names, pick: target.how }
+      ? { conversationId, at: now, tier: tierOf(to.family, target.rung), model: target.model.model, decidedBy: to.by, reason: to.reason, family: to.family, score: null, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed,
+          ...(checked?.ok && to.by === "upgrade" ? { judgmentId: checked.id } : {}) }
       : undefined;
     const moved = !!d && commit(db, row.bound_model, d) === d.model;
+    if (checked?.ok && checked.rung > last.rung) setJudgmentActed(db, checked.id, moved ? "upgrade" : "none"); // none: the cap or no model blocked it
     // every signal is an event, upgraded or not (Amendment A §10.3), same shape as M11
     if (signal) deps.event?.({ kind: "route", code: "route.signal", conversationId, json: { kind: signal.startsWith("correction") ? "correction" : "regenerate", bound_tier: last.tier, upgraded: moved } });
     return moved ? { resolved: target!.model, switchedFrom: row.bound_model, tier: d!.tier, family: d!.family, rung: d!.rung } : { ...kept, ...here };
@@ -205,20 +300,27 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
 
   // UNBOUND → BOUND
   const { text: newest, hasDocument } = routeText(req.body);
-  let at: Ladder & Pick<RouteDecision, "decidedBy" | "reason" | "confidence" | "classifierRequestId" | "classifierModel" | "classifierPrompt" | "score">;
+  let at: Ladder & Pick<RouteDecision, "decidedBy" | "reason" | "confidence" | "classifierRequestId" | "classifierModel" | "classifierPrompt" | "score" | "judgmentId" | "provisional">;
+  let judged: (Judged & { ok: true }) | undefined;
   if (turn.capped()) {
-    at = { family: "chat", rung: 1, decidedBy: "cap", reason: `over daily_cap_usd ${routing.daily_cap_usd}`, score: null }; // never the rules' family: deep is rung 3 only
+    at = { family: "chat", rung: 1, decidedBy: "cap", reason: `over daily_cap_usd ${routing.daily_cap_usd}`, score: null }; // never the rules' family: their deep is rung 3
     const day = todayIn(config.timezone, new Date(now));
     if (deps.state.capDay !== day) {
       deps.state.capDay = day;
       deps.event?.({ kind: "route", code: "route.cap_reached", conversationId, json: { cap_usd: routing.daily_cap_usd } });
     }
+  } else if (jev && (judged = await judge("first", null).then((j) => (j.ok ? j : undefined)))) {
+    // Jev first (§5.2): an opener binds a provisional chat/1; otherwise Jev's family at jevRung's rung. A failure falls through to the classifier below
+    const j = judged;
+    at = j.answer.opener >= jev.opener_p
+      ? { ...jevFields(j), family: "chat", rung: 1, decidedBy: "model", reason: `opener (${j.answer.opener.toFixed(2)})`, provisional: true }
+      : { ...jevFields(j), family: j.answer.family, rung: j.rung, decidedBy: "model", reason: `jev: ${j.why}`, provisional: false };
   } else {
     const c = await classifyLadder(deps.own, routing, newest);
     if (c) {
       const min = routing.min_confidence ?? 0.7;
       const rung = rungOf(c.family, c.score, c.confidence, min);
-      const low = rung > rungOf(c.family, c.score, 1, min); // the confidence bump raised the rung (not at rung 3 already, not deep)
+      const low = rung > rungOf(c.family, c.score, 1, min); // the confidence bump raised the rung (not at rung 3 already)
       at = { family: c.family, rung, decidedBy: "model", reason: low ? `low confidence (${c.confidence ?? "none"}): ${c.reason}` : c.reason,
         confidence: c.confidence, score: c.score, classifierRequestId: c.requestId, classifierModel: routing.classifier ?? "deepseek/deepseek-v4-flash", classifierPrompt: LADDER_PROMPT_VERSION };
     } else {
@@ -229,8 +331,9 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   }
   const target = pickIn(at);
   if (!target) return today(deps, req); // no model of the family on or above that rung for this format: today's pick, no decision row (Review Focus 1)
-  const d: RouteDecision = { ...at, conversationId, at: now, tier: tierOf(at.family, target.rung), model: target.model.model, rung: target.rung, pool: target.names, pick: target.how };
+  const d: RouteDecision = { ...at, conversationId, at: now, tier: tierOf(at.family, target.rung), model: target.model.model, rung: target.rung, pool: target.names, pick: target.how, weighting: target.weighting, borrowed: target.borrowed };
   const won = commit(db, row.bound_model, d);
+  if (judged) setJudgmentActed(db, judged.id, !mine(judged.id) ? "none" : at.provisional ? "provisional" : "bind"); // the loser of a parallel first request: none
   if (won !== d.model) {
     // a parallel first request bound first: keep its model and its decision
     const winner = latestDecision(db, conversationId);

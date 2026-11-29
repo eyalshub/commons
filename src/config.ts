@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
-export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[] }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider
+export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[]; session_user?: boolean; strip_tools?: boolean }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider. session_user: send the conversation as the OpenAI `user` (OpenClaw Stage B); default false. strip_tools: send no client tools or tool messages (OpenClaw Stage 0b); default false
 export type Family = "chat" | "code" | "deep";
 export type Rung = 1 | 2 | 3;
 export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price; family?: Family; rung?: Rung }; // family + rung: ladder candidates (routing ladder §5.2); both or it is never one
@@ -68,6 +68,24 @@ export type RoutingConfig = {
   ladder?: boolean; // routing ladder §5.1: family + rung routing of commons-auto chats; default false
   lambda?: number; // §6.1: score = success − lambda × cost_usd per conversation; default 10
   judge_max_chars?: number; // §6.5: commons judge trims the transcript middle to this; default 6000
+  read_agent?: string; // OpenClaw Stage B1.5: commons-auto sends a message tagged @read (or naming /projects/) to this catalog model; unset = off
+  jev?: JevConfig; // Jev router §4: Jev classifies ladder chats first; absent = the ladder classifier only
+};
+/** Jev router spec §4: TypeSafe's Jev judges family and complexity; the probability thresholds drive `jevRung`. */
+export type JevConfig = {
+  key: string;
+  model: string;
+  url: string;
+  timeout_ms: number;
+  max_chars: number;
+  context_turns: number;
+  context_chars: number;
+  price_in_per_mtok: number;
+  small_p: number;
+  min_confidence: number;
+  strong_p: number;
+  opener_p: number;
+  turn_checks: boolean;
 };
 /** M10.6 §3.3: thresholds and paths of the measurement baseline; review_model null = the paid candidate review is off. */
 export type MeasureConfig = { tool_result_warn_chars: number; search_tools: string[]; baselines_dir: string; review_model: string | null; review_max_chars: number };
@@ -92,7 +110,7 @@ const schema = z
   .object({
     port: z.number().int().default(4000),
     data_dir: z.string().default("~/.commons"),
-    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false), block: z.array(z.string().min(1)).optional() })),
+    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false), block: z.array(z.string().min(1)).optional(), session_user: z.boolean().default(false), strip_tools: z.boolean().default(false) })),
     models: z
       .array(
         z.object({
@@ -187,6 +205,24 @@ const schema = z
         ladder: z.boolean().default(false),
         lambda: z.number().nonnegative().default(10),
         judge_max_chars: z.number().int().min(500).default(6000),
+        read_agent: z.string().min(1).optional(),
+        jev: z
+          .object({
+            key: z.string().min(1),
+            model: z.string().min(1).default("jev-1.14.0"),
+            url: z.string().url().default("https://api.typesafe.ai/v1/systemone"),
+            timeout_ms: z.number().int().min(100).default(1000),
+            max_chars: z.number().int().min(50).default(6000),
+            context_turns: z.number().int().min(0).default(4),
+            context_chars: z.number().int().min(50).default(400),
+            price_in_per_mtok: z.number().nonnegative().default(0.042),
+            small_p: z.number().min(0).max(1).default(0.6),
+            min_confidence: z.number().min(0).max(1).default(0.5),
+            strong_p: z.number().min(0).max(1).default(0.35),
+            opener_p: z.number().min(0).max(1).default(0.7),
+            turn_checks: z.boolean().default(true),
+          })
+          .optional(),
       })
       .default({}),
     tools: z
@@ -328,6 +364,7 @@ providers:
   ${oa}openai:     { kind: openai,    key: $OPENAI_API_KEY }
   ${or}openrouter: { kind: openai,    key: $OPENROUTER_API_KEY, url: https://openrouter.ai/api/v1, discover: true }
   ollama:     { kind: openai,    url: http://localhost:11434/v1 }
+  # openclaw: { kind: openai, key: $OPENCLAW_GATEWAY_TOKEN, url: http://127.0.0.1:18789/v1, session_user: true, strip_tools: true }   # OpenClaw's gateway (deploy/agents/openclaw): one agent session per chat; the chat UI's tools never reach the agent
 
 models:
   ${an}- { name: claude-sonnet-5,    provider: anthropic,  tier: balanced, price: { in: 2,  out: 10, cache_read: 0.2, cache_write: 2.5 } }
@@ -335,6 +372,7 @@ models:
   ${oa}- { name: gpt-6-astra,        provider: openai,     tier: deep,     price: { in: 10, out: 50, cache_read: 1 } }
   ${or}- { name: deepseek/deepseek-v4-flash, provider: openrouter, tier: fast }
   - { name: qwen3-coder,        provider: ollama,     tier: code,     price: { in: 0, out: 0 } }
+  # - { name: openclaw/read, provider: openclaw, tier: long_context, price: { in: 0, out: 0 } }   # long_context: no route tier or alias picks it; the real cost is on the agent's own calls
   # add family: chat|code|deep and rung: 1|2|3 to a model to make it a routing.ladder candidate
 
 aliases:
@@ -382,6 +420,7 @@ routing:
   classifier_timeout_ms: 6000   # the first message of a chat waits at most this long for the classifier
   classifier_max_chars: 4000
   # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
+  # read_agent: openclaw/read   # commons-auto sends a message tagged @read (or naming /projects/) to OpenClaw's read agent; never the write agent
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
   min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
@@ -390,6 +429,20 @@ routing:
   ladder: false           # true routes commons-auto chats by family + complexity rung (models need family and rung)
   lambda: 10              # ladder table score = success - lambda x cost_usd per conversation
   judge_max_chars: 6000   # commons judge trims the middle of a transcript to this
+  # jev:                    # Jev (TypeSafe) classifies ladder chats first, then the classifier above, then the rules; absent = off
+  #   key: $TYPESAFE_API_KEY
+  #   model: jev-1.14.0     # pinned; the answering model is logged per call
+  #   url: https://api.typesafe.ai/v1/systemone
+  #   timeout_ms: 1000      # then the ladder classifier, then the rules
+  #   max_chars: 6000       # newest message sent to Jev
+  #   context_turns: 4      # earlier user/assistant messages sent with a later turn
+  #   context_chars: 400    # per earlier message
+  #   price_in_per_mtok: 0.042   # output is free
+  #   small_p: 0.6          # rung 1 when P(level 1) + P(level 2) >= this ...
+  #   min_confidence: 0.5   # ... and the complexity confidence is at least this (else rung 2)
+  #   strong_p: 0.35        # rung 3 only when P(level 5) >= this
+  #   opener_p: 0.7         # first message: opener >= this binds a provisional chat/1
+  #   turn_checks: true     # judge every new person turn of a bound chat
 
 tools:
   reach:

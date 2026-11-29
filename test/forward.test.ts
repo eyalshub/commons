@@ -131,6 +131,65 @@ test("prepareBody: openai stream adds stream_options.include_usage=true; non-str
   expect(plain).toEqual({ model: "served-model", messages: [] });
 });
 
+// Stage B: a provider with session_user gets the conversation as the OpenAI `user` (OpenClaw keys its session on it)
+const sessionReq = (session: string | undefined, sessionUser: boolean, body: Record<string, unknown>) => {
+  const r = req({ kind: "openai", body, session });
+  return { ...r, resolved: { ...r.resolved, provider: { ...r.resolved.provider, session_user: sessionUser } } };
+};
+
+test("prepareBody: session_user sets user to the conversation key", () => {
+  expect(prepareBody(sessionReq("owui:abc", true, { model: "x", messages: [], user: "account-7" })).user).toBe("owui:abc");
+});
+
+test("prepareBody: session_user without a session leaves user unset", () => {
+  expect("user" in prepareBody(sessionReq(undefined, true, { model: "x", messages: [] }))).toBe(false);
+});
+
+test("prepareBody: without session_user the body's user passes through", () => {
+  expect(prepareBody(sessionReq("owui:abc", false, { model: "x", messages: [], user: "account-7" })).user).toBe("account-7");
+});
+
+// Stage 0b: a provider with strip_tools gets no client tools (Open WebUI's tools would run on the host, outside the sandbox)
+const toolBody = () => ({
+  model: "x",
+  tools: [{ type: "function", function: { name: "search_web" } }],
+  tool_choice: "auto",
+  parallel_tool_calls: true,
+  functions: [{ name: "f" }],
+  function_call: "auto",
+  messages: [
+    { role: "system", content: "sys" },
+    { role: "user", content: "hi" },
+    { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "search_web", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "c1", content: "result" },
+    { role: "function", name: "f", content: "old" },
+    { role: "assistant", content: "answer", tool_calls: [{ id: "c2" }], function_call: { name: "f" } },
+    { role: "user", content: "next" },
+  ],
+});
+const stripReq = (stripTools: boolean, body: Record<string, unknown>) => {
+  const r = req({ kind: "openai", body });
+  return { ...r, resolved: { ...r.resolved, provider: { ...r.resolved.provider, strip_tools: stripTools } } };
+};
+
+test("prepareBody: strip_tools removes the tool keys and tool/function messages, keeps user and assistant text, leaves the input untouched", () => {
+  const body = toolBody();
+  const out = prepareBody(stripReq(true, body));
+  for (const k of ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"]) expect(k in out).toBe(false);
+  expect(out.messages).toEqual([
+    { role: "system", content: "sys" },
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "answer" },
+    { role: "user", content: "next" },
+  ]);
+  expect(body).toEqual(toolBody()); // input untouched
+});
+
+test("prepareBody: without strip_tools the tools pass through", () => {
+  const out = prepareBody(stripReq(false, toolBody()));
+  expect(out).toEqual({ ...toolBody(), model: "served-model" });
+});
+
 test("prepareBody: openrouter adds usage.include=true", () => {
   const out = prepareBody(req({ kind: "openai", url: "https://openrouter.ai/api/v1", body: { model: "x", messages: [] } }));
   expect(out).toEqual({ model: "served-model", messages: [], usage: { include: true } });
