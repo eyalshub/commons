@@ -10,7 +10,12 @@ $log = Join-Path $repo ".commons\serve.log"
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 # Stop-ScheduledTask ends this script but leaves serve running without a watcher (2026-11-26); the next start takes the port back
 $old = (Get-NetTCPConnection -State Listen -LocalPort 4000 -ErrorAction SilentlyContinue).OwningProcess | Select-Object -First 1
-if ($old) { Stop-Process -Id $old -Force -Confirm:$false }
+if ($old) {
+  # its cmd parent holds the log open (>>) and Add-Content below fails until it exits (2026-11-29): stop both, then wait
+  $ids = @($old) + @(Get-CimInstance Win32_Process -Filter "ProcessId=$old" | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId) AND Name='cmd.exe'" } | ForEach-Object ProcessId)
+  Stop-Process -Id $ids -Force -Confirm:$false -ErrorAction SilentlyContinue
+  Wait-Process -Id $ids -Timeout 30 -ErrorAction SilentlyContinue
+}
 for ($try = 1; $try -le 5; $try++) {
   $started = Get-Date
   Add-Content -Encoding utf8 $log "---- $(Get-Date -Format o) serve starting (try $try)"

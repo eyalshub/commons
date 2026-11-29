@@ -40,7 +40,12 @@ foreach ($name in 'OPENCLAW_GATEWAY_TOKEN', 'COMMONS_OPENCLAW_TOKEN', 'OPENCLAW_
 }
 $port = 18789
 $old = (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).OwningProcess | Select-Object -First 1
-if ($old) { Stop-Process -Id $old -Force -Confirm:$false }
+if ($old) {
+  # its cmd parent holds the log open (>>) and Add-Content below fails until it exits (2026-11-29): stop both, then wait
+  $ids = @($old) + @(Get-CimInstance Win32_Process -Filter "ProcessId=$old" | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId) AND Name='cmd.exe'" } | ForEach-Object ProcessId)
+  Stop-Process -Id $ids -Force -Confirm:$false -ErrorAction SilentlyContinue
+  Wait-Process -Id $ids -Timeout 30 -ErrorAction SilentlyContinue
+}
 $log = Join-Path $env:USERPROFILE '.openclaw\gateway.log'
 # The gateway runs in its own hidden console: a Ctrl+C there (seen 2026-11-25, sender unknown, twice mid-run) stops the
 # gateway only, and this loop restarts it after 10 seconds, at most 5 times in a row; a clean exit (code 0) ends it.
