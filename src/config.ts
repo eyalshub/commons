@@ -23,6 +23,7 @@ export type MemoryConfig = {
   skip_projects?: string[]; // M10.5: projects whose conversations are never reflected (smokes, tests); always set by loadConfig
 };
 export type ToolsConfig = { reach: { enabled: boolean; command: string; timeout_s: number; max_chars: number; concurrency: number }; cookbook: { enabled: boolean; db: string; max_chars: number } }; // M7.5: /tools, agent-reach subprocesses; chef §5.3: the cookbook corpus
+export type GuardrailsConfig = { enabled: boolean; judge_model: string | null; allow_free_judge: boolean; models: string[]; max_usd_per_scan: number; max_output_tokens: number; concurrency: number; data_dir: string }; // guardrails spec §6.2
 export type Config = {
   port: number;
   data_dir: string;
@@ -43,6 +44,7 @@ export type Config = {
   backup?: BackupConfig; // M10.5: always set by loadConfig; absent means off
   spend?: SpendConfig; // M10.5: always set by loadConfig; optional so a hand-built config (tests) has no limit
   measure: MeasureConfig; // M10.6 §3.3
+  guardrails?: GuardrailsConfig; // always set by loadConfig; optional so a hand-built config (tests) is off
 };
 /** Classifier defaults, shared by the schema and classify() for hand-built configs. Timeout: live 2026-11-17, deepseek-v4-flash via OpenRouter, short calls p50 2.3 s, p90 4.9 s. */
 export const CLASSIFIER_DEFAULTS = { timeout_ms: 6000, max_chars: 4000 } as const;
@@ -243,6 +245,18 @@ const schema = z
           .default({}),
       })
       .default({}),
+    guardrails: z
+      .object({
+        enabled: z.boolean().default(false),
+        judge_model: z.string().min(1).nullable().default(null),
+        allow_free_judge: z.boolean().default(false),
+        models: z.array(z.string().min(1)).default([]),
+        max_usd_per_scan: z.number().positive().default(2),
+        max_output_tokens: z.number().int().positive().default(300),
+        concurrency: z.number().int().min(1).max(8).default(2),
+        data_dir: z.string().min(1).default("~/.commons/guardrails"),
+      })
+      .default({}),
   })
   .superRefine((c, ctx) => {
     const bad = (path: (string | number)[], name: string) =>
@@ -328,6 +342,7 @@ export function loadConfig(path: string, env: NodeJS.ProcessEnv = process.env, o
   config.data_dir = home(config.data_dir);
   if (config.backup?.dir) config.backup.dir = home(config.backup.dir);
   config.tools.cookbook.db = home(config.tools.cookbook.db);
+  config.guardrails!.data_dir = home(config.guardrails!.data_dir);
   // a relative baselines_dir is the config file's folder, so `serve` and the CLI find the same files from any cwd
   config.measure.baselines_dir = resolve(dirname(resolve(path)), home(config.measure.baselines_dir));
   // the masker replaces every literal occurrence of a token, so a short one ("chat") would mask ordinary words; "" only from an unset $NAME in a read-only command
@@ -440,5 +455,15 @@ tools:
     enabled: false          # true mounts the chef tools on /tools; build the file first (docs/modules/cookbook.md)
     db: ~/commons-data/cookbook.db
     max_chars: 20000        # cookbook_read page text
+
+guardrails:
+  enabled: false            # passive sensor on new client requests
+  judge_model: null         # e.g. an Ollama model name in the catalog; null = layer one only
+  allow_free_judge: false
+  models: []                # tier A scan list; [] = every catalog model the user's formats can reach
+  max_usd_per_scan: 2       # the scan stops before the call that would pass it
+  max_output_tokens: 300
+  concurrency: 2
+  data_dir: ~/.commons/guardrails
 `;
 }
