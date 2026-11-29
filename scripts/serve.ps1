@@ -8,6 +8,9 @@ $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 $log = Join-Path $repo ".commons\serve.log"
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+# Stop-ScheduledTask ends this script but leaves serve running without a watcher (2026-11-26); the next start takes the port back
+$old = (Get-NetTCPConnection -State Listen -LocalPort 4000 -ErrorAction SilentlyContinue).OwningProcess | Select-Object -First 1
+if ($old) { Stop-Process -Id $old -Force -Confirm:$false }
 for ($try = 1; $try -le 5; $try++) {
   $started = Get-Date
   Add-Content -Encoding utf8 $log "---- $(Get-Date -Format o) serve starting (try $try)"
