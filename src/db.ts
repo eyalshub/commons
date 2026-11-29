@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8; // 8 = Jev router (merged before Guardrails, which renumbers to 9; user 2026-11-29)
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -238,7 +238,42 @@ alter table turns add column turn_key text;
 alter table turns add column user_index integer;
 `;
 
-const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7];
+
+// Jev router §8: one row per Jev call (no message text) and four nullable decision columns. Schema 8 (2026-11-29).
+const MIGRATION_JEV = `
+create table if not exists route_judgments (
+  id text primary key,
+  conversation_id text not null references conversations(id),
+  at text not null,
+  kind text not null check (kind in ('first','turn')),
+  model text,
+  prompt text not null,
+  ok integer not null check (ok in (0,1)),
+  error text,
+  ms integer not null,
+  input_tokens integer,
+  cost_usd real,
+  family text,
+  family_p text,
+  p text,
+  score real,
+  confidence real,
+  opener real,
+  cheap_fails real,
+  new_task real,
+  rung integer,
+  bound_rung integer,
+  acted text not null check (acted in ('bind','provisional','rebind','upgrade','shadow_down','none','failed'))
+);
+create index if not exists route_judgments_conv on route_judgments(conversation_id, at);
+create index if not exists route_judgments_at on route_judgments(at);
+alter table route_decisions add column judgment_id text;
+alter table route_decisions add column provisional integer;
+alter table route_decisions add column weighting text check (weighting in ('uniform','price'));
+alter table route_decisions add column borrowed integer;
+`;
+
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_JEV];
 
 /**
  * The base schema and the migrations up to `version`, each once: the version is re-read under the write lock, so a second process opening the file skips it.

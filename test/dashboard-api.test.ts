@@ -13,6 +13,8 @@ import { rebuildRequests, type FixtureLine } from "./helpers/replay.ts";
 import { capture, planViolations } from "./helpers/plans.ts";
 import { seed } from "./helpers/seed.ts";
 import { readRoutes } from "../src/dashboard/api.ts";
+import { recordJudgment } from "../src/router.ts";
+import { JEV_PROMPT_VERSION } from "../src/jev.ts";
 import { buildBaseline, writeBaseline } from "../src/baseline.ts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -568,6 +570,24 @@ test("GET /cost has saved_usd and no routing object", async () => {
   const body = (await c.api("/cost?range=7d")).body;
   expect(body).toHaveProperty("saved_usd");
   expect(body).not.toHaveProperty("routing");
+});
+
+test("GET /routing has jev null without judgments and the summary with them; no field holds message text", async () => {
+  const c = await start();
+  expect((await c.api("/routing?range=7d")).body.jev).toBeNull();
+  const at = new Date().toISOString();
+  const answer = { model: "jev-1.14.0", family: "deep" as const, familyP: { chat: 0.1, code: 0.1, deep: 0.8 }, p: [0, 0.1, 0.6, 0.3, 0] as [number, number, number, number, number],
+    score: 3.2, confidence: 0.7, opener: 0.02, cheapFails: 0.3, newTask: null, inputTokens: 1000, costUsd: 0.000042 };
+  recordJudgment(c.db, { conversationId: "cv_seed_1", at, kind: "first", result: { ok: true, answer, ms: 190 }, rung: 2, boundRung: null, acted: "bind" });
+  const jev = (await c.api("/routing?range=7d")).body.jev;
+  expect(jev).toEqual({
+    calls: 1, failures: 0, p50_ms: 190, p90_ms: 190, cost_usd: 0.000042, by_family: { deep: 1 }, by_rung: { "2": 1 }, openers: 0, provisional_rebinds: 0, upgrades: 0, shadow_down: 0,
+    new_task_high: 0, prompt_versions: [JEV_PROMPT_VERSION], by_family_rung: [{ family: "deep", rung: 2, n: 1 }], by_acted: { bind: 1 },
+  });
+  // every leaf is a number or a known code (family, acted, prompt version): no message text
+  const leaves = JSON.stringify(jev).match(/"[^"]*"/g)!.map((s) => s.slice(1, -1));
+  const known = new Set([...Object.keys(jev), "deep", "family", "rung", "n", "bind", "2", JEV_PROMPT_VERSION]);
+  expect(leaves.filter((s) => !known.has(s))).toEqual([]);
 });
 
 test("GET /sensors returns today and alerts", async () => {

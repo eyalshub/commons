@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import { openDb } from "../src/db.ts";
-import { classifierTable, graderAgreement, ladderTable, recentDecisions, REGRET_MIN, routeSavings } from "../src/dashboard/routing.ts";
-import { recordDecision } from "../src/router.ts";
+import { classifierTable, graderAgreement, jevSummary, ladderTable, recentDecisions, REGRET_MIN, routeSavings } from "../src/dashboard/routing.ts";
+import { JEV_PROMPT_VERSION } from "../src/jev.ts";
+import { recordDecision, recordJudgment, type Acted } from "../src/router.ts";
 
 // prices per million tokens: baseline B in 1 / out 4; fast F in 0.1 / out 0.4; classifier C in 0.1 / out 0.4
 const PRICES = { B: { in: 1, out: 4 }, F: { in: 0.1, out: 0.4 }, C: { in: 0.1, out: 0.4 } };
@@ -158,4 +159,34 @@ test("grader agreement", () => {
   ladder(db, "cv9", "2026-11-17T10:00:09Z");
   outcome(db, "cv9", "reflection", "done"); // no judge row: not counted
   expect(graderAgreement(db, W)).toEqual({ conversations: 4, agreeTask: 0.75, agreeLabel: 1 });
+});
+
+test("jevSummary: exact counts over seeded judgments (ok and failed rows, two prompt versions, new_task 0.85 counted, 0.75 not); null when none; routeSavings overhead_usd adds judgment cost_usd", () => {
+  const { db, conv, row } = seed();
+  expect(jevSummary(db, W)).toBeNull();
+  conv("cv1");
+  recordDecision(db, { conversationId: "cv1", at: "2026-11-17T10:00:00Z", tier: "fast", model: "F", decidedBy: "model", reason: "r" });
+  row("cv1", "2026-11-17T10:00:01Z", "F", 2_000_000, 1_000_000);
+  const ans = (family: "chat" | "code" | "deep", newTask: number | null) => ({ model: "jev-1.14.0", family, familyP: { chat: 0.1, code: 0.1, deep: 0.1, [family]: 0.8 }, p: [0.2, 0.2, 0.2, 0.2, 0.2] as [number, number, number, number, number],
+    score: 3, confidence: 0.5, opener: 0.1, cheapFails: 0.1, newTask, inputTokens: 1000, costUsd: 0.25 });
+  const j = (at: string, ms: number, result: "ok" | "failed", family: "chat" | "code" | "deep", rung: 1 | 2 | 3 | null, acted: Acted, newTask: number | null = null, kind: "first" | "turn" = "turn") =>
+    recordJudgment(db, { conversationId: "cv1", at, kind, result: result === "ok" ? { ok: true, answer: ans(family, newTask), ms } : { ok: false, error: "jev.timeout", ms }, rung, boundRung: 1, acted });
+  j("2026-11-17T10:00:00Z", 100, "ok", "chat", 1, "provisional", null, "first");
+  j("2026-11-17T10:01:00Z", 150, "ok", "deep", 3, "rebind", null, "first");
+  j("2026-11-17T10:02:00Z", 200, "ok", "deep", 3, "none", 0.85);
+  j("2026-11-17T10:03:00Z", 250, "ok", "code", 2, "shadow_down", 0.75);
+  j("2026-11-17T10:04:00Z", 300, "ok", "deep", 3, "upgrade", 0.9);
+  j("2026-11-17T10:05:00Z", 1000, "failed", "chat", null, "failed");
+  db.prepare("update route_judgments set prompt = 'oldver01' where ms = 100").run();
+  j("2026-11-18T10:00:00Z", 5, "ok", "chat", 1, "bind"); // outside the window
+  expect(jevSummary(db, W)).toEqual({
+    calls: 6, failures: 1, p50_ms: 200, p90_ms: 1000, cost_usd: 1.25,
+    by_family: { chat: 1, deep: 3, code: 1 }, by_rung: { "1": 1, "2": 1, "3": 3 },
+    openers: 1, provisional_rebinds: 1, upgrades: 1, shadow_down: 1, new_task_high: 2, prompt_versions: [JEV_PROMPT_VERSION, "oldver01"].sort(),
+    by_family_rung: [{ family: "chat", rung: 1, n: 1 }, { family: "code", rung: 2, n: 1 }, { family: "deep", rung: 3, n: 3 }],
+    by_acted: { provisional: 1, rebind: 1, none: 1, shadow_down: 1, upgrade: 1 },
+  });
+  // F at 0.1/0.4: 0.2 + 0.4 = $0.60 actual; judgments of the chat from its first decision on: 5 × $0.25 = $1.25 overhead
+  const s = routeSavings(db, W, "B");
+  expect([s.actual_usd, s.overhead_usd].map((x) => Math.round(x * 1e6) / 1e6)).toEqual([0.6, 1.25]);
 });
