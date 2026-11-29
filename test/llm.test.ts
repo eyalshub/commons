@@ -193,7 +193,7 @@ test("embed: provider down → null, log commons.embed_failed, row with error", 
   const { deps, store, logs } = setup();
   expect(await embed(deps, { provider: "down", model: "e", text: "x", timeoutMs: 2000 })).toBeNull();
   expect(logs).toHaveLength(1);
-  expect(logs[0]).toMatchObject({ code: "commons.embed_failed", owner: "commons" });
+  expect(logs[0]).toMatchObject({ code: "commons.embed_failed", owner: "commons", cause: "upstream.unreachable" }); // cause: for the embed_failing sensor
   expect(JSON.parse(store.requests(COMMONS_CONVERSATION)[0]!.error_json!)).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff" });
   // a provider name the config does not have: null, logged, no call and no row
   expect(await embed(deps, { provider: "ghost", model: "e", text: "x", timeoutMs: 2000 })).toBeNull();

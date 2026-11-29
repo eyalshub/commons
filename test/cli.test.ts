@@ -598,7 +598,7 @@ test("cli: serve with memory enabled starts the worker (maintenance log line on 
       });
       child.on("exit", (code) => reject(new Error(`exited ${code}: ${err}`)));
     });
-    expect(JSON.parse(line)).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0 });
+    expect(JSON.parse(line)).toEqual({ promoted: 0, savedFromSchedule: 0, expired: 0, failed: 0, embedded: 0 });
   } finally {
     child.kill();
   }
@@ -782,8 +782,11 @@ test("cli: reflect --now: own-call rows (reflection, judge, embedding) carry req
     expect(r.status).toBe(0);
     const [run] = dbRows<{ id: string }>(dir, "select id from reflection_runs");
     const own = dbRows<{ purpose: string; reflection_run_id: string | null }>(dir, "select r.purpose, m.reflection_run_id from requests r join request_meta m on m.request_id = r.id where r.origin = 'commons' order by r.seq");
-    expect(new Set(own.map((o) => o.purpose))).toEqual(new Set(["reflection", "embedding", "judge"]));
-    for (const o of own) expect(o.reflection_run_id).toBe(run!.id);
+    // memory Stage 1b: the maintenance after the pass re-embeds the seeded row (saved without a vector); that call is maintenance's, not the run's
+    const inRun = own.filter((o) => o.reflection_run_id !== null);
+    expect(own.filter((o) => o.reflection_run_id === null)).toEqual([{ purpose: "embedding", reflection_run_id: null }]);
+    expect(new Set(inRun.map((o) => o.purpose))).toEqual(new Set(["reflection", "embedding", "judge"]));
+    for (const o of inRun) expect(o.reflection_run_id).toBe(run!.id);
     expect(dbRows(dir, "select reflection_run_id from reflection_run_meta")).toEqual([{ reflection_run_id: run!.id }]);
     const decisions = dbRows<{ source: string; reflection_run_id: string }>(dir, "select source, reflection_run_id from save_decisions");
     expect(decisions).toEqual([{ source: "reflection", reflection_run_id: run!.id }]);

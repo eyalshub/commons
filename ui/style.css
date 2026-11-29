@@ -136,3 +136,8 @@ section.inbox h2 .count { color: var(--muted); font-weight: 400; }
   .nav ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
   main { padding: 1rem; }
 }
+
+/* memory Stage 1c: the sensor alert banner above every page (warn colours, AA in both themes) */
+.alert-banner { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-fg); border-radius: 4px; padding: 0.5rem 0.75rem; margin: 0 0 1rem; }
+.alert-banner ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.alert-banner a { color: var(--warn-fg); font-weight: 600; }

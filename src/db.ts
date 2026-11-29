@@ -64,7 +64,7 @@ create table if not exists memory_saves(
   primary key (source_conversation_id, idempotency_key));
 `;
 
-export const SCHEMA_VERSION = 7; // 7 = Jev router on this branch, provisional (renumber at merge after memory 7 and Guardrails 8)
+export const SCHEMA_VERSION = 8; // 8 = Jev router (merged before Guardrails, which renumbers to 9; user 2026-11-29)
 
 // M6 spec §9.1, exactly as written there; the legacy run owns every row written before M6 (runs.ts LEGACY_RUN)
 const MIGRATION_1 = `
@@ -232,8 +232,14 @@ create table if not exists route_outcomes (
 create index if not exists route_outcomes_conv on route_outcomes(conversation_id, at);
 `;
 
-// Jev router §8: one row per Jev call (no message text) and four nullable decision columns. Self-contained so the merge can renumber it
-// (provisional number: memory takes 7 and Guardrails 8, neither merged yet).
+// Memory Stage 1 §3: a turn is its user message, (turn_key, user_index); rows before 7 keep null and never match a new pair
+const MIGRATION_7 = `
+alter table turns add column turn_key text;
+alter table turns add column user_index integer;
+`;
+
+
+// Jev router §8: one row per Jev call (no message text) and four nullable decision columns. Schema 8 (2026-11-29).
 const MIGRATION_JEV = `
 create table if not exists route_judgments (
   id text primary key,
@@ -267,7 +273,7 @@ alter table route_decisions add column weighting text check (weighting in ('unif
 alter table route_decisions add column borrowed integer;
 `;
 
-const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_JEV];
+const MIGRATIONS = [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_JEV];
 
 /**
  * The base schema and the migrations up to `version`, each once: the version is re-read under the write lock, so a second process opening the file skips it.

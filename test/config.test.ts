@@ -216,6 +216,11 @@ test("config: routing.read_agent is optional (unset = off) and takes a model nam
   expect(loadConfig(write(base + "routing: { read_agent: openclaw/read }\n"), { A: "k" }).routing.read_agent).toBe("openclaw/read");
 });
 
+test("config: providers accept strip_tools, default false", () => {
+  expect(loadConfig(write(base), { A: "k" }).providers.anthropic.strip_tools).toBe(false);
+  expect(loadConfig(write(base.replace("key: $A }", "key: $A, strip_tools: true }")), { A: "k" }).providers.anthropic.strip_tools).toBe(true);
+});
+
 test("config: providers accept session_user, default false", () => {
   expect(loadConfig(write(base), { A: "k" }).providers.anthropic.session_user).toBe(false);
   expect(loadConfig(write(base.replace("key: $A }", "key: $A, session_user: true }")), { A: "k" }).providers.anthropic.session_user).toBe(true);

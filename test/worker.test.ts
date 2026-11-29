@@ -1,4 +1,4 @@
-import { test, expect, vi } from "vitest";
+import { describe, test, expect, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,7 +152,7 @@ test("maintain: linked scheduled row promoted via promoteDue; parentless due row
   old.supersede(stale.id, input("Editor", "helix"), null, "conflict");
 
   const m = await maintain(db, silentSave(), TODAY, () => {});
-  expect(m).toEqual({ promoted: 1, savedFromSchedule: 1, expired: 1, failed: 0 });
+  expect(m).toEqual({ promoted: 1, savedFromSchedule: 1, expired: 1, failed: 0, embedded: 0 });
   expect(store.get(parent.id)).toMatchObject({ state: "active", content: "Thursdays" });
   expect(store.get(linked.id)).toBeUndefined();
   expect(store.get(loose.id)).toBeUndefined();
@@ -170,7 +170,7 @@ test("maintain: parentless 'Code freeze: Fridays' due beside an active identical
   const due = store.insert(input("Code freeze", "Fridays", { valid_from: YESTERDAY }), null, "scheduled");
   const decisions: Record<string, unknown>[] = [];
   const m = await maintain(db, silentSave((l) => decisions.push(l as Record<string, unknown>)), TODAY, () => {});
-  expect(m).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 });
+  expect(m).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0, embedded: 0 });
   expect(decisions[0]).toMatchObject({ outcome: "unchanged", memoryId: active.id });
   expect(store.list({}).filter((r) => r.title === "Code freeze")).toEqual([expect.objectContaining({ id: active.id, state: "active" })]);
   expect(store.audit(due.id).find((a) => a.action === "promote")).toMatchObject({ action: "promote", reason: "saved" });
@@ -194,7 +194,7 @@ test("maintain: a throwing save on one row → failed 1, the next row still prom
   db.exec("create trigger lock before insert on memories when new.title = 'Broken' begin select raise(abort, 'database is locked'); end");
   const logs: Record<string, unknown>[] = [];
   const m = await maintain(db, silentSave(), TODAY, (e) => logs.push(e));
-  expect(m).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 1 });
+  expect(m).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 1, embedded: 0 });
   expect(logs).toEqual([expect.objectContaining({ code: "memory.promote_failed", message: expect.stringContaining("database is locked") })]);
   expect(store.get(broken.id)?.state).toBe("scheduled");
   expect(store.get(fine.id)).toBeUndefined();
@@ -218,7 +218,7 @@ test("startWorker: maintain runs at start; tick reflects one picked conversation
   w.store.insert(input("Due", "now", { valid_from: YESTERDAY }), null, "scheduled");
   const loop = startWorker(w.deps, { pollMs: 1_000_000 });
   await Promise.all([loop.tick(), loop.tick()]);
-  expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 });
+  expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0, embedded: 0 });
   expect(w.store.list({ state: "active" }).map((r) => r.title)).toContain("Due");
   expect(most).toBe(1);
   expect(w.logs.filter((l) => "from_turn" in l).map((l) => l.conversation_id)).toEqual(["cv_a", "cv_b"]);
@@ -306,8 +306,8 @@ test("worker maintenance pass writes a maintenance.done event with the counts", 
   w.store.insert(input("Due", "now", { valid_from: YESTERDAY }), null, "scheduled");
   const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1_000_000 });
   await loop.stop();
-  expect(events).toEqual([{ kind: "maintenance", code: "maintenance.done", json: { promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 } }]);
-  expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0 }); // the stderr line stays
+  expect(events).toEqual([{ kind: "maintenance", code: "maintenance.done", json: { promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0, embedded: 0 } }]);
+  expect(w.logs.find((l) => "savedFromSchedule" in l)).toEqual({ promoted: 0, savedFromSchedule: 1, expired: 0, failed: 0, embedded: 0 }); // the stderr line stays
 });
 
 test("maintain writes audit source maintenance and the promotion's save decision with source maintenance", async () => {
@@ -390,4 +390,127 @@ test("memory.skip_projects: a test project's conversation is never picked, refle
   expect(saved).toMatchObject({ title: "About cv_real", source_conversation_id: "cv_real" });
   w.store.remove(saved!.id, "cli", "cli");
   expect(w.store.list({ project: "shop" })).toEqual([]);
+});
+
+describe("maintenance re-embeds memories saved without a vector", () => {
+  const embedding = (db: DatabaseSync, id: string) => (db.prepare("select embedding from memories where id = ?").get(id) as { embedding: Uint8Array | null }).embedding;
+  const embedder = (fail: (text: string) => boolean = () => false) => {
+    const seen: string[] = [];
+    const embedOf = async (text: string) => {
+      seen.push(text);
+      if (fail(text)) throw new Error("embedding provider down");
+      return new Float32Array([1, 0]);
+    };
+    return { seen, embedOf };
+  };
+  test("maintain embeds visible rows with no vector, at most 20 per pass", async () => {
+    const db = openDb(":memory:");
+    const store = new MemoryStore(db, (t) => t, () => NOW);
+    const rows = Array.from({ length: 25 }, (_, i) => store.insert(input(`Fact ${i}`, `value ${i}`, { valid_from: i === 0 ? "2026-12-01" : YESTERDAY }), null, i === 0 ? "scheduled" : "active"));
+    const e = embedder();
+    const m = await maintain(db, { ...silentSave(), embedOf: e.embedOf }, TODAY, () => {});
+    expect(m.embedded).toBe(20);
+    expect(rows.filter((r) => embedding(db, r.id) === null)).toHaveLength(5);
+    expect((await maintain(db, { ...silentSave(), embedOf: e.embedOf }, TODAY, () => {})).embedded).toBe(5);
+    expect(rows.filter((r) => embedding(db, r.id) === null)).toHaveLength(0);
+    // after both passes (ids order rows of one created_at, so row 0 may fall in either): a scheduled row is visible too; the text is the save's
+    expect(e.seen).toContain("Fact 0\nvalue 0");
+    expect(store.audit(rows[0]!.id).at(-1)).toMatchObject({ action: "embed" });
+  });
+  test("a failed re-embed leaves the row for the next pass", async () => {
+    const db = openDb(":memory:");
+    const store = new MemoryStore(db, (t) => t, () => NOW);
+    const [a, b, c] = ["Alpha", "Beta", "Gamma"].map((t) => store.insert(input(t, `${t} value`), null));
+    const m = await maintain(db, { ...silentSave(), embedOf: embedder((t) => t.startsWith("Beta")).embedOf }, TODAY, () => {});
+    expect(m.embedded).toBe(2);
+    expect([a, b, c].map((r) => embedding(db, r!.id) === null)).toEqual([false, true, false]);
+    expect((await maintain(db, { ...silentSave(), embedOf: embedder().embedOf }, TODAY, () => {})).embedded).toBe(1);
+    expect(embedding(db, b!.id)).not.toBeNull();
+  });
+  test("superseded rows are not re-embedded", async () => {
+    const db = openDb(":memory:");
+    const store = new MemoryStore(db, (t) => t, () => NOW);
+    const live = store.insert(input("Editor", "vim"), null);
+    const { superseded } = store.supersede(live.id, input("Editor", "helix"), null, "conflict");
+    const m = await maintain(db, { ...silentSave(), embedOf: embedder().embedOf }, TODAY, () => {});
+    expect(m.embedded).toBe(1);
+    expect(embedding(db, live.id)).not.toBeNull();
+    expect(embedding(db, superseded.id)).toBeNull();
+  });
+  test("a row deleted during its re-embed does not stop the pass", async () => {
+    const db = openDb(":memory:");
+    const store = new MemoryStore(db, (t) => t, () => NOW);
+    const [a, b, c] = ["Alpha", "Beta", "Gamma"].map((t) => store.insert(input(t, `${t} value`), null));
+    const embedOf = async (text: string) => {
+      if (text.startsWith("Beta")) store.remove(b!.id, "deleted while its embedding call ran");
+      return new Float32Array([1, 0]);
+    };
+    const m = await maintain(db, { ...silentSave(), embedOf }, TODAY, () => {});
+    expect(m.embedded).toBe(2);
+    expect(store.get(b!.id)).toBeUndefined();
+    expect([a, c].map((r) => embedding(db, r!.id) === null)).toEqual([false, false]);
+  });
+});
+
+describe("sensor alerts after maintenance (memory Stage 1c)", () => {
+  /** Five client chat requests with no turn and ten embedding calls, five ok, in the hour before NOW: both alerts open. */
+  const seedAlerts = (db: DatabaseSync) => {
+    const at = new Date(Date.parse(NOW) - 3_600_000).toISOString();
+    db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_s', 'cv_s', 'other', ?, ?)").run(at, at);
+    const req = db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms)
+      values (?, 'cv_s', ?, ?, ?, ?, ?, 'm', 'm', 'p', 0, 1)`);
+    const meta = db.prepare("insert into request_meta(request_id, run_id, ok, provider_kind) values (?, 'run', ?, 'openai')");
+    for (let i = 1; i <= 5; i++) req.run(`req_c${i}`, i, at, "messages", "client", null);
+    for (let i = 1; i <= 10; i++) {
+      req.run(`req_e${i}`, 10 + i, at, "embeddings", "commons", "embedding");
+      meta.run(`req_e${i}`, i <= 5 ? 1 : 0);
+    }
+  };
+  const sensorLines = (logs: Record<string, unknown>[]) => logs.filter((l) => String(l.code).startsWith("sensor."));
+
+  test("the maintenance pass logs and records each open alert", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = openDb(":memory:");
+      seedAlerts(db);
+      const w = worker(db);
+      const events: EventInput[] = [];
+      const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1e9, maintainMs: 3_600_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sensorLines(w.logs)).toEqual([]); // not at start: once 5 minutes after it
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(sensorLines(w.logs)).toEqual([
+        { code: "sensor.no_turns", owner: "commons", retry: "never", message: expect.stringContaining("5 client chat requests") },
+        { code: "sensor.embed_failing", owner: "commons", retry: "never", message: expect.stringContaining("5 of 10") },
+      ]);
+      expect(events.filter((e) => e.kind === "sensor")).toEqual([
+        { kind: "sensor", code: "sensor.no_turns", message: expect.any(String) },
+        { kind: "sensor", code: "sensor.embed_failing", message: expect.any(String) },
+      ]);
+      await vi.advanceTimersByTimeAsync(3_600_000); // the hourly maintenance pass: after maintain, again
+      expect(sensorLines(w.logs)).toHaveLength(4);
+      expect(events.filter((e) => e.kind === "sensor")).toHaveLength(4);
+      expect(events.at(-1)).toMatchObject({ kind: "sensor" }); // the sensors run after the pass's maintenance.done
+      await loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("no alert, no line", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = openDb(":memory:");
+      const w = worker(db);
+      const events: EventInput[] = [];
+      const loop = startWorker({ ...w.deps, event: (e) => events.push(e) }, { pollMs: 1e9, maintainMs: 3_600_000 });
+      await vi.advanceTimersByTimeAsync(3_601_000);
+      expect(sensorLines(w.logs)).toEqual([]);
+      expect(events.filter((e) => e.kind === "sensor")).toEqual([]);
+      expect(events.filter((e) => e.kind === "maintenance")).toHaveLength(2); // both passes ran
+      await loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -94,7 +94,7 @@ test("every §9.2 route answers on a seeded db; unknown route 404", async () => 
   expect(settings.config.providers.anthropic).toEqual({ kind: "anthropic", url: expect.any(String), key: true }); // presence only
   expect(JSON.stringify(settings)).not.toContain("sk-ant-fake1");
   const metrics = (await c.api("/metrics?range=30d")).body;
-  expect(Object.keys(metrics.metrics)).toHaveLength(53);
+  expect(Object.keys(metrics.metrics)).toHaveLength(58); // 53 + memory Stage 1's five sensors
   expect(metrics.metrics.agent_spend_usd.value).toBeGreaterThan(0);
   expect(Object.keys((await c.api("/metrics?names=error_rate&group=profile&range=30d")).body.metrics.error_rate.groups)).toEqual(expect.arrayContaining(["agent", "librechat", "openwebui"]));
   const inbox = (await c.api("/inbox")).body;
@@ -588,4 +588,19 @@ test("GET /routing has jev null without judgments and the summary with them; no 
   const leaves = JSON.stringify(jev).match(/"[^"]*"/g)!.map((s) => s.slice(1, -1));
   const known = new Set([...Object.keys(jev), "deep", "family", "rung", "n", "bind", "2", JEV_PROMPT_VERSION]);
   expect(leaves.filter((s) => !known.has(s))).toEqual([]);
+});
+
+test("GET /sensors returns today and alerts", async () => {
+  const c = await start({ seeded: false });
+  const empty = (await c.api("/sensors")).body;
+  expect(empty).toEqual({ today: { turns_detected: 0, reflections_run: 0, candidates_extracted: 0, candidates_admitted: 0, embed_success_rate: null }, alerts: [] });
+  // five client chat requests in the last hour and no turn: the no_turns alert (memory Stage 1c)
+  const at = new Date(Date.now() - 3_600_000).toISOString();
+  c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_sensor', 'cv_sensor', 'other', ?, ?)").run(at, at);
+  for (let seq = 1; seq <= 5; seq++)
+    c.db.prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, purpose, requested_model, served_model, served_provider, stream, duration_ms)
+      values (?, 'cv_sensor', ?, ?, 'messages', 'client', null, 'm', 'm', 'p', 0, 1)`).run(`req_sensor_${seq}`, seq, at);
+  const body = (await c.api("/sensors")).body;
+  expect(body.alerts).toEqual([{ code: "sensor.no_turns", message: expect.any(String) }]);
+  expect(Object.keys(body.today).sort()).toEqual(["candidates_admitted", "candidates_extracted", "embed_success_rate", "reflections_run", "turns_detected"]);
 });

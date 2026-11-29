@@ -293,9 +293,9 @@ async function ladder(draw: number, routing: Config["routing"] = LADDER, models:
   return { c, chat, served, rows, classifierCalls, signals, close: async () => { spy.mockRestore(); await c.close(); } };
 }
 
-test("rungOf: 1-2 → 1, 3-4 → 2, 5 → 3; deep → 3; low or missing confidence → +1, capped at 3", () => {
+test("rungOf: 1-2 → 1, 3-4 → 2, 5 → 3 for every family (deep too); low or missing confidence → +1, capped at 3", () => {
   expect([1, 2, 3, 4, 5].map((s) => rungOf("chat", s, 0.9, 0.7))).toEqual([1, 1, 2, 2, 3]);
-  expect([1, 5].map((s) => rungOf("deep", s, 0.9, 0.7))).toEqual([3, 3]);
+  expect([1, 4, 5].map((s) => rungOf("deep", s, 0.9, 0.7))).toEqual([1, 2, 3]);
   expect([1, 3, 5].map((s) => rungOf("code", s, 0.5, 0.7))).toEqual([2, 3, 3]);
   expect(rungOf("chat", 1, null, 0.7)).toBe(2);
   expect(rungOf("chat", 1, 0.7, 0.7)).toBe(1);
@@ -344,11 +344,11 @@ test("ladder: the low-confidence reason only when the bump raised the rung", asy
   }
 });
 
-test("ladder: deep always rung 3", async () => {
+test("ladder: deep follows its score; with only a rung-3 deep model, score 1 steps up to it", async () => {
   const t = await ladder(0);
   try {
     await t.chat([u("@deep/1/0.9 think")]);
-    expect(t.rows().map((r) => [r.model, r.family, r.score, r.rung, r.pick, r.tier])).toEqual([["d1", "deep", 1, 3, "only", "deep"]]);
+    expect(t.rows().map((r) => [r.model, r.family, r.score, r.rung, r.pick, r.tier])).toEqual([["d1", "deep", 1, 3, "stepped_up", "deep"]]);
   } finally {
     await t.close();
   }

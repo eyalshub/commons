@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { applyContext, contextQuery, itemBytes, previewSearch, renderBlock, REQUEST_EMBED_MS, requestEmbedOf, turnKey, withBlock, type ContextDeps, type ContextResult } from "../src/context.ts";
 import { createServer } from "node:http";
@@ -14,7 +14,7 @@ import { openDb } from "../src/db.ts";
 import type { TypedError } from "../src/record.ts";
 import type { EmbedOf, MemoryHit } from "../src/memory/search.ts";
 import { MemoryStore, UNASSIGNED, type MemoryInput } from "../src/memory/store.ts";
-import type { Delta } from "../src/turns.ts";
+import { deltaOf, latestUserMessage, type Delta } from "../src/turns.ts";
 import { redactSecrets } from "../src/redact.ts";
 
 type Obj = Record<string, any>;
@@ -40,8 +40,11 @@ const hit = (over: Partial<MemoryHit>): MemoryHit => ({
 const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
 const userText = (text: string): Delta => ({ kind: "user_text", text });
 const blocksOf = (db: DatabaseSync) => db.prepare("select * from context_blocks").all() as Obj[];
-const call = async (deps: ContextDeps, body: Obj, delta: Delta, over: Obj = {}) =>
-  (await applyContext(deps, { body, format: "anthropic", conversationId: CONV, project: "p1", delta, endpoint: "messages", ...over })) as Omit<ContextResult, "body"> & { body: Obj };
+/** A hand-built user_text delta gets the user pair deltaOf would attach (memory Stage 1); other deltas go as given. */
+const call = async (deps: ContextDeps, body: Obj, delta: Delta, over: Obj = {}) => {
+  const d = delta.kind === "user_text" && delta.user === undefined ? { ...delta, user: latestUserMessage(body.messages ?? [], "anthropic") } : delta;
+  return (await applyContext(deps, { body, format: "anthropic", conversationId: CONV, project: "p1", delta: d, endpoint: "messages", ...over })) as Omit<ContextResult, "body"> & { body: Obj };
+};
 
 test("renderBlock: kind, since date, recorded_by when present, (from date) for scheduled, XML-escaped content, 300-char cut before escaping", () => {
   const block = renderBlock(
@@ -228,19 +231,19 @@ test("a repeated person text never gains a block late: turn A timed out, turn B 
   expect(JSON.stringify(c.body.messages[2])).toBe(JSON.stringify(user("yes")));
 });
 
-test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with a 300 ms budget gets keyword hits, status ok, block injected", async () => {
+test("embedOf = embed(…, { timeoutMs: REQUEST_EMBED_MS }) against a provider that never answers: applyContext with the 1,800 ms budget gets keyword hits, status ok, block injected", async () => {
   const hang = createServer(() => {}); // never answers
   await new Promise<void>((r) => hang.listen(0, "127.0.0.1", r));
   try {
     const url = `http://127.0.0.1:${(hang.address() as AddressInfo).port}/v1`;
     const catalog = new Catalog({ providers: { slow: { kind: "openai", key: "k", url } }, models: [], aliases: {}, defaults: {} } as unknown as Config);
-    const { deps, store, db, logs } = setup();
+    const { deps, store, db, logs } = setup(null, { timeoutMs: 1800 }); // serve's budget (memory Stage 1b)
     const records = new RecordStore(db, { trajectoriesDir: join(mkdtempSync(join(tmpdir(), "commons-ctx-")), "t"), storeBodies: "full", maskSecrets: true, ownSecrets: [] });
     const own = { catalog, store: records, conversationId: COMMONS_CONVERSATION, log: deps.log };
     deps.embedOf = requestEmbedOf(own, { provider: "slow", model: "emb" });
     const a = store.insert(mem("Deploy window", "deploy on monday"), null);
     const r = await call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
-    expect(REQUEST_EMBED_MS).toBe(200);
+    expect(REQUEST_EMBED_MS).toBe(1500);
     expect(r).toMatchObject({ status: "ok", header: "memory=1; status=ok", items: [a.id] });
     expect(JSON.stringify(r.body.messages[0])).toContain("<commons_memory");
     expect(logs).toContainEqual(expect.objectContaining({ code: "commons.embed_failed" }));
@@ -467,4 +470,56 @@ test("itemBytes counts bytes, not characters: 400 Hebrew characters of items are
   expect(itemBytes(dated)).toBe(itemBytes(renderBlock(items, TODAY))); // the header counts 0
   expect(itemBytes(renderBlock([], TODAY, HEADER))).toBe(0);
   expect(itemBytes("")).toBe(0);
+});
+
+describe("the person's message wherever the client appends tool pairs", () => {
+  const skills = [
+    { role: "assistant", content: [{ type: "tool_use", id: "toolu_s", name: "list_available_skills", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_s", content: "[]" }] },
+  ];
+  test("injects into the user message before a Skills pair", async () => {
+    const { deps, store } = setup();
+    store.insert(mem("Deploy window", "deploy on monday"), null);
+    const body = { tools: TOOLS, messages: [user("when do we deploy?"), ...skills] };
+    const r = await call(deps, body, deltaOf(body, "anthropic"));
+    expect(r.status).toBe("ok");
+    expect(r.body.messages[0].content.at(-1).text).toContain("Deploy window: deploy on monday");
+    expect(JSON.stringify(r.body.messages.slice(1))).toBe(JSON.stringify(skills));
+  });
+  test("retrieves once per turn across tool-loop steps", async () => {
+    const calls: string[] = [];
+    const { deps, store } = setup(async (t) => (calls.push(t), null));
+    store.insert(mem("Deploy window", "deploy on monday"), null);
+    const one = { tools: TOOLS, messages: [user("when do we deploy?"), ...skills] };
+    const first = await call(deps, one, deltaOf(one, "anthropic"));
+    const step = { role: "assistant", content: [{ type: "tool_use", id: "toolu_2", name: "Bash", input: {} }] };
+    const two = { tools: TOOLS, messages: [...one.messages, step, { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_2", content: "ok" }] }] };
+    const again = await call(deps, two, deltaOf(two, "anthropic"));
+    expect(first.status).toBe("ok");
+    expect(again.status).toBe("cached");
+    expect(JSON.stringify(again.body.messages[0])).toBe(JSON.stringify(first.body.messages[0]));
+    expect(calls).toHaveLength(1);
+  });
+});
+
+test("an embedder answering in 700 ms is used", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    // an embedder that keeps the request-path deadline as embed() does: null when REQUEST_EMBED_MS passes first
+    const embedOf: EmbedOf = (text) => new Promise((resolve) => {
+      const answer = setTimeout(() => resolve(text === "when do we deploy?" ? new Float32Array([1, 0]) : null), 700);
+      setTimeout(() => (clearTimeout(answer), resolve(null)), REQUEST_EMBED_MS);
+    });
+    const { deps, store } = setup(embedOf, { timeoutMs: 1800 });
+    const a = store.insert(mem("Deploy window", "deploy on monday"), new Float32Array([1, 0]));
+    const pending = call(deps, { tools: TOOLS, messages: [user("when do we deploy?")] }, userText("when do we deploy?"));
+    await vi.advanceTimersByTimeAsync(700);
+    const r = await pending;
+    expect(r.status).toBe("ok");
+    expect(r.embedMs).toBeGreaterThanOrEqual(700);
+    expect(r.embedMs).toBeLessThan(800);
+    expect(r.candidates[0]).toMatchObject({ memoryId: a.id, cosine: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
 });

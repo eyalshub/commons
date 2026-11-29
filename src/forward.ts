@@ -53,6 +53,7 @@ export function prepareBody(req: UpstreamRequest, dropped?: string[]): Record<st
   if (kind === "openai" && out.stream === true) out.stream_options = { ...(out.stream_options as Obj), include_usage: true };
   if (url?.includes("openrouter.ai")) out.usage = { ...(out.usage as Obj), include: true };
   if (req.resolved.provider.session_user && req.session) out.user = req.session; // one OpenClaw session per chat; replaces a client-wide `user`
+  if (req.resolved.provider.strip_tools) stripTools(out); // a chat UI's tools would run on the host, outside the agent's sandbox (OpenClaw Stage 0b)
   // shortcut: OpenAI's gpt-6 family rejects max_tokens, and tools while reasoning is on (chat completions); widen the prefix when a new family does the same.
   // gpt-6.1-sol and gpt-6-astra also reject "none", so they cannot take tools here at all (2026-11-19): that needs /v1/responses.
   if (kind === "openai" && req.resolved.model.startsWith("gpt-6")) {
@@ -60,6 +61,21 @@ export function prepareBody(req: UpstreamRequest, dropped?: string[]): Record<st
     if (Array.isArray(out.tools) && out.tools.length && out.reasoning_effort === undefined) out.reasoning_effort = "none";
   }
   return out;
+}
+
+const TOOL_KEYS = ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"];
+
+/** OpenAI shape, on prepareBody's copy: no tool keys, no tool/function messages, assistant messages without tool calls; a new messages array. */
+function stripTools(out: Obj) {
+  for (const k of TOOL_KEYS) delete out[k];
+  if (!Array.isArray(out.messages)) return;
+  out.messages = (out.messages as Obj[]).flatMap((m) => {
+    if (m.role === "tool" || m.role === "function") return [];
+    if (m.role !== "assistant" || (m.tool_calls === undefined && m.function_call === undefined)) return [m];
+    const { tool_calls: _calls, function_call: _call, ...rest } = m;
+    const c = rest.content;
+    return (typeof c === "string" && c !== "") || (Array.isArray(c) && c.length) ? [rest] : [];
+  });
 }
 
 function upstreamUrl(req: UpstreamRequest): string {

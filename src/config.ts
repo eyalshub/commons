@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export type Tier = "fast" | "balanced" | "code" | "deep" | "long_context";
 export type Price = { in?: number; out?: number; cache_read?: number; cache_write?: number };
-export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[]; session_user?: boolean }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider. session_user: send the conversation as the OpenAI `user` (OpenClaw Stage B); default false
+export type Provider = { kind: "anthropic" | "openai"; key?: string; url?: string; discover?: boolean; block?: string[]; session_user?: boolean; strip_tools?: boolean }; // discover: fetch its model list (M6.5); default false. block: model-name prefixes refused on this provider. session_user: send the conversation as the OpenAI `user` (OpenClaw Stage B); default false. strip_tools: send no client tools or tool messages (OpenClaw Stage 0b); default false
 export type Family = "chat" | "code" | "deep";
 export type Rung = 1 | 2 | 3;
 export type ModelEntry = { name: string; provider: string; tier: Tier; price?: Price; family?: Family; rung?: Rung }; // family + rung: ladder candidates (routing ladder §5.2); both or it is never one
@@ -108,7 +108,7 @@ const schema = z
   .object({
     port: z.number().int().default(4000),
     data_dir: z.string().default("~/.commons"),
-    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false), block: z.array(z.string().min(1)).optional(), session_user: z.boolean().default(false) })),
+    providers: z.record(z.object({ kind: z.enum(KINDS), key: z.string().optional(), url: z.string().optional(), discover: z.boolean().default(false), block: z.array(z.string().min(1)).optional(), session_user: z.boolean().default(false), strip_tools: z.boolean().default(false) })),
     models: z
       .array(
         z.object({
@@ -349,7 +349,7 @@ providers:
   ${oa}openai:     { kind: openai,    key: $OPENAI_API_KEY }
   ${or}openrouter: { kind: openai,    key: $OPENROUTER_API_KEY, url: https://openrouter.ai/api/v1, discover: true }
   ollama:     { kind: openai,    url: http://localhost:11434/v1 }
-  # openclaw: { kind: openai, key: $OPENCLAW_GATEWAY_TOKEN, url: http://127.0.0.1:18789/v1, session_user: true }   # OpenClaw's gateway (deploy/agents/openclaw): one agent session per chat
+  # openclaw: { kind: openai, key: $OPENCLAW_GATEWAY_TOKEN, url: http://127.0.0.1:18789/v1, session_user: true, strip_tools: true }   # OpenClaw's gateway (deploy/agents/openclaw): one agent session per chat; the chat UI's tools never reach the agent
 
 models:
   ${an}- { name: claude-sonnet-5,    provider: anthropic,  tier: balanced, price: { in: 2,  out: 10, cache_read: 0.2, cache_write: 2.5 } }

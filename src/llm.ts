@@ -168,7 +168,9 @@ export async function send(
 /** One embedding from an OpenAI-compatible provider. Null on any failure (logged as commons.embed_failed); null without a call when the provider is not configured. */
 export async function embed(deps: OwnCallDeps, req: { provider: string; model: string; text: string; timeoutMs: number }): Promise<Float32Array | null> {
   const fail = (cause: TypedError) => {
-    deps.log({ code: "commons.embed_failed", owner: "commons", retry: cause.retry, message: `${req.provider}: ${cause.message ?? cause.code}` });
+    // `cause`: the failed call's code; the events row keeps it in json, and the embed_failing sensor names the most common one (memory Stage 1c)
+    const line = { code: "commons.embed_failed", owner: "commons" as const, retry: cause.retry, message: `${req.provider}: ${cause.message ?? cause.code}`, cause: cause.code };
+    deps.log(line);
     return null;
   };
   const provider = deps.catalog.provider(req.provider);
