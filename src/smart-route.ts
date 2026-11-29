@@ -137,9 +137,8 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
   return { resolved: target, switchedFrom: row.bound_model && row.bound_model !== target.model ? row.bound_model : null, tier: d.tier };
 }
 
-/** Routing ladder §5.3.2: deep → 3; else 1–2 → 1, 3–4 → 2, 5 → 3; then +1 (capped at 3) when confidence is missing or below `min`. */
-export function rungOf(family: Family, score: number, confidence: number | null, min: number): Rung {
-  if (family === "deep") return 3;
+/** Routing ladder §5.3.2, amended 2026-11-29 (deep follows its score too: "deep → 3" sent a complexity-4 comparison to the expensive pool): 1–2 → 1, 3–4 → 2, 5 → 3; then +1 (capped at 3) when confidence is missing or below `min`. */
+export function rungOf(_family: Family, score: number, confidence: number | null, min: number): Rung {
   const rung = score <= 2 ? 1 : score <= 4 ? 2 : 3;
   return (confidence === null || confidence < min ? Math.min(rung + 1, 3) : rung) as Rung;
 }
@@ -207,7 +206,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
   const { text: newest, hasDocument } = routeText(req.body);
   let at: Ladder & Pick<RouteDecision, "decidedBy" | "reason" | "confidence" | "classifierRequestId" | "classifierModel" | "classifierPrompt" | "score">;
   if (turn.capped()) {
-    at = { family: "chat", rung: 1, decidedBy: "cap", reason: `over daily_cap_usd ${routing.daily_cap_usd}`, score: null }; // never the rules' family: deep is rung 3 only
+    at = { family: "chat", rung: 1, decidedBy: "cap", reason: `over daily_cap_usd ${routing.daily_cap_usd}`, score: null }; // never the rules' family: their deep is rung 3
     const day = todayIn(config.timezone, new Date(now));
     if (deps.state.capDay !== day) {
       deps.state.capDay = day;
@@ -218,7 +217,7 @@ async function decideLadder(deps: SmartDeps, req: SmartReq, row: { bound_model: 
     if (c) {
       const min = routing.min_confidence ?? 0.7;
       const rung = rungOf(c.family, c.score, c.confidence, min);
-      const low = rung > rungOf(c.family, c.score, 1, min); // the confidence bump raised the rung (not at rung 3 already, not deep)
+      const low = rung > rungOf(c.family, c.score, 1, min); // the confidence bump raised the rung (not at rung 3 already)
       at = { family: c.family, rung, decidedBy: "model", reason: low ? `low confidence (${c.confidence ?? "none"}): ${c.reason}` : c.reason,
         confidence: c.confidence, score: c.score, classifierRequestId: c.requestId, classifierModel: routing.classifier ?? "deepseek/deepseek-v4-flash", classifierPrompt: LADDER_PROMPT_VERSION };
     } else {
