@@ -2,5 +2,25 @@
 use_default_settings: true
 server:
   limiter: false
+# Backup engines on, so one rate-limited engine does not empty the answer (brave, google cse and duckduckgo were suspended 2026-12-02).
+engines:
+  - { name: bing, disabled: false }
+  - { name: qwant, disabled: false }
+  - { name: startpage, disabled: false }
+  - { name: mojeek, disabled: false }
+  - { name: wikipedia, disabled: false }
+# A suspended engine comes back sooner (seconds): default is a day for CAPTCHA / denied.
 search:
   formats: [html, json]
+  suspended_times:
+    SearxEngineAccessDenied: 3600
+    SearxEngineCaptcha: 3600
+    SearxEngineTooManyRequests: 900
+    cf_SearxEngineCaptcha: 3600
+    cf_SearxEngineAccessDenied: 3600
+    recaptcha_SearxEngineCaptcha: 3600
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  pool_connections: 50
+  enable_http2: true

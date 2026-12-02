@@ -17,7 +17,7 @@ const markers = [
 const root = resolve(process.argv[2] ?? ".");
 const self = fileURLToPath(import.meta.url);
 // .commons/ is the gateway's runtime data (gitignored): recorded traffic may quote anything, and it is never committed.
-const skip = new Set(["node_modules", ".git", ".commons"]);
+const skip = new Set(["node_modules", ".git", ".commons", "__pycache__"]); // __pycache__: Python bytecode of the tool tests, regenerated and gitignored
 const hits = [];
 
 function walk(dir) {
@@ -25,7 +25,7 @@ function walk(dir) {
     if (skip.has(name)) continue;
     const path = join(dir, name);
     if (statSync(path).isDirectory()) { walk(path); continue; }
-    if (path === self) continue;
+    if (path === self || name.endsWith(".pyc")) continue;
     const lines = readFileSync(path, "utf8").split("\n");
     lines.forEach((line, i) => {
       if (markers.some((m) => m.test(line))) hits.push(`${relative(root, path)}:${i + 1}`);

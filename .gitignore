@@ -6,3 +6,6 @@ commons.yaml
 .env.*
 !.env.example
 deploy/chat-uis/.env
+
+__pycache__/
+*.pyc

@@ -5,7 +5,7 @@ Capabilities:
 - test_network:        probe whether local SearXNG and outbound endpoints are reachable
 - fetch_url:           fetch any page and return readable text (auto-falls back to Jina Reader on empty/SPA pages)
 - read_page_markdown:  read any page as clean Markdown via Jina Reader (r.jina.ai)
-- search_web:          search the web via local SearXNG first, falling back to DuckDuckGo HTML + query relaxation
+- web_search_local:    search the web via local SearXNG first, falling back to DuckDuckGo HTML + query relaxation
 - get_json:            call a JSON REST API and return parsed data
 
 Uses only the Python standard library (plus optional Pydantic for Open WebUI Valves).
@@ -116,6 +116,12 @@ def _normalize_url(raw_url: str) -> str:
 
 # in-memory: cooldown after DDG answers 202/403/429 (monotonic deadline)
 _DDG_COOLDOWN_UNTIL = [0.0]
+
+
+RATE_LIMIT_NOTE = (
+    "No results: the search engines are probably rate-limited (CAPTCHA / too many requests). "
+    "Do not retry the same or a similar search. Use fetch_url or read_page_markdown on a known URL instead."
+)
 
 
 class Tools:
@@ -400,16 +406,18 @@ class Tools:
             return res
         return self._ddg_query(query, max_results)
 
-    def search_web(self, query: str, max_results: int = 5) -> list[dict[str, str]]:
+    def web_search_local(
+        self, query: str, max_results: int = 5
+    ) -> list[dict[str, str]] | dict[str, Any]:
         """Search the web via local SearXNG first, falling back to DuckDuckGo HTML and query relaxation.
 
-        :param query: natural language search query
+        :param query: natural language search query (required)
         :param max_results: maximum number of results to return
-        :return: list of {"title", "url", "snippet"} dicts
+        :return: list of {"title", "url", "snippet"} dicts; {"results": [], "note": ...} when the engines gave nothing
         """
         q = (query or "").strip()
         if not q:
-            return []
+            return {"results": [], "note": "query is required"}
         results = self._search_once(q, max_results)
         if results:
             return results
@@ -418,8 +426,10 @@ class Tools:
         relaxed = re.sub(r"\bsite:([^\s]+)", r"\1", q)
         relaxed = relaxed.replace('"', "").strip()
         if relaxed and relaxed != q:
-            return self._search_once(relaxed, max_results)
-        return []
+            results = self._search_once(relaxed, max_results)
+            if results:
+                return results
+        return {"results": [], "note": RATE_LIMIT_NOTE}
 
     def get_json(self, url: str) -> dict[str, Any]:
         """Call a JSON REST API and return the parsed response data."""
