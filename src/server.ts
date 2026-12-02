@@ -398,8 +398,8 @@ export function createServer(deps: ServerDeps): Server {
       else res.end();
     });
   });
-  // keep idle sockets open longer than client pools reuse them (aiohttp, Open WebUI: 15 s); Node's 5 s default cut a reused socket ("Server disconnected")
-  server.keepAliveTimeout = 75_000;
-  server.headersTimeout = 76_000; // must stay above keepAliveTimeout
+  // keep idle sockets open longer than a heavy tool round (~5 min) and client pools reuse them (aiohttp, Open WebUI: 15 s); Node's 5 s default cut a reused socket ("Server disconnected")
+  server.keepAliveTimeout = 310_000;
+  server.headersTimeout = 315_000; // must stay above keepAliveTimeout
   return server;
 }
