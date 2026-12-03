@@ -91,7 +91,7 @@ Spec `docs/superpowers/specs/2026-11-26-jev-router-design.md` §3, §4, §7, §8
 
 ### 1. What it does
 
-`routing.jev` configures TypeSafe's Jev as the ladder's future first classifier. `src/jev.ts` builds the questions and the state, makes one never-throwing call, reads the answer and turns it into a rung. Schema 7 (provisional) stores every judgment in `route_judgments` and adds four nullable decision columns.
+`routing.jev` configures TypeSafe's Jev as the ladder's future first classifier. `src/jev.ts` builds the questions and the state, makes one never-throwing call, reads the answer and turns it into a rung. Schema 8 stores every judgment in `route_judgments` and adds four nullable decision columns.
 
 ### 2. What it exports, and who uses it
 
