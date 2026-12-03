@@ -1349,3 +1349,23 @@ test("an image over routing.daily_cap_usd is never swapped to a stronger tier's 
   await send({ role: "user", content: image });
   expect(c.mock.calls.map((x) => (x.body as Obj).model)).toEqual(["or-text"]);
 });
+
+test("guardToolContext warns in the last 3 rounds and explains the cut at the cap", async () => {
+  const { guardToolContext } = await import("../src/server.ts");
+  const turn = (n: number) => {
+    const messages: Record<string, unknown>[] = [{ role: "user", content: "go" }];
+    for (let i = 0; i < n; i++) {
+      messages.push({ role: "assistant", tool_calls: [{ id: `c${i}`, type: "function", function: { name: "t", arguments: "{}" } }] });
+      messages.push({ role: "tool", tool_call_id: `c${i}`, content: "r" });
+    }
+    return { messages, tools: [{}] } as Record<string, unknown>;
+  };
+  const last = (b: Record<string, unknown>) => String((b.messages as any[]).at(-1).content);
+  expect(last(guardToolContext(turn(2), "openai", 4000, 6))).toBe("r");
+  const warn = guardToolContext(turn(4), "openai", 4000, 6);
+  expect(last(warn)).toContain("2 tool round(s) left");
+  expect(warn.tools).toBeDefined();
+  const cut = guardToolContext(turn(6), "openai", 4000, 6);
+  expect(last(cut)).toContain("Tools are now disabled");
+  expect(cut.tools).toBeUndefined();
+});

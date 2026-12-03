@@ -18,7 +18,7 @@ type Out = { value: number | null; reason?: string; groups?: Record<string, numb
 type Def = { rows(db: DatabaseSync, w: Window, read: Read): Row[]; reduce(rows: Row[], ctx: { db: DatabaseSync; w: Window; read: Read; measure: Measure }): Out; warnDays?: number };
 /** The `measure` settings metrics read (M10.6 §3.3), passed like thresholds: `config.measure` from the API, the config defaults otherwise. */
 export type Measure = Pick<MeasureConfig, "tool_result_warn_chars" | "search_tools">;
-export const MEASURE_DEFAULTS: Measure = { tool_result_warn_chars: 30000, search_tools: ["search_web"] };
+export const MEASURE_DEFAULTS: Measure = { tool_result_warn_chars: 30000, search_tools: ["search_web", "web_search_local"] };
 /** A row source read through `read`: once per (source, window) for every metric of one call. */
 type Source<W, T> = (db: DatabaseSync, w: W, read: Read) => T;
 export type Read = <W extends { fromIso: string; toIso: string }, T>(f: Source<W, T>, w: W) => T;

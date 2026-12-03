@@ -113,7 +113,7 @@ const two = "providers: { anthropic: { kind: anthropic, key: $A }, oa: { kind: o
 
 test("memory defaults: enabled, quiet 15, judge and reflection model = first fast model, inject 5", () => {
   const c = loadConfig(write(two), { A: "k" });
-  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, inject_budget_bytes: 32768, skip_projects: [], withheld_tools: ["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle", "dish_lookup", "pantry_match", "cookbook_read"] });
+  expect(c.memory).toEqual({ enabled: true, quiet_minutes: 15, judge_model: "small", reflection_model: "small", max_memories_per_pass: 5, inject_limit: 5, inject_budget_bytes: 32768, skip_projects: [], withheld_tools: ["search_web", "web_search_local", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle", "dish_lookup", "pantry_match", "cookbook_read"] });
   const given = loadConfig(write(two + "memory: { judge_model: big }\n"), { A: "k" });
   expect(given.memory.judge_model).toBe("big");
   expect(given.memory.reflection_model).toBe("small");
@@ -205,7 +205,7 @@ test("listen_extra: a non-empty list is a ConfigError naming the field (a contai
 });
 
 test("config: memory.withheld_tools defaults to the twelve names; an empty list is accepted; a non-string entry is a ConfigError", () => {
-  expect(loadConfig(write(base), { A: "k" }).memory.withheld_tools).toEqual(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle", "dish_lookup", "pantry_match", "cookbook_read"]);
+  expect(loadConfig(write(base), { A: "k" }).memory.withheld_tools).toEqual(["search_web", "web_search_local", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle", "dish_lookup", "pantry_match", "cookbook_read"]);
   expect(loadConfig(write(base + "memory: { withheld_tools: [] }\n"), { A: "k" }).memory.withheld_tools).toEqual([]);
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(ConfigError);
   expect(() => loadConfig(write(base + "memory: { withheld_tools: [search_web, 3] }\n"), { A: "k" })).toThrow(/^memory\.withheld_tools\[1\]: /);
@@ -257,7 +257,7 @@ test("block: a catalog entry under a blocked prefix of its provider is a config 
 test("config: tools defaults; memory.withheld_tools default includes reach_read, reach_search, reach_subtitle; timeout_s 0 is a ConfigError", () => {
   const c = loadConfig(write(base), { A: "k" });
   expect(c.tools).toEqual({ reach: { enabled: false, command: "agent-reach", timeout_s: 60, max_chars: 20000, concurrency: 4 }, cookbook: { enabled: false, db: join(homedir(), "commons-data", "cookbook.db"), max_chars: 20000 } });
-  expect(c.memory.withheld_tools).toEqual(expect.arrayContaining(["search_web", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]));
+  expect(c.memory.withheld_tools).toEqual(expect.arrayContaining(["search_web", "web_search_local", "fetch_url", "web_search", "webSearch", "WebSearch", "WebFetch", "reach_read", "reach_search", "reach_subtitle"]));
   expect(loadConfig(write(base + "tools: { reach: { enabled: true, command: /opt/agent-reach } }\n"), { A: "k" }).tools.reach).toMatchObject({ enabled: true, command: "/opt/agent-reach", timeout_s: 60 });
   for (const bad of ["timeout_s: 0", "max_chars: 50", "concurrency: 0", "concurrency: 33", "command: ''"]) {
     const file = write(`${base}tools: { reach: { ${bad} } }\n`);
@@ -275,7 +275,7 @@ test("config backup: off by default, keep 7; ~ in dir is the home folder (M10.5 
 test("measure: defaults", () => {
   const file = write(base);
   expect(loadConfig(file, { A: "k" }).measure).toEqual({
-    tool_result_warn_chars: 30000, search_tools: ["search_web"], baselines_dir: join(dirname(file), "docs/notes/baselines"), review_model: null, review_max_chars: 12000,
+    tool_result_warn_chars: 30000, search_tools: ["search_web", "web_search_local"], baselines_dir: join(dirname(file), "docs/notes/baselines"), review_model: null, review_max_chars: 12000,
   });
 });
 

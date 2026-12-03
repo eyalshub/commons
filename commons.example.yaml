@@ -33,7 +33,7 @@ memory:
   max_memories_per_pass: 5
   inject_limit: 5
   inject_budget_bytes: 32768   # bytes of memory items across one conversation; a turn over it gets no new memories
-  withheld_tools: [search_web, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle, dish_lookup, pantry_match, cookbook_read]   # results reflection never reads; exact names; [] to turn off
+  withheld_tools: [search_web, web_search_local, fetch_url, web_search, webSearch, WebSearch, WebFetch, reach_read, reach_search, reach_subtitle, dish_lookup, pantry_match, cookbook_read]   # results reflection never reads; exact names; [] to turn off
   skip_projects: []            # projects never reflected (smokes, tests), e.g. [model-trial]
 
 spend:                    # USD per local day over every request except dashboard actions
@@ -46,7 +46,7 @@ backup:
 
 measure:
   tool_result_warn_chars: 30000   # a tool result longer than this is flagged on the Tools page and in the Inbox
-  search_tools: [search_web]      # tool names counted as searches per turn
+  search_tools: [search_web, web_search_local]      # tool names counted as searches per turn
   baselines_dir: docs/notes/baselines   # where commons baseline writes its snapshot files; relative to this file
   # review_model: claude-sonnet-5       # catalog model for the optional paid benchmark review; off while unset
   review_max_chars: 12000
@@ -63,6 +63,8 @@ routing:
   classifier_max_chars: 4000
   # baseline: z-ai/glm-5.3    # savings are measured against this model; default: what commons-auto's pick resolves to
   # read_agent: openclaw/read   # commons-auto sends a message tagged @read (or naming /projects/) to OpenClaw's read agent; never the write agent
+  max_tool_rounds: 6            # circuit breaker: max tool rounds per turn before forcing final synthesis
+  tool_result_max_chars: 4000   # trims oversized tool results in the active turn without breaking prompt cache
   daily_cap_usd: null     # USD a day; over it new routed chats bind fast (nothing is blocked)
   min_confidence: 0.7     # a "fast" answer below this confidence binds balanced instead
   signals: true           # a regenerate or "that's wrong" turn upgrades the chat once
