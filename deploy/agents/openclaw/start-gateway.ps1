@@ -16,6 +16,10 @@
 param([switch] $Detached)
 $ErrorActionPreference = 'Stop'
 
+# Warn only: under ~1.2 GB free the gateway pages, starts slowly and runs can outlast Open WebUI's wait (README "Memory").
+$freeMB = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+if ($freeMB -lt 1200) { Write-Host "WARN low-memory: $freeMB MB free RAM, want 1200+ (close what you are not using)" }
+
 if ($Detached) {
     # With the logon task registered, a second watcher would fight it over the port: restart through the task instead
     $task = 'OpenClaw gateway'

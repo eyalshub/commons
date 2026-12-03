@@ -60,7 +60,7 @@
   },
   "skills": { "allowBundled": [] },
   "memory": { "search": { "enabled": false, "rememberAcrossConversations": false } },
-  "plugins": { "entries": { "memory-core": { "config": { "dreaming": { "enabled": false } } } } },
+  "plugins": { "allow": ["memory-core"], "entries": { "memory-core": { "config": { "dreaming": { "enabled": false } } } } },
   "tools": {
     "allow": ["group:fs", "group:runtime"],
     "deny": ["group:ui", "group:automation", "group:messaging", "group:web", "group:plugins", "group:sessions"],

@@ -14,7 +14,9 @@
                            '<that path, forward slashes>:/projects:ro' on an agent entry, the only place
                            dangerouslyAllowExternalBindSources may be set
     5   gateway            mode local, loopback + token, no MCP servers, group:plugins denied, no skills,
-                           dreaming off, gateway status reachable
+                           dreaming off, plugins.allow set, gateway status reachable
+
+  Not a check: a WARN line when the machine has under 1.2 GB free RAM (a run then pages and can take minutes).
     6   tests-in-sandbox   only with -Tests: npm test, typecheck and check pass in the clone, in the proxy container
                            (about 15 minutes over the Windows bind mount; it proves the agent can work, not safety)
     7   hardening          docker inspect of the live container: caps (none added, not privileged), no host namespaces
@@ -266,6 +268,8 @@ function Test-Gateway {
     if (-not ($Live.agents.defaults.PSObject.Properties.Name -contains 'skills' -and @($Live.agents.defaults.skills).Count -eq 0)) { $problems += 'agents.defaults.skills is not []' }
     # Dreaming is a scheduled background model run (03:00 by default): it spends without anyone asking.
     if ($Live.plugins.entries.'memory-core'.config.dreaming.enabled -ne $false) { $problems += 'dreaming is not off' }
+    # Without an allowlist all 14 default-on bundled plugins load (~1.6 GB with their workers on an 8 GB machine, 2026-11-29).
+    if (@($Live.plugins.allow).Count -eq 0) { $problems += 'plugins.allow is empty (every default-on bundled plugin loads)' }
     $status = (Invoke-Quiet 'openclaw' @('gateway', 'status', '--json')) -join ' '
     if ($LASTEXITCODE -ne 0) { $problems += 'openclaw gateway status failed (is the gateway running?)' }
     elseif ($status -notmatch '127\.0\.0\.1|loopback|localhost') { $problems += 'gateway status does not report a loopback address' }
@@ -330,6 +334,9 @@ Test-InSandbox
 Test-Hardening
 
 $failed = @($Results | Where-Object { -not $_.Ok })
+# 2026-11-29: at ~0.5 GB free the gateway froze for over a minute mid-run and Open WebUI gave up (README "Memory").
+$freeMB = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+if ($freeMB -lt 1200) { Write-Host "WARN low-memory: $freeMB MB free RAM, want 1200+; agent runs will page and may time out" }
 Write-Host ''
 if ($failed.Count -gt 0) { Write-Host "$($failed.Count) of $($Results.Count) checks failed."; exit 1 }
 Write-Host "All $($Results.Count) checks passed.$(if (-not $Tests) { ' (check 6 not run: -Tests)' })"

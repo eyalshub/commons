@@ -34,6 +34,7 @@ host (Windows)                                  Docker sandbox (one per agent)
 | `dangerouslyAllowExternalBindSources: true` (read only) | OpenClaw refuses a bind outside the agent's workspace without it. It relaxes only that allowed-roots check; OpenClaw's deny list for credential and system paths stays on. The user's decision (Stage B spec §3). OpenClaw takes no `${NAME}` in a bind, so the live config holds the full path (`REPLACE_WITH_MYPROJECTS_PATH` in the template). |
 | `skills.allowBundled: []`, `agents.defaults.skills: []` | OpenClaw ships ~50 bundled skills, **on by default** (1Password, email, Spotify…). Both keys together: none loaded, none shown to the agent (C3). |
 | `plugins.entries.memory-core…dreaming.enabled: false`, `compaction.memoryFlush.enabled: false`, `memory.search.enabled: false`, `rememberAcrossConversations: false` | Dreaming is a model run on a 03:00 schedule, and the memory flush a silent model turn: spend nobody asked for. Memory search would need an OpenAI key. The agent remembers through the repo, and memory across conversations is what Commons is for: a second store inside OpenClaw would duplicate it. |
+| `plugins.allow: ["memory-core"]` | Without an allowlist the gateway loads all 14 default-on bundled plugins (browser, canvas, cua-computer, geolocation, talk-voice, the anthropic/ollama/openai/xai providers…), none of which the agents use: the `commons` provider's `openai-completions` transport is core. `memory-core` is kept only because the memory slot loads it anyway and holds the dreaming switch. See "Memory" below. |
 | `group:sessions` denied, `tools.sessions.visibility: self`, `gateway.cliAgents.enabled: false` | The gateway runs on the host and lists the host's Claude Code sessions (`~/.claude`) in its UI. The agent gets no session tools, and would see only its own session if one slipped through. Tested 2026-11-24: asked to list and quote any Claude Code session, the agent found only the repo's synthetic test fixtures. The UI still lists them, to you only. |
 | `tools.allow` / `tools.deny` | File tools and exec only. Browser, cron, messaging, web and plugins are denied; deny always wins. |
 | `tools.elevated.enabled: false` | There is no way to run a command outside the sandbox. |
@@ -48,6 +49,18 @@ Not set, on purpose: no `mcp` block (MCP servers may run in the gateway process 
 - Spend is bounded on the agent side: the cheap model, `maxTokens`, the 30 minute timeout and one run at a time.
 - Behind that sits the global `spend.hard_usd` in `commons.yaml`, which is shared with Open WebUI. A looping agent could use up the day's limit for both.
 - OpenClaw has no turn or spend limit, so watch project `openclaw` on the dashboard. A per-agent cap in Commons waits for that data.
+
+## Memory
+
+This machine has 8 GB of RAM. On 2026-11-29 its processes had committed 19.6 GB (limit 21.7 GB): Docker's WSL VM 3.9 GB, VS Code 2.0, Chrome 1.9, the OpenClaw gateway 1.6 (main heap ~274 MB plus 17 workers ~636 MB), Claude Code 0.6, MCP servers 0.45, Copilot 0.4, Hermes 0.3, UiPath 0.3. With ~0.5 GB free the machine paged 10–15 k pages/s, the gateway logged `process was frozen ~67743ms` mid-run, a `@read` that took ~1.5 min in the morning took 3–6 min, Open WebUI disconnected, the cancelled run left its session `cleanup_pending`, and every later message in that chat was blocked (`stuck session`) until a reboot. A fresh `Reply with: ok` still answered in 28 s.
+
+What guards it:
+- `plugins.allow` (config table above), applied by hot reload, no restart needed.
+- `check.ps1` and `start-gateway.ps1` print `WARN low-memory` under 1.2 GB free. A warning, not a check: free RAM moves by the minute.
+- Never keep a `tail -f` (or anything) open on `gateway.log` across a restart: on 2026-11-29 the watcher exited with 0x1 while a Git-Bash `tail -F` was open on it and started once that was stopped (most likely cause, not proven), and the gateway stayed down ~50 min (task state `Ready`).
+- Send one message and wait: a second message to the same chat while a run is going comes back empty.
+
+Open: a WSL memory cap (`.wslconfig`), and Commons not cancelling an `openclaw` run when Open WebUI disconnects.
 
 ## Never on the host
 
@@ -94,7 +107,7 @@ The sandbox has 2 GB (`memory: 2g`), and the full suite needs 3 GB and is 6x slo
 | 3a | `no-escape-proxy` | The probes fail in a container this script starts with the sandbox flags. A proxy: it proves the image and flags, not OpenClaw |
 | 3b | `no-escape-live` | The same probes fail inside the container OpenClaw created (`docker ps --filter ancestor=commons-openclaw-sandbox:1`) |
 | 4 | `binds` | Every mount under `/workspace` comes from inside the workspace folder (OpenClaw adds `.agents`, `.openclaw` and the skills folders, these read-only), or is OpenClaw's own skills mirror in `~/.openclaw/sandbox/skills-workspaces`, read-only; `/agent` read-only; no `docker.binds` and no `dangerouslyAllowExternalBindSources` in the live config |
-| 5 | `gateway` | `mode: local`, loopback, token auth, no MCP servers, `group:plugins` denied, bundled skills off and none shown, dreaming off, `openclaw gateway status --json` reports loopback |
+| 5 | `gateway` | `mode: local`, loopback, token auth, no MCP servers, `group:plugins` denied, bundled skills off and none shown, dreaming off, `plugins.allow` not empty, `openclaw gateway status --json` reports loopback |
 | 6 | `tests-in-sandbox` | Only with `-Tests`. `npm test`, `npm run typecheck`, `npm run check` pass on a copy of the clone in `/tmp`, in the proxy container with 3 GB (under 2 GB Node's heap is too small for the suite) (re-run once on failure: `sse.test.ts` can fail under load). Over the bind mount the suite is 6× slower and `cli.test.ts` times out at random |
 | 7 | `hardening` | `docker inspect`: CapDrop ALL and no CapAdd, not privileged, no host pid/ipc/userns/uts, no devices, seccomp and apparmor not unconfined, read-only root, network none, no-new-privileges, PidsLimit ≤ 256, a memory limit, tmpfs on `/tmp` `/var/tmp` `/run`, not root |
 
