@@ -334,13 +334,13 @@ test("stream request answered with json: stream is false, body kept, no error", 
 
 // --- failures -----------------------------------------------------------------
 
-test("stream dies before usage: usage all null, stopReason 'aborted', error upstream.stream_closed owner provider retry unknown", async () => {
+test("stream dies mid-way: usage seen so far is kept (message_start's input), stopReason 'aborted', error upstream.stream_closed owner provider retry unknown", async () => {
   script = { contentType: "text/event-stream", frames: anthropicScript.slice(0, 4), dieAfterFrames: true };
   const s = sink();
   const cap = await forward(req({ body: { model: "x", stream: true, messages: [] } }), s);
   expect(s.text()).toBe(anthropicScript.slice(0, 4).join(""));
   expect(s.ended).toBe(true);
-  expect(cap.usage).toEqual(nullUsage);
+  expect(cap.usage).toEqual({ input: 10, output: 1, cache_read: 90, cache_write: 5 }); // billed by the provider though the stream was cut
   expect(cap.summary.stopReason).toBe("aborted");
   expect(cap.summary.text).toBe("Hello");
   expect(cap.error).toEqual({ code: "upstream.stream_closed", owner: "provider", retry: "unknown" });
@@ -386,7 +386,7 @@ test("firstByteMs measured at the first upstream byte", async () => {
   expect(cap.usage).toEqual(nullUsage); // empty usage object fills nothing
 });
 
-test("client abort: signal aborts the upstream fetch; error client.aborted", async () => {
+test("client abort: signal aborts the upstream fetch; error client.aborted; usage seen before the abort is kept", async () => {
   script = { contentType: "text/event-stream", frames: anthropicScript.slice(0, 3), hang: true };
   const ac = new AbortController();
   const s = sink();
@@ -395,7 +395,7 @@ test("client abort: signal aborts the upstream fetch; error client.aborted", asy
   const cap: Captured = await forward(req({ body: { model: "x", stream: true, messages: [] }, signal: ac.signal }), s);
   expect(cap.error).toEqual({ code: "client.aborted", owner: "client", retry: "never" });
   expect(cap.summary.stopReason).toBe("aborted");
-  expect(cap.usage).toEqual(nullUsage);
+  expect(cap.usage).toEqual({ input: 10, output: 1, cache_read: 90, cache_write: 5 }); // message_start arrived before the abort
   expect(s.ended).toBe(true);
 
   // already aborted before the call: nothing is sent upstream
@@ -652,6 +652,29 @@ test("refused connection then 200: attempts [{ reason unreachable, status null }
   expect(cap.error).toBeNull();
   expect(cap.servedModel).toBe("fallback-model");
   expect(cap.attempts).toEqual([{ model: "served-model", provider: "anthropic", reason: "unreachable", status: null, retryAfter: null, ms: expect.any(Number) }]);
+});
+
+test("stream with no headers within headersTimeoutMs: aborted as upstream.unreachable, 502; with a fallback set, the fallback answers", async () => {
+  fresh();
+  script = { contentType: "text/event-stream", frames: anthropicScript, delayMs: 400 };
+  const s = sink();
+  const cap = await forward(req({ body: { model: "x", stream: true, messages: [] }, headersTimeoutMs: 50 }), s);
+  expect(s.status).toBe(502);
+  expect(cap.error).toMatchObject({ code: "upstream.unreachable", owner: "provider", retry: "backoff", message: "no response headers within 0.05 s" });
+
+  fresh();
+  byModel = { "served-model": { contentType: "text/event-stream", frames: anthropicScript, delayMs: 400 }, "fallback-model": { contentType: "text/event-stream", frames: anthropicScript } };
+  const s2 = sink();
+  const cap2 = await forward(fallbackReq({ body: { model: "x", stream: true, messages: [] }, headersTimeoutMs: 50 }), s2);
+  expect(cap2.error).toBeNull();
+  expect(cap2.servedModel).toBe("fallback-model");
+  expect(cap2.attempts).toEqual([{ model: "served-model", provider: "anthropic", reason: "unreachable", status: null, retryAfter: null, ms: expect.any(Number) }]);
+
+  // a non-stream call is never timed out here: its headers wait for the whole answer
+  fresh();
+  script = { ...ok("slow but fine"), delayMs: 150 };
+  const cap3 = await forward(req({ headersTimeoutMs: 50 }), sink());
+  expect(cap3.error).toBeNull();
 });
 
 test("503 then 503: the client gets the second 503, attempts has one entry, no third call", async () => {

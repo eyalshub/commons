@@ -34,14 +34,16 @@ From `src/forward.ts`:
 Upstream URL: anthropic `${url ?? "https://api.anthropic.com"}/v1/messages` (`/count_tokens` appended for that endpoint); openai `${url ?? "https://api.openai.com/v1"}/chat/completions`.
 Outbound headers: `content-type` (default `application/json`), `accept` (default `*/*`), and for anthropic `anthropic-version` (default `2023-06-01`) and `anthropic-beta` when present; the key goes in `x-api-key` (anthropic) or `authorization: Bearer` (openai). Inbound `x-api-key` and `authorization` are not read at all, so they are never forwarded, stored or logged. The client sees upstream `content-type`, `retry-after`, `request-id` and `x-request-id` only.
 
-Error table (`error` on `Captured`; usage and cost are reset to null in every error case):
+Error table (`error` on `Captured`). Usage and cost keep whatever the response carried before the error (2026-12-03, finding 9: a cut Anthropic stream keeps `message_start`'s input and cache tokens, which the provider bills); an error status or a failed fetch carries none, so those stay null:
 
 | case | code | owner | retry | client gets |
 |---|---|---|---|---|
 | upstream status not 2xx | `upstream.http_<status>` (`status` set) | provider | 429 or 5xx → backoff, else never | status and body unchanged |
 | stream ended or socket died before its terminal frame | `upstream.stream_closed` | provider | unknown | the bytes that arrived |
 | client signal aborted (before or during) | `client.aborted` | client | never | whatever arrived; upstream fetch is aborted |
-| fetch itself failed (DNS, refused), or the socket died mid-body on the non-SSE path | `upstream.unreachable` (`message` set) | provider | backoff | 502 with `{ type: "error", error: { type, message } }`; or the status and bytes already sent |
+| fetch itself failed (DNS, refused), a stream request got no response headers within `HEADERS_TIMEOUT_MS` (60 s; `message` "no response headers within 60 s"), or the socket died mid-body on the non-SSE path | `upstream.unreachable` (`message` set) | provider | backoff | 502 with `{ type: "error", error: { type, message } }`; or the status and bytes already sent |
+
+Headers timeout (2026-12-03, finding 10): only for `stream: true` requests, timed from the call to the response headers and cleared once they arrive, so a long stream is never cut. `UpstreamRequest.headersTimeoutMs?` overrides it (tests). A hung provider is then a fallback-class failure (`unreachable`) instead of waiting for undici's 300 s; a non-stream call is not timed here because its headers wait for the whole answer. Tests: `forward.test.ts` "stream with no headers within headersTimeoutMs ...", "stream dies mid-way ...", "client abort ..."; `server.test.ts` "client disconnect mid-stream ...".
 
 Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. `stopReason` is `aborted` for `client.aborted` and `upstream.stream_closed`; for a 4xx/5xx it stays `null` (nothing was aborted; the request never ran).
 

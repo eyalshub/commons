@@ -158,7 +158,7 @@ test("upstream 500 passes through and is recorded as upstream.http_500 with no t
   expect(c.logs).toEqual([expect.objectContaining({ code: "upstream.http_500" })]);
 });
 
-test("client disconnect mid-stream: row has client.aborted, stop_reason aborted, usage null", async () => {
+test("client disconnect mid-stream: row has client.aborted, stop_reason aborted, the usage message_start carried (billed though cut)", async () => {
   hold = () => new Promise(() => {}); // the upstream never finishes the stream
   const ac = new AbortController();
   const res = await fetch(`${c.base}/v1/messages`, { method: "POST", headers: JSON_HDR, body: JSON.stringify(body({ stream: true })), signal: ac.signal });
@@ -169,7 +169,7 @@ test("client disconnect mid-stream: row has client.aborted, stop_reason aborted,
   await vi.waitFor(() => expect(rows()).toHaveLength(1));
   const [row] = rows();
   expect(JSON.parse(row!.error_json)).toEqual({ code: "client.aborted", owner: "client", retry: "never" });
-  expect(row).toMatchObject({ stop_reason: "aborted", usage_input: null, usage_output: null, cache_read: null, cache_write: null, turn_id: null });
+  expect(row).toMatchObject({ stop_reason: "aborted", usage_input: 14, usage_output: 1, cache_read: 0, cache_write: 42, turn_id: null });
   await vi.waitFor(() => expect(c.mock.calls[0]!.aborted).toBe(true)); // the upstream fetch was aborted too
 });
 
@@ -584,6 +584,17 @@ test("require_token false: a Claude Code request with no token is served unchang
   expect(turns()).toHaveLength(1);
   expect(meta(c.db)[0]).toMatchObject({ profile: null, identity_source: plain.meta.identity_source, ui_memory: 0 });
   expect(c.db.prepare("select profile, first_text_hash, project_source from conversation_meta").all()).toEqual([{ profile: null, first_text_hash: null, project_source: "none" }]);
+});
+
+test("a request with an Origin header (a browser page) → 403 origin refusal, no upstream call, no row; /health still answers", async () => {
+  const res = await post("/v1/messages", JSON.stringify(body()), { "content-type": "text/plain", origin: "https://evil.example" });
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({ type: "error", error: { type: "origin", message: expect.any(String) } });
+  expect((await fetch(`${c.base}/v1/models`, { headers: { origin: "http://attacker.localhost" } })).status).toBe(403);
+  expect((await fetch(`${c.base}/health`, { headers: { origin: "https://evil.example" } })).status).toBe(200);
+  expect(c.mock.calls).toHaveLength(0);
+  expect(rows()).toHaveLength(0);
+  expect(c.events().map((e) => [e.kind, e.code])).toEqual([["refusal", "origin"], ["refusal", "origin"]]);
 });
 
 test("require_token true: unmatched → 401 in the client's format, auth event, no row; matched agent profile served", async () => {

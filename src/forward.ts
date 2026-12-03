@@ -17,7 +17,11 @@ export type UpstreamRequest = {
   endpoint?: "messages" | "count_tokens"; // anthropic only; default messages
   fallback?: Resolved; // M7: tried once when `resolved` fails before its first byte (429, 5xx, no connection); never after
   onAttempt?: (a: Attempt) => void; // M7: called as soon as the first attempt is classified as failed, before the fallback runs (the server cools the model here)
+  headersTimeoutMs?: number; // default HEADERS_TIMEOUT_MS; tests set it short
 };
+
+/** A stream request with no response headers by then is aborted as upstream.unreachable (a fallback-class failure). */
+export const HEADERS_TIMEOUT_MS = 60_000;
 
 export type Captured = {
   status: number;
@@ -216,8 +220,13 @@ async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack
   const head = (status: number, headers: Record<string, string>) => { headed = true; sink.writeHead(status, headers); };
   const fault = () => { cap.parseFault ??= { code: "commons.parse_failed", owner: "commons", retry: "never" }; };
   const aborted = (): TypedError | null => (req.signal.aborted ? { code: "client.aborted", owner: "client", retry: "never" } : null);
+  // a stream that sends no headers in time is a hung provider: abort it as unreachable, so the fallback runs. Not for non-stream calls,
+  // whose headers wait for the whole answer (a long reasoning reply is legitimately slow).
+  const hung = new AbortController();
+  const timer = stream ? setTimeout(() => hung.abort(), req.headersTimeoutMs ?? HEADERS_TIMEOUT_MS) : undefined;
   try {
-    const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: req.signal });
+    const res = await fetch(upstreamUrl(req), { method: "POST", headers: upstreamHeaders(req), body: JSON.stringify(prepareBody(req, cap.droppedFields)), signal: AbortSignal.any([req.signal, hung.signal]) })
+      .finally(() => clearTimeout(timer));
     cap.status = res.status;
     cap.retryAfter = res.headers.get("retry-after");
     if (mayFallBack && reasonOf(res.status, false) && !aborted()) {
@@ -277,18 +286,16 @@ async function attempt(req: UpstreamRequest, sink: Sink, t0: number, mayFallBack
     }
   } catch (e) {
     if (mayFallBack && cap.status === 0 && !aborted()) return failed(null, null); // the fetch itself threw: nothing was headed
-    cap.error = aborted() ?? { code: "upstream.unreachable", owner: "provider", retry: "backoff", message: e instanceof Error ? e.message : String(e) };
+    const message = hung.signal.aborted ? `no response headers within ${(req.headersTimeoutMs ?? HEADERS_TIMEOUT_MS) / 1000} s` : e instanceof Error ? e.message : String(e);
+    cap.error = aborted() ?? { code: "upstream.unreachable", owner: "provider", retry: "backoff", message };
     if (!headed && !aborted()) {
       if (cap.status === 0) cap.status = 502;
       head(502, { "content-type": "application/json" });
       sink.write(Buffer.from(JSON.stringify({ type: "error", error: { type: cap.error.code, message: cap.error.message } })));
     }
   }
-  if (cap.error) {
-    if (cap.error.code === "client.aborted" || cap.error.code === "upstream.stream_closed") cap.summary.stopReason = "aborted";
-    cap.usage = nullUsage();
-    cap.costUsd = null;
-  }
+  // usage and cost already seen stay: the provider bills the input of a stream that was cut (message_start carries it)
+  if (cap.error?.code === "client.aborted" || cap.error?.code === "upstream.stream_closed") cap.summary.stopReason = "aborted";
   sink.end();
   return cap;
 }

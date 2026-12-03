@@ -447,6 +447,14 @@ async function handle(
     res.writeHead(200, JSON_HDR);
     return void res.end('{"ok":true}');
   }
+  // a browser page (cross-site POST or DNS rebinding) always sends Origin; agents and chat UI backends never do. The dashboard is routed before this.
+  if (req.headers.origin !== undefined)
+    return refuse(
+      ROUTES[url]?.format ?? (req.headers["anthropic-version"] ? "anthropic" : "openai"),
+      403,
+      "origin",
+      "a request from a browser page is refused: call Commons from an agent or a chat UI's server",
+    );
   // the token only picks a profile; it is never forwarded, stored or logged
   const matched = matchProfile(deps.config, req.headers);
   if (deps.config.require_token && !matched) {
