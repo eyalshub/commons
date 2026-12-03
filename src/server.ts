@@ -38,7 +38,7 @@ import {
 import { matchProfile, uiMemory } from "./profiles.ts";
 import type { RecordStore, RequestRecord, TypedError } from "./record.ts";
 import type { RouteTier } from "./route-rules.ts";
-import { AUTO_ALIAS, readAgentAsked, route as routeModel } from "./router.ts";
+import { AUTO_ALIAS, readAgentAsked, route as routeModel, unbindFailed } from "./router.ts";
 import { addRunPrice } from "./runs.ts";
 import { requestShape } from "./shape.ts";
 import {
@@ -622,7 +622,7 @@ async function handle(
           const cap = deps.config.routing.daily_cap_usd;
           const capped =
             cap != null &&
-            spentTodayAll(deps.store.db, deps.config.timezone, new Date(at)) >=
+            spentTodayAll(deps.store.db, deps.config.timezone, new Date(at), deps.catalog) >=
               cap; // over the cap: no stronger model than the pick's own tier or rung
           const sees = deps.catalog.seeing(format, {
             tier: smartTier ?? deps.catalog.aliasPick(AUTO_ALIAS),
@@ -684,7 +684,7 @@ async function handle(
   if (endpoint !== "count_tokens") {
     let s: SpendLimit | undefined;
     try {
-      s = spendLimit(deps.store.db, deps.config);
+      s = spendLimit(deps.store.db, deps.config, undefined, deps.catalog);
     } catch (e) {
       log({
         code: "spend.check_failed",
@@ -817,6 +817,21 @@ async function handle(
     res,
   );
   const served = captured.attempts.length && fallback ? fallback : resolved; // the attempt that answered
+  // a bound commons-auto model that answered 400/401/402/403/404 would fail every turn of this chat for 24 h: drop the binding
+  const failedStatus = captured.error?.status;
+  if (body.model === AUTO_ALIAS && !agentRouted && failedStatus !== undefined) {
+    try {
+      if (unbindFailed(deps.store.db, identity.conversationId, served.model, failedStatus))
+        log({
+          code: "route.unbound",
+          owner: "provider",
+          retry: "never",
+          message: `${served.model} answered ${failedStatus}; the binding is dropped and the next request picks again`,
+        });
+    } catch (e) {
+      log({ code: "route.unbind_failed", owner: "commons", retry: "never", message: e instanceof Error ? e.message : String(e) });
+    }
+  }
 
   // 6. record, 7. turns; failures here are logged, never sent to the client
   // the user pair is the tracker's input, not the record's: its sha256 key would be masked as a secret and the text stored twice (memory Stage 1a)

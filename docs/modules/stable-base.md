@@ -10,7 +10,7 @@ Conversations of a project in `memory.skip_projects` are never reflected, by any
 
 ## 2. What it exports, and who uses it
 
-- `spentTodayAll(db, timeZone, now?): number` (spend.ts): M11 Task 4's helper, exact signature; used by `spendLimit` now and by M11's cap later.
+- `spentTodayAll(db, timeZone, now?, catalog?): number` (spend.ts): M11 Task 4's helper; used by `spendLimit` and by M11's cap. Since 2026-12-03 the guards (the server's `spend.hard_usd` check through `spendLimit(db, config, now, catalog)`, `routing.daily_cap_usd` in `smart-route.ts`, the vision switch's cap) pass the live catalog: a row its engine-run snapshot cannot price is priced at today's catalog price instead of counting 0. Why: on 2026-11-19..12-03, 97 `gpt-6-luna` requests had full usage and no price in their snapshot (the price was added later), so they were free against the cap. Reports (dashboard Overview, `api.ts` cap line) pass no catalog and keep unknown as unknown. A row no price covers (no usage, or a model priced nowhere) still counts 0.
 - `SPEND_ALLOWED = "spend.allowed"`; `type SpendLimit = { day, spent, warn_usd: number | null, hard_usd: number | null, allowed_usd, limit_usd: number | null }`.
 - `spendLimit(db, config, now?): SpendLimit`: server step 3a, `GET overview` (`spend_today`), `POST spend/allow`'s answer.
 - `allowSpend(config, usd, event, now?): void`: `POST spend/allow` (`{ usd }`, 0 < usd ≤ 100).

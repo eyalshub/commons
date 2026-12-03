@@ -8,6 +8,7 @@ import { eventSink } from "../src/events.ts";
 import { startRun } from "../src/runs.ts";
 import { allowSpend, spendLimit, spentTodayAll } from "../src/dashboard/spend.ts";
 import type { Config } from "../src/config.ts";
+import { Catalog } from "../src/catalog.ts";
 
 const TZ = "Asia/Jerusalem";
 const WINTER = new Date("2026-12-10T12:00:00Z"); // Jerusalem is UTC+2 in winter: the local day 2026-12-10 is 2026-12-09T22:00Z .. 2026-12-10T22:00Z
@@ -36,6 +37,22 @@ test("spentTodayAll: counts client and commons rows of today in Asia/Jerusalem, 
   row("2026-12-10T08:04:00Z", 8, { origin: "commons", conversation: "cv_dashboard" });
   row("2026-12-10T08:05:00Z", null, { usage: true }); // an unpriced model: unknown, counts 0
   expect(spentTodayAll(db, TZ, WINTER)).toBeCloseTo(0.875, 9);
+});
+
+test("spentTodayAll with a catalog: a row its snapshot cannot price is priced at today's catalog; one no price covers still counts 0", () => {
+  const { db, row } = setup();
+  row("2026-12-10T08:00:00Z", 0.5); // reported cost
+  row("2026-12-10T08:05:00Z", null, { usage: true }); // 1000 in + 1000 out of unpriced-model
+  row("2026-12-10T08:06:00Z", null); // a failed call: no usage
+  const priced = new Catalog({
+    providers: { p: { kind: "openai", url: "http://x" } },
+    models: [{ name: "unpriced-model", provider: "p", price: { in: 1, out: 2 } }],
+    aliases: {}, defaults: {},
+  } as unknown as Config);
+  expect(spentTodayAll(db, TZ, WINTER)).toBeCloseTo(0.5, 9); // a report keeps unknown as unknown
+  expect(spentTodayAll(db, TZ, WINTER, priced)).toBeCloseTo(0.5 + 0.001 + 0.002, 9);
+  const empty = new Catalog({ providers: {}, models: [], aliases: {}, defaults: {} } as unknown as Config);
+  expect(spentTodayAll(db, TZ, WINTER, empty)).toBeCloseTo(0.5, 9);
 });
 
 test("spentTodayAll: a row at 21:59:59Z counts for that local day, 22:00:00Z for the next", () => {

@@ -143,7 +143,7 @@ async function decide(deps: SmartDeps, req: SmartReq): Promise<SmartRouted> {
 
   const capped = () =>
     routing.daily_cap_usd != null &&
-    spentTodayAll(db, config.timezone, new Date(now)) >= routing.daily_cap_usd;
+    spentTodayAll(db, config.timezone, new Date(now), catalog) >= routing.daily_cap_usd;
   const text = req.delta.kind === "user_text" ? req.delta.text : undefined;
   const seen = deps.state.lastText;
   const prevHash = seen.get(conversationId);

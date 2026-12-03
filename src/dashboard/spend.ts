@@ -85,17 +85,29 @@ export function checkSpend(db: DatabaseSync, config: Config, estimateUsd: number
   return spent + estimateUsd > cap ? { ok: false, spent, cap } : { ok: true };
 }
 
-/** Today's priced cost in `timeZone` of every row except dashboard own calls (M11 §6.4 / M10.5 §2.1); a row with an unknown price counts 0. */
-export function spentTodayAll(db: DatabaseSync, timeZone: string, now: Date = new Date()): number {
+/**
+ * Today's priced cost in `timeZone` of every row except dashboard own calls (M11 §6.4 / M10.5 §2.1). Without `catalog` (reports)
+ * a row with an unknown price counts 0. A guard passes `catalog`: a row its snapshot cannot price is priced at today's catalog,
+ * so a model whose price was added later is not free against the cap; a row no price covers still counts 0.
+ */
+export function spentTodayAll(db: DatabaseSync, timeZone: string, now: Date = new Date(), catalog?: Catalog): number {
   const today = todayIn(timeZone, now);
-  const rows = db
-    .prepare(
-      `select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS}
+  const rows = (
+    db
+      .prepare(
+        `select ${PRICED_COLUMNS} from requests r ${PRICED_JOINS}
        where r.at >= ? and r.at < ? and coalesce(r.purpose, '') not like '${DASHBOARD_PURPOSE}%' and r.conversation_id != ?`,
-    )
-    .all(dayStart(today, timeZone), dayStart(addDays(today, 1), timeZone), DASHBOARD_CONVERSATION) as PricedRow[];
+      )
+      .all(dayStart(today, timeZone), dayStart(addDays(today, 1), timeZone), DASHBOARD_CONVERSATION) as PricedRow[]
+  ).filter((r) => r.endpoint !== "count_tokens"); // priceRequests skips these without a line: filtered, its lines align with rows
   const priced = priceRequests(rows, SNAPSHOT_ONLY);
-  return priced.agent + priced.side + priced.overhead;
+  let spent = priced.agent + priced.side + priced.overhead;
+  if (catalog) {
+    const gaps = rows.filter((_, i) => priced.lines[i]!.unknown).map((r) => ({ ...r, price_json: null }));
+    const again = priceRequests(gaps, catalog);
+    spent += again.agent + again.side + again.overhead;
+  }
+  return spent;
 }
 
 /** The event a user's "allow more today" writes (M10.5 §2.3): each one raises that local day's limit by its `usd`. */
@@ -103,15 +115,15 @@ export const SPEND_ALLOWED = "spend.allowed";
 
 export type SpendLimit = { day: string; spent: number; warn_usd: number | null; hard_usd: number | null; allowed_usd: number; limit_usd: number | null };
 
-/** Today's spend against `spend.warn_usd` and the day's limit: `hard_usd` plus today's allowances (null = no limit). */
-export function spendLimit(db: DatabaseSync, config: Config, now: Date = new Date()): SpendLimit {
+/** Today's spend against `spend.warn_usd` and the day's limit: `hard_usd` plus today's allowances (null = no limit). `catalog`: see spentTodayAll. */
+export function spendLimit(db: DatabaseSync, config: Config, now: Date = new Date(), catalog?: Catalog): SpendLimit {
   const tz = config.timezone;
   const day = todayIn(tz, now);
   const { warn_usd, hard_usd } = config.spend ?? { warn_usd: null, hard_usd: null };
   const { allowed } = db
     .prepare("select coalesce(sum(json_extract(json, '$.usd')), 0) as allowed from events where code = ? and json_extract(json, '$.day') = ?")
     .get(SPEND_ALLOWED, day) as { allowed: number }; // by the day the user allowed it for, not by the row's time
-  return { day, spent: spentTodayAll(db, tz, now), warn_usd, hard_usd, allowed_usd: allowed, limit_usd: hard_usd === null ? null : hard_usd + allowed };
+  return { day, spent: spentTodayAll(db, tz, now, catalog), warn_usd, hard_usd, allowed_usd: allowed, limit_usd: hard_usd === null ? null : hard_usd + allowed };
 }
 
 /** The user's approval to spend `usd` more today. */

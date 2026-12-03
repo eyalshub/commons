@@ -29,6 +29,19 @@ export function bind(db: DatabaseSync, conversationId: string, old: string | nul
   return row.bound_model ?? model;
 }
 
+/** Answers that mean the bound model cannot serve this conversation (rejects the request shape, no key or credit, gone); unlike 429 and 5xx they do not pass. */
+export const UNBIND_STATUSES: ReadonlySet<number> = new Set([400, 401, 402, 403, 404]);
+
+/**
+ * Drops the conversation's binding when `model`, the one that just failed, is still the bound model and `status` is in
+ * UNBIND_STATUSES, so the next request picks again instead of failing for the rest of BINDING_TTL_MS. True when it dropped it.
+ */
+export function unbindFailed(db: DatabaseSync, conversationId: string, model: string, status: number): boolean {
+  if (!UNBIND_STATUSES.has(status)) return false;
+  const r = db.prepare("update conversations set bound_model = null, bound_at = null where id = ? and bound_model = ?").run(conversationId, model);
+  return Number(r.changes) > 0;
+}
+
 /**
  * `commons-auto` keeps the conversation on its bound model while that model is in the catalog and the binding was used
  * within BINDING_TTL_MS (each use slides it); otherwise it binds the alias's pick. Every other name resolves statelessly.

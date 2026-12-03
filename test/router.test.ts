@@ -2,7 +2,7 @@ import { test, expect } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config, ModelEntry } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
-import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, readAgentAsked, recordDecision, recordJudgment, route, setJudgmentActed } from "../src/router.ts";
+import { AUTO_ALIAS, BINDING_TTL_MS, bind, latestDecision, readAgentAsked, recordDecision, recordJudgment, route, setJudgmentActed, unbindFailed } from "../src/router.ts";
 import { JEV_PROMPT_VERSION } from "../src/jev.ts";
 
 const SONNET: ModelEntry = { name: "claude-sonnet-5", provider: "anthropic", tier: "balanced" };
@@ -67,6 +67,22 @@ test("binding idle 25 h → re-pick; same model → switchedFrom null; other mod
   expect(same.binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: h25 });
   const other = setup("claude-sonnet-5", T0);
   expect(route(other.db, catalog([OPUS, SONNET]), auto(h25))).toMatchObject({ resolved: { model: "claude-opus-5" }, switchedFrom: "claude-sonnet-5" });
+});
+
+test("unbindFailed: 400/401/402/403/404 from the bound model drop the binding; 429, 500, or another model's failure keep it", () => {
+  for (const status of [400, 401, 402, 403, 404]) {
+    const { db, binding } = setup("claude-sonnet-5", T0);
+    expect(unbindFailed(db, "cv_1", "claude-sonnet-5", status)).toBe(true);
+    expect(binding()).toEqual({ bound_model: null, bound_at: null });
+  }
+  for (const status of [429, 500, 503]) {
+    const { db, binding } = setup("claude-sonnet-5", T0);
+    expect(unbindFailed(db, "cv_1", "claude-sonnet-5", status)).toBe(false);
+    expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
+  }
+  const { db, binding } = setup("claude-sonnet-5", T0);
+  expect(unbindFailed(db, "cv_1", "claude-opus-5", 401)).toBe(false); // a fallback model failed, not the bound one
+  expect(binding()).toEqual({ bound_model: "claude-sonnet-5", bound_at: T0 });
 });
 
 test("bind with a stale old value changes nothing and returns the current bound model (Review Focus 1)", () => {

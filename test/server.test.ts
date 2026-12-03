@@ -286,6 +286,21 @@ test("commons-auto: two requests of one conversation are served by the bound mod
   }
 });
 
+test("commons-auto: a 401 from the bound model drops the binding and logs route.unbound", async () => {
+  const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5"), BAL("claude-opus-5")] });
+  const binding = () => a.db.prepare("select bound_model from conversations").get() as Obj;
+  try {
+    script.splice(0, script.length, line(), line({ response: { status: 401 } }));
+    await (await postTo(a.base, body({ model: "commons-auto" }))).text();
+    expect(binding()).toEqual({ bound_model: "claude-sonnet-5" });
+    await (await postTo(a.base, body({ model: "commons-auto" }))).text(); // 401: this model cannot serve the chat (no fallback on a 4xx)
+    expect(binding()).toEqual({ bound_model: null });
+    expect(a.logs).toContainEqual(expect.objectContaining({ code: "route.unbound", owner: "provider" }));
+  } finally {
+    await a.close();
+  }
+});
+
 test("a restarted server whose catalog has a new first balanced model keeps the old conversation on its model and binds a new conversation to the new one", async () => {
   const a = await startCommons(script, { ...AUTO, models: [BAL("claude-sonnet-5")] });
   await postTo(a.base, body({ model: "commons-auto" }, SESSION_A));
