@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Catalog } from "../src/catalog.ts";
 import { openDb } from "../src/db.ts";
-import { exportAnnotations, recordVerdict, runEval, type EvalDeps } from "../src/eval.ts";
+import { exportAnnotations, parseJson, recordVerdict, runEval, type EvalDeps } from "../src/eval.ts";
 import type { ReflectDeps } from "../src/memory/reflect.ts";
 import type { Judge } from "../src/memory/save.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
@@ -231,4 +231,10 @@ test("the §13 loop on a seeded case: flag missed_memory → export → eval fai
   // and the flag is resolved with what changed
   const resolve = actionRequest("resolve", ann.body.id, { status: "resolved", resolution: "moved the memory out of _unassigned" });
   expect((await send(resolve.path, resolve.body)).body).toMatchObject({ status: "resolved", resolution: "moved the memory out of _unassigned" });
+});
+
+test("parseJson returns null for a missing or malformed column instead of throwing", () => {
+  expect(parseJson(null)).toBeNull();
+  expect(parseJson("{bad")).toBeNull();
+  expect(parseJson('{"a":1}')).toEqual({ a: 1 });
 });

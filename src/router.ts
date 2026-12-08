@@ -95,6 +95,15 @@ export function recordDecision(db: DatabaseSync, d: RouteDecision): string {
 }
 
 /** The conversation's latest decision (by `at`, then insertion order), or undefined. */
+/** The stored pool, or [] when the column is empty or unreadable: one bad row must not break the reader (judge, ladder, dashboard). */
+function poolOf(s: string | null): string[] {
+  try {
+    return s ? (JSON.parse(s) as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function latestDecision(db: DatabaseSync, conversationId: string): (RouteDecision & { id: string }) | undefined {
   const r = db
     .prepare("select id, at, tier, model, decided_by, reason, confidence, classifier_request_id, family, score, rung, pool, pick, classifier_model, classifier_prompt, judgment_id, provisional, weighting, borrowed from route_decisions where conversation_id = ? order by at desc, rowid desc limit 1")
@@ -104,7 +113,7 @@ export function latestDecision(db: DatabaseSync, conversationId: string): (Route
         judgment_id: string | null; provisional: number | null; weighting: RouteDecision["weighting"] | null; borrowed: number | null }
     | undefined;
   if (!r) return undefined;
-  const ladder = r.rung === null ? {} : { family: r.family!, score: r.score, rung: r.rung, pool: r.pool ? (JSON.parse(r.pool) as string[]) : [], pick: r.pick!,
+  const ladder = r.rung === null ? {} : { family: r.family!, score: r.score, rung: r.rung, pool: poolOf(r.pool), pick: r.pick!,
     ...(r.classifier_model ? { classifierModel: r.classifier_model } : {}), ...(r.classifier_prompt ? { classifierPrompt: r.classifier_prompt } : {}) };
   const jev = { ...(r.judgment_id ? { judgmentId: r.judgment_id } : {}), ...(r.provisional === null ? {} : { provisional: r.provisional === 1 }),
     ...(r.weighting ? { weighting: r.weighting } : {}), ...(r.borrowed === null ? {} : { borrowed: r.borrowed === 1 }) }; // absent when null, so older rows read back as before

@@ -156,6 +156,13 @@ test("recordDecision round-trips ladder fields; an M11 decision reads back witho
   expect(db.prepare("select pool from route_decisions where model = 'a2'").get()).toEqual({ pool: '["a1","a2"]' });
 });
 
+test("latestDecision reads a malformed pool as an empty one instead of throwing", () => {
+  const { db } = setup();
+  recordDecision(db, { conversationId: "cv_1", at: T0, tier: "fast", model: "a1", decidedBy: "model", reason: "r", confidence: null, family: "chat", score: null, rung: 1, pool: ["a1"], pick: "only" });
+  db.prepare("update route_decisions set pool = '{bad'").run();
+  expect(latestDecision(db, "cv_1")?.pool).toEqual([]);
+});
+
 // OpenClaw Stage B1.5: the user asks for the read agent in their own last message
 const ask = (...texts: (string | unknown[])[]) => ({ model: AUTO_ALIAS, messages: texts.map((t, i) => ({ role: i % 2 ? "assistant" : "user", content: t })) });
 

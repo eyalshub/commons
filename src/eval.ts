@@ -23,7 +23,15 @@ const CALL_MS = 120_000;
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const na = (label: string, reason: string): Outcome => ({ passed: null, detail: { label, na: true, reason } });
-export const parseJson = (s: string | null): unknown => (s === null ? null : JSON.parse(s));
+/** A stored JSON column, or null when it is absent or unreadable: one bad row must not end a whole eval run or dashboard page. */
+export function parseJson(s: string | null): unknown {
+  if (s === null) return null;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return null;
+  }
+}
 
 /** The request an annotation points at: the request itself, or the request that started the turn; null for other targets. */
 export function requestOf(db: DatabaseSync, a: { target_kind: string; target_id: string }): string | null {

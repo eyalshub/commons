@@ -71,7 +71,7 @@ Stage 6:
 npx vitest run test/eval.test.ts test/rebuild.test.ts test/dashboard-actions.test.ts test/context.test.ts
 ```
 
-Prints `Tests  34 passed (34)` (stage 3b; stage 6 adds the loop test to `eval.test.ts` and two estimate tests to `dashboard-actions.test.ts`). The rebuild tests replay the claude-code fixture through the real server with memory on (native, with a turn that times out and is retried, and translated) and compare each rebuilt body with the bytes the mock upstream received. `eval.test.ts` runs every label against a replayed conversation with canned reflection and judge replies, then spawns `commons eval`. `npm test` for the whole suite.
+Run `npx vitest run test/eval.test.ts test/retrieval-eval.test.ts` (the counts are in the run, not here). The rebuild tests replay the claude-code fixture through the real server with memory on (native, with a turn that times out and is retried, and translated) and compare each rebuilt body with the bytes the mock upstream received. `eval.test.ts` runs every label against a replayed conversation with canned reflection and judge replies, then spawns `commons eval`. `npm test` for the whole suite.
 
 ## 5. Known limits
 

@@ -41,7 +41,7 @@ Image input (2026-11-18): after any `commons-auto` pick (plain `route`, M11 or t
 npm test
 ```
 
-Passing output ends with `Tests  338 passed (338)` (7 router, 3 catalog, 1 record, 6 server new in this stage). Also `npm run typecheck` and `npm run check` (both print nothing besides the npm banner) and `node -e "import('./src/router.ts')"` (prints nothing). No network.
+All tests pass (the counts are in the run, not here). Also `npm run typecheck` and `npm run check` (both print nothing besides the npm banner) and `node -e "import('./src/router.ts')"` (prints nothing). No network.
 
 ## 5. Known limits
 
