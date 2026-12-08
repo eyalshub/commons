@@ -34,7 +34,8 @@ const RULES: [RegExp, number, ((m: RegExpExecArray) => boolean)?, ((value: strin
   [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=(\\\\?["'])((?:\\\\[\\s\\S]|(?!\\2)[^\\\\])*?)\\2`, "gd"), 3, notSecret],
   [new RegExp(`\\b([A-Z0-9_]*(?:${SECRET_NAME}))=([^\\s"'\\\\;,]+)`, "gd"), 2, notSecret],
   // "k":"v" bare, or \"k\":\"v\" when the JSON is itself inside a JSON string; group 1 is the delimiter.
-  [/(\\?")([^"\\]*(?:key|token|secret|password|authorization|cookie)[^"\\]*)\1\s*:\s*\1((?:(?!\1)(?:[^"\\]|\\.))*)\1/gdi, 3],
+  // The key name is bounded: unbounded runs retried at every "key" of a long value, which made it quadratic (80k characters took ~0.9 s).
+  [/(\\?")([^"\\]{0,100}(?:key|token|secret|password|authorization|cookie)[^"\\]{0,100})\1\s*:\s*\1((?:(?!\1)(?:[^"\\]|\\.))*)\1/gdi, 3],
   [/--[\w-]*(?:token|password|secret|key)[= ]["']?([^\s"']+)/gd, 1],
   [/\bAuthorization:\s*(?:Bearer|Basic)\s+([^\s"',]+)/gdi, 1],
   [/\bCookie:\s*([^\r\n"]*)/gdi, 1, undefined, (v) => maskGroup(v, /([^=;\s]+)=([^;\s]+)/gd, 2)],
@@ -52,7 +53,8 @@ export function redactSecrets(text: string, ownSecrets: readonly string[] = []):
 export function redactCount(text: string, ownSecrets: readonly string[] = []): { text: string; count: number } {
   let count = 0;
   const counted = (mask: (value: string) => string) => (value: string) => (count++, mask(value));
-  for (const s of ownSecrets) if (s) text = text.replaceAll(s, () => (count++, "***"));
+  // longest first: a short secret inside a long one must not leave the long one's tail
+  for (const s of [...ownSecrets].sort((x, y) => y.length - x.length)) if (s) text = text.replaceAll(s, () => (count++, "***"));
   for (const [re, group, skip, mask = maskToken] of RULES) text = maskGroup(text, re, group, skip, counted(mask));
   return { text, count };
 }

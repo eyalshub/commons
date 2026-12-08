@@ -114,3 +114,15 @@ test("redactCount counts each masked value; text equals redactSecrets", () => {
   expect(r.count).toBe(6);
   expect(redactCount("nothing secret here")).toEqual({ text: "nothing secret here", count: 0 });
 });
+
+test("a long JSON value full of 'key' redacts in linear time", () => {
+  const input = '{"content":"' + "key value ".repeat(20000) + '"}';
+  const t0 = performance.now();
+  expect(redactSecrets(input)).toBe(input);
+  expect(performance.now() - t0).toBeLessThan(200);
+});
+
+test("own secrets: a short one inside a long one never leaves the long one's tail", () => {
+  const long = "sk-abcdefghijklmnopqrstuv";
+  expect(redactSecrets(`a ${long} b`, ["sk-abc", long])).toBe("a *** b");
+});

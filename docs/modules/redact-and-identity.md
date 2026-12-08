@@ -16,7 +16,7 @@ From `src/redact.ts`:
 - `maskToken(value: string): string`: `***` under 18 characters, else first 6 + `…` + last 4. Used by `redactSecrets`; exported so log lines can mask a value the same way.
 
 From `src/identity.ts`:
-- `type ClientName = claude_code | codex | other`.
+- `type ClientName = claude_code | codex | other | commons` (`commons`: the engine's own calls).
 - `type Identity = { conversationId, conversationKey, sessionId?, client, clientVersion?, project?, source?, projectSource? }`. M6 Task 3: `source` is `session_header` (`x-claude-code-session-id` or `session-id`), `metadata` (session from `metadata.user_id`) or `key` (the system + tools hash); `projectSource` is `header` (`x-commons-project`), `cwd` (from the working-directory line) or `none`. `identify` always sets both; they are optional only so pre-M6 `Identity` literals still type-check (evidence.md §3). M6 stage 2 adds `source` `chat` / `chat_header`, `projectSource` `profile` and `firstTextHash?` (set by the server in chat mode; see profiles.md).
 - `conversationKey(system: unknown, tools: unknown): string`: hex sha256 of `canon(system) + 0x1f + canon(tools)`, keys sorted, `cache_control` dropped at every depth, a string system normalised to one text block.
 - `identify(headers, body, format: Format, profile?: Matched | null): Identity`: `headers` is `Record<string, string | string[] | undefined>` with lower-case names, as `node:http` gives them. Used by the request path (Task 9) to find or create the conversation row. M6 stage 2: with a `mode: chat` profile the session id comes from the profile's `session_header` or the base headers (never `metadata.user_id`), the key is `chatKey` over system, tools and the first person text, and the project is the header's or the profile's; without a profile or with an agent profile nothing changes (profiles.md §2).
@@ -43,7 +43,7 @@ From `src/identity.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  5 passed (5)` and `Tests  75 passed (75)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
+Passing output ends with every test file passed (counts change; the suite is the reference). Also run `npm run typecheck` (prints nothing) and `npm run check` (prints nothing). No-build import path: `node -e "import('./src/redact.ts').then(()=>import('./src/identity.ts'))"` must exit 0. No test prints a secret-looking value; test names are case labels.
 
 ## 5. Known limits
 
