@@ -1,6 +1,6 @@
 # Commons: how the system fits together
 
-What exists today, in one page. Each part links to its module page in `modules/`, which holds the exports, decisions, tests and limits. Milestone history: [`stages.md`](stages.md) and [`archive/`](archive/README.md); open work: [`roadmap.md`](roadmap.md). Updated 2026-12-03 (schema 8).
+What exists today, in one page. Each part links to its module page in `modules/`, which holds the exports, decisions, tests and limits. Milestone history: [`stages.md`](stages.md) and [`archive/`](archive/README.md); open work: [`roadmap.md`](roadmap.md). Updated 2026-12-08 (schema 8).
 
 ## 1. What it is
 
@@ -34,7 +34,7 @@ A gateway the user runs on their own machine, between their clients and the mode
 6. **Fallback.** For a tier alias: a cooled model is skipped; on 429 / 5xx / no connection before the first byte, the next warm model of the tier answers once (never a third call); per-model cooldown from `Retry-After`. On a bound chat whose request only adds tool results, `routing.tool_worker` answers, `routing.max_tool_rounds` caps the rounds and `routing.tool_result_max_chars` trims each result ([smart-route](modules/smart-route.md)). → [fallback](modules/fallback.md)
 7. **Context.** When memory is on and the request opens a turn: up to `inject_limit` memories (hybrid cosine + BM25, dedup, byte budget) as a `<commons_memory>` block appended to the newest user message, never to `system`; earlier turns' blocks are re-inserted byte for byte so the provider's prompt cache survives. Chat mode also gets today's date line. → [context](modules/context.md), [memory-store](modules/memory-store.md)
 8. **Forward.** Same format: the body byte for byte except the model, the memory blocks and the usage flags. Anthropic client on an OpenAI-kind model: translated both ways, streaming included. The stream is piped as it arrives and parsed on a copy. No gateway retry. → [forward](modules/forward.md), [translate](modules/translate.md)
-9. **Record.** One masked row per request: bodies per `store_bodies`, delta, usage (absent = NULL, never 0), served model and provider, reported cost, latency split, typed error, request shape (tool count and sizes); events for decisions outside the row. → [record-and-turns](modules/record-and-turns.md), [evidence](modules/evidence.md), [redact-and-identity](modules/redact-and-identity.md)
+9. **Record.** One masked row per request: bodies per `store_bodies` (it governs the SQLite columns only: the conversation's JSONL line always carries `request.new` and `response.content`), delta, usage (absent = NULL, never 0), served model and provider, reported cost, latency split, typed error, request shape (tool count and sizes); events for decisions outside the row. → [record-and-turns](modules/record-and-turns.md), [evidence](modules/evidence.md), [redact-and-identity](modules/redact-and-identity.md)
 10. **Turns.** A person's text opens a turn; a non-`tool_use` stop closes it; tool calls join their results by id. Side calls (no tools) open nothing. → [record-and-turns](modules/record-and-turns.md)
 
 ## 4. In the background
@@ -47,9 +47,15 @@ A gateway the user runs on their own machine, between their clients and the mode
 
 ## 5. Reading the data
 
-- **Dashboard** (`/_commons/`): Overview, Inbox, Conversations, Memories, Reflection, Models, Cost (routing savings and regret), Errors, Tools, Compare, Annotations, Settings. Metrics are one function each over covering indexes and never read bodies. → [metrics](modules/metrics.md), [dashboard-api](modules/dashboard-api.md), [ui](modules/ui.md)
-- **CLI** (`src/cli.ts`): `init`, `serve`, `dashboard`, `cost`, `memory …`, `reflect`, `compare`, `eval`, `eval-retrieval`, `baseline` and `baseline diff`. → [cost-and-cli](modules/cost-and-cli.md), [memory-cli](modules/memory-cli.md), [compare](modules/compare.md), [eval](modules/eval.md), [baseline](modules/baseline.md)
+- **Dashboard** (`/_commons/`): Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing (savings and regret, the ladder, Jev), Errors, Tools, Compare, Annotations, Settings. A banner above every page shows the memory sensors' open alerts. Metrics are one function each over covering indexes and never read bodies. → [metrics](modules/metrics.md), [dashboard-api](modules/dashboard-api.md), [ui](modules/ui.md)
+- **CLI** (`src/cli.ts`): `init`, `serve`, `dashboard`, `cost`, `memory …`, `reflect`, `compare`, `eval`, `eval-retrieval`, `baseline` and `baseline diff`, `judge` (re-grades routing outcomes with a strong model) and `check` (the private-material scan). → [cost-and-cli](modules/cost-and-cli.md), [memory-cli](modules/memory-cli.md), [compare](modules/compare.md), [eval](modules/eval.md), [baseline](modules/baseline.md)
 - **Evals outside the repo's dependencies:** promptfoo through the gateway ([`../evals/promptfoo/AGENTS.md`](../evals/promptfoo/AGENTS.md)).
+
+## 5b. Measuring and guarding (newer parts)
+
+- **Memory sensors** (memory Stage 1): five counters a day (turns detected, reflections run, candidates extracted and admitted, embedding success) and two alerts (`sensor.no_turns`, `sensor.embed_failing`); `GET /sensors` and the dashboard banner. → [sensors](modules/sensors.md)
+- **`commons judge`:** the routing outcome judge, not the memory save judge: it re-grades a sample of ladder chats and feeds the Routing page's agreement table. → [judge](modules/judge.md)
+- **Guardrail Atlas:** built so far is layer-one refusal detection (`src/guardrails/detect.ts`) and the `guardrails:` config section; **not wired in** (no table, sensor or command yet). → [guardrails](modules/guardrails.md)
 
 ## 6. Vocabulary
 

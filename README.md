@@ -62,7 +62,7 @@ Over the limit a request gets HTTP 403 with code `spend_cap` and a message namin
 
 **Test projects out of memory.** `memory.skip_projects: [model-trial]` keeps every conversation of those projects out of reflection (the worker, `reflect`, `reflect --now` and the SessionEnd hook). A smoke or spike pointed at this database uses its own project name and adds it here; better, it uses its own `data_dir`. Memories already saved are reviewed with `commons memory list --project <p>`, `memory show <id>` (it names the source conversation) and removed with `memory delete <id>` (`memory restore <id>` undoes it).
 
-**Start at logon (Windows).** `scripts/serve.ps1` runs `node --env-file=.env src/cli.ts serve` from the repository, appends its output to `.commons/serve.log`, and restarts it a minute after a crash, up to 5 times. Register it once as a Task Scheduler task for your user:
+**Start at logon (Windows).** `scripts/serve.ps1` runs `node --env-file=.env src/cli.ts serve` from the repository, appends its output to `.commons/serve.log`, and restarts it 10 seconds after a crash, up to 5 times in a row. Register it once as a Task Scheduler task for your user:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-serve.ps1
@@ -349,7 +349,7 @@ tools:
 
 ## What is recorded, and what is masked
 
-Each request row keeps the masked request and response bodies (`trajectory.store_bodies: full | delta | none`), the delta since the previous request, usage, stop reason, latency and any typed error. Before anything is stored or truncated, secrets are masked: your own provider keys and the credential shapes listed in [docs/modules/redact-and-identity.md](docs/modules/redact-and-identity.md). Set `trajectory.mask_secrets: false` only for a throwaway database.
+Each request row keeps the masked request and response bodies (`trajectory.store_bodies: full | delta | none`), the delta since the previous request, usage, stop reason, latency and any typed error. Before anything is stored or truncated, secrets are masked: your own provider keys and the credential shapes listed in [docs/modules/redact-and-identity.md](docs/modules/redact-and-identity.md). `store_bodies` governs the SQLite body columns only: the per-conversation JSONL line under `trajectories/` always carries the person's new text or tool results (`request.new`) and the answer (`response.content`), even with `none`. Set `trajectory.mask_secrets: false` only for a throwaway database.
 
 ## Not supported yet
 
