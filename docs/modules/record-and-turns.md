@@ -5,7 +5,7 @@ Files: `src/db.ts`, `src/record.ts`, `src/turns.ts`. Tests: `test/record.test.ts
 ## 1. What it does
 
 `db.ts` opens the SQLite file (or `:memory:`) and creates the four M1 tables (`conversations`, `requests`, `turns`, `tool_calls`) with the plan's exact column names.
-`record.ts` writes one request row per call in one transaction: upserts the conversation, assigns `seq`, masks the bodies, and appends the §12 JSONL line to `<trajectoriesDir>/<conversation_id>.jsonl`.
+`record.ts` writes one request row per call in one transaction: upserts the conversation, assigns `seq`, masks the bodies, and, after the commit, appends the §12 JSONL line to `<trajectoriesDir>/<conversation_id>.jsonl` (a failed append never undoes the row: it prints a `record.jsonl_failed` line on stderr).
 `turns.ts` turns a request body into a `Delta` (what is new since the previous request), and `TurnTracker` opens, continues, closes or abandons the conversation's turn from that delta and the response, joining each `tool_use` id to the `tool_result` that answers it.
 
 ## 2. What it exports and who uses it
@@ -65,7 +65,7 @@ From `src/turns.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  7 passed (7)` and `Tests  95 passed (95)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity, 7 record, 13 turns). Also run `npm run typecheck` (prints nothing), `npm run check` (prints nothing), and the no-build import check, which must print nothing and exit 0:
+Passing output ends with every test file passed (counts change; the suite is the reference). Also run `npm run typecheck` (prints nothing), `npm run check` (prints nothing), and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/db.ts').then(()=>import('./src/record.ts')).then(()=>import('./src/turns.ts'))"

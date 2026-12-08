@@ -198,6 +198,7 @@ export class RecordStore {
       },
       ...(rec.error ? { error: { code: rec.error.code, owner: rec.error.owner, retry: rec.error.retry } } : {}),
     };
+    let result: { requestId: string; seq: number; conversationId: string };
     try {
       db.exec("begin");
       const { request_count: seq } = db
@@ -230,10 +231,8 @@ export class RecordStore {
           id.conversationId, m?.profile ?? null, id.firstTextHash ?? null, id.projectSource ?? "none",
         );
       line.seq = seq;
-      mkdirSync(opts.trajectoriesDir, { recursive: true });
-      appendFileSync(join(opts.trajectoriesDir, `${id.conversationId}.jsonl`), JSON.stringify(line) + "\n");
       db.exec("commit");
-      return { requestId, seq, conversationId: id.conversationId };
+      result = { requestId, seq, conversationId: id.conversationId };
     } catch (e) {
       try {
         db.exec("rollback");
@@ -243,6 +242,14 @@ export class RecordStore {
       const err: TypedError = { code: "record.write_failed", owner: "commons", retry: "unknown", message: e instanceof Error ? e.message : String(e) };
       throw Object.assign(new Error(err.message), err);
     }
+    // after the commit: a failed commit leaves no orphan line, and a failed append never undoes a stored row (it is reported on stderr)
+    try {
+      mkdirSync(opts.trajectoriesDir, { recursive: true });
+      appendFileSync(join(opts.trajectoriesDir, `${id.conversationId}.jsonl`), JSON.stringify(line) + "\n");
+    } catch (e) {
+      console.error(JSON.stringify({ code: "record.jsonl_failed", owner: "commons", retry: "unknown", message: e instanceof Error ? e.message : String(e), conversationId: id.conversationId }));
+    }
+    return result;
   }
 
   /**

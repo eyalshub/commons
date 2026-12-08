@@ -11,7 +11,7 @@ Every request row gets a `request_meta` row in the same transaction: ok, run, pr
 ## 2. What it exports, and who uses it
 
 From `src/db.ts`:
-- `SCHEMA_VERSION = 5` (stage 3a review: version 2 below; stage 3b: version 3; M10.6: version 4; M11: version 5; version 6: ladder decision columns and `route_outcomes`; version 7: turn key and user index on `turns` (memory Stage 1); version 8: `route_judgments` and the Jev decision columns); `migrateTo(db, version)` (M10.6): the base schema, then each migration up to `version`, once, under the same lock and re-read (`openDb` calls it with `SCHEMA_VERSION`; tests build an older file with it); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
+- `SCHEMA_VERSION = 8` (stage 3a review: version 2 below; stage 3b: version 3; M10.6: version 4; M11: version 5; version 6: ladder decision columns and `route_outcomes`; version 7: turn key and user index on `turns` (memory Stage 1); version 8: `route_judgments` and the Jev decision columns); `migrateTo(db, version)` (M10.6): the base schema, then each migration up to `version`, once, under the same lock and re-read (`openDb` calls it with `SCHEMA_VERSION`; tests build an older file with it); `openDb(path): DatabaseSync` (signature unchanged): `busy_timeout 5000`, `journal_mode = wal` on a file (not `:memory:`), the M1–M5 schema, then each migration once. Migration 1 runs under `begin immediate` and re-reads `schema_version` inside it, so two processes opening one file apply it once. It creates the §9.1 tables and indexes as written, the legacy run (`run_legacy`, kind `cli`, command `legacy`, version `pre-M6`, `config_hash ''`, `price_json '{}'`), `request_meta` for every request (legacy run, `ok = error_json is null`, `provider_kind 'unknown'`) and `conversation_meta` for every conversation (`project_source 'unknown'`).
 
 From `src/runs.ts` (used by `cli.ts` for `serve` and every command that opens the db, and by the test helper):
 - `LEGACY_RUN = "run_legacy"`; `type EngineRun = { id, kind, command, version, configHash }`.
@@ -99,15 +99,38 @@ Stage 1b:
 - **Schema version 3 edits stage 1a and 3a tests on purpose** (stage 3b): `runs.test.ts` "fresh db …" expects `SCHEMA_VERSION` 3 and rows 1–3, "openDb twice on one file …" three rows, and "schema version 2 …" rolls back with `version >= 2` (it deleted only version 2, so the newer version row would have stopped the migration) and expects version 3 at the end and on the M5 fixture.
 - **Schema version 4 edits the same `runs.test.ts` tests on purpose** (M10.6 Task 2): versions 1–4 and four rows; "schema version 2 …" and "schema version 3 …" also drop the six version-4 columns and delete `version >= 2` / `>= 3` before reopening (`alter table … add column` cannot rerun on a column that exists).
 
+## Schema map (version 8)
+
+Where each table came from, who writes it and who reads it. Dashboard reads go through `src/dashboard/queries.ts`, `metrics.ts`, `routing.ts` and `sensors.ts`; none reads a body column.
+
+| Table | Since | Written by | Read by |
+|---|---|---|---|
+| `conversations` | base | `record.ts` (upsert), `turns.ts` (turn_count), `router.ts` (binding), `memory/reflect.ts`, `memory/worker.ts` (reflection state) | server, worker, dashboard, `cost` |
+| `requests` | base | `record.ts` (`turn_id` by `turns.ts`) | everything: dashboard, `cost`, `compare`, reflection |
+| `turns`, `tool_calls` | base (`turn_key`, `user_index` v7; `result_chars`, `result_error` v4) | `turns.ts` | dashboard Conversations and Tools, reflection |
+| `memories`, `memories_fts`, `memory_audit`, `memory_saves` | base | `memory/store.ts`, `memory/save.ts` | `memory/search.ts`, context injection, dashboard Memories |
+| `context_blocks` | base | `context.ts` | `context.ts` (byte-for-byte re-insertion) |
+| `reflection_runs` (`outcome_missing` v6) | base | `memory/reflect.ts` | dashboard Reflection, sensors |
+| `engine_runs` | 1 | `runs.ts` (`startRun`, `addRunPrice`, `backfill`) | `cost.ts` via `pricedRows` (price snapshot) |
+| `events` | 1 | `events.ts` (the one sink) | dashboard Errors and Inbox, sensors |
+| `request_meta` (`context_status` v2; tool shape v4) | 1 | `record.ts`, `runs.ts` (backfill) | metrics, `cost.ts` (provider kind) |
+| `conversation_meta` | 1 | `record.ts` (the client's first row) | dashboard, profiles reports |
+| `memory_audit_meta`, `save_decisions`, `reflection_run_meta`, `context_items` | 1 | `memory/store.ts`, `memory/save.ts`, `memory/reflect.ts`, `record.ts` | dashboard Memories and Reflection, retrieval evals |
+| `annotations` (rebuilt v3 and v4 for new labels) | 1 | `dashboard/actions.ts` | dashboard Annotations, `eval.ts` |
+| `eval_runs`, `eval_results` | 1 | `eval.ts` | dashboard Annotations |
+| `route_decisions` (ladder columns v6; Jev columns v8) | 5 | `router.ts` | dashboard Cost and Routing |
+| `route_outcomes` | 6 | `judge.ts`, `memory/reflect.ts` | dashboard Routing |
+| `route_judgments` | 8 | `router.ts` | dashboard Routing (Jev section) |
+
+Indexes added without a version (created on every open when missing): `DASHBOARD_INDEXES` in `src/db.ts`. A new table takes the next number; check `SCHEMA_VERSION` first.
+
 ## 4. How to test
 
 ```bash
 npm test
 ```
 
-Passing output ends with `Tests  445 passed (445)` (23 new in this stage: 7 runs, 3 events, 6 server, 2 record, 2 translate, 1 each llm, redact, worker; plus the extended table-list test). Also `npm run typecheck` and `npm run check` (nothing besides the npm banner), and `node -e "import('./src/runs.ts')"`, `node -e "import('./src/events.ts')"` (print nothing). The file-db tests in `runs.test.ts` take a few seconds on Windows; the busy-timeout test holds a write lock from a worker thread for 300 ms.
-
-Stage 1b: `npm test` ends with `Tests  473 passed (473)` (28 new: 4 memory-store, 4 memory-save, 1 parse, 3 reflect, 1 worker, 2 memory-search, 2 context, 2 server, 4 cost, 3 cli; one context test updated on purpose, see `context.md` §3).
+Passing output ends with every test file passed (counts change; the suite is the reference). Also `npm run typecheck` and `npm run check` (nothing besides the npm banner), and `node -e "import('./src/runs.ts')"`, `node -e "import('./src/events.ts')"` (print nothing). The file-db tests in `runs.test.ts` take a few seconds on Windows; the busy-timeout test holds a write lock from a worker thread for 300 ms.
 
 ## 5. Known limits
 

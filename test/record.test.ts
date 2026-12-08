@@ -1,5 +1,5 @@
-import { test, expect } from "vitest";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { test, expect, vi } from "vitest";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -418,4 +418,16 @@ test("migration 7 adds turn_key and user_index", () => {
   expect(columns(db, "turns")).toEqual(expect.arrayContaining(["turn_key", "user_index"]));
   expect(db.prepare("select id, turn_key, user_index from turns").all()).toEqual([{ id: "tn1", turn_key: null, user_index: null }]);
   db.close();
+});
+
+test("a failed JSONL append after the commit keeps the row and reports on stderr", () => {
+  const { store, db, dir } = setup();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "blocker"), "x");
+  const blocked = new RecordStore(db, { trajectoriesDir: join(dir, "blocker"), storeBodies: "full", maskSecrets: true, ownSecrets: [] }); // a file where the folder should be
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { requestId } = blocked.write(record());
+  expect(db.prepare("select 1 from requests where id = ?").get(requestId)).toBeTruthy();
+  expect(String(err.mock.calls[0]?.[0])).toContain("record.jsonl_failed");
+  err.mockRestore();
 });

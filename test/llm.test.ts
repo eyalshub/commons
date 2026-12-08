@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { Catalog } from "../src/catalog.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
@@ -317,4 +317,18 @@ test("own call rows carry request_meta with the provider kind and reflection_run
     { purpose: "reflection", provider_kind: "openai", reflection_run_id: "rr_1", ok: 1, identity_source: null, route_source: null },
     { purpose: "embedding", provider_kind: "openai", reflection_run_id: null, ok: 1, identity_source: null, route_source: null },
   ]);
+});
+
+test("a failed row write after the call is logged, not thrown: complete answers, embed keeps its contract", async () => {
+  const { deps, store, logs } = setup();
+  vi.spyOn(store, "write").mockImplementation(() => {
+    throw Object.assign(new Error("database is locked"), { code: "record.write_failed", owner: "commons", retry: "unknown" });
+  });
+  const v = await embed(deps, { provider: "openai", model: "text-embedding-3-small", text: "x", timeoutMs: 2000 });
+  expect(v).toBeInstanceOf(Float32Array);
+  const c = await complete(deps, { model: "claude-test", system: "", user: "hi", maxTokens: 10, purpose: "judge", timeoutMs: 2000 });
+  expect(c.text).not.toBe("");
+  expect(c.requestId).toBeUndefined();
+  expect(logs.filter((l) => l.code === "record.write_failed")).toHaveLength(2);
+  vi.restoreAllMocks();
 });

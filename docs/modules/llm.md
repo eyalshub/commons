@@ -38,7 +38,7 @@ Supporting changes in M1 modules: `ClientName` gains `"commons"` (`src/identity.
 npm test
 ```
 
-Passing output ends with `Test Files  14 passed (14)` and `Tests  173 passed (173)` (163 before this task: M1's 155 plus Task 1's 6 config and 2 record tests; 10 llm). After M4 stage 2: `Test Files  21 passed (21)`, `Tests  351 passed (351)`; the llm tests add a provider `openrouter` at `<mock>/openrouter.ai/api/v1` whose answers carry `usage.cost` and `provider`, and a 500 mode. The llm tests start one `node:http` mock in `beforeAll` that answers `/v1/messages`, `/v1/chat/completions` and `/v1/embeddings` with non-stream JSON, and per test switches to never answering (timeout), answering 429, or answering with `text/event-stream`; a provider named `down` points at `127.0.0.1:1` for the unreachable case. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with every test file passed (counts change; the suite is the reference). The llm tests add a provider `openrouter` at `<mock>/openrouter.ai/api/v1` whose answers carry `usage.cost` and `provider`, and a 500 mode. The llm tests start one `node:http` mock in `beforeAll` that answers `/v1/messages`, `/v1/chat/completions` and `/v1/embeddings` with non-stream JSON, and per test switches to never answering (timeout), answering 429, or answering with `text/event-stream`; a provider named `down` points at `127.0.0.1:1` for the unreachable case. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/llm.ts')"
@@ -46,6 +46,7 @@ node -e "import('./src/llm.ts')"
 
 ## 5. Known limits
 
+- **A failed row write never fails the call.** The upstream call has already happened, so `call` logs `record.write_failed` through `deps.log` and goes on: `complete` and `send` return the answer without a `requestId`, and `embed` keeps its null-on-failure contract.
 - **A provider that streams anyway.** `complete` never sets `stream`, but a proxy that streams regardless answers `text/event-stream`; the body is not a JSON object, so the call fails with `upstream.bad_response`, the row keeps the raw SSE text in `response_json`, and the judge or reflection that needed the answer gets nothing. There is no SSE assembly here (tested: "a provider that streams anyway").
 - **An embeddings endpoint whose dimension changes between calls** (the model was swapped in `commons.yaml`, or the provider upgraded it) is not detected: `embed` returns whatever length comes back, and nothing compares it with the vectors already stored in `memories.embedding`. Cosine similarity over two lengths is meaningless; the search stage must skip rows whose stored length differs from the query vector's and the module that stores vectors should record the dimension or the model with them. Re-embedding the store is the only repair.
 - **Anthropic has no embeddings endpoint.** `loadConfig` rejects `memory.embedding.provider` unless its kind is `openai`, and `embed` only ever builds `<url>/embeddings` with a bearer header; pointing it at an Anthropic provider through a hand-built config gets a 404, logged as `commons.embed_failed`, and keyword-only search.

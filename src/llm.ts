@@ -81,28 +81,33 @@ async function call(deps: OwnCallDeps, c: Call): Promise<Outcome> {
   }
   out.ms = Date.now() - t0;
   if (out.error) out.usage = nullUsage();
-  out.requestId = deps.store.write({
-    identity: { conversationId: deps.conversationId, conversationKey: "commons", client: "commons" },
-    at,
-    endpoint: c.endpoint,
-    origin: "commons",
-    purpose: (deps.purposePrefix ?? "") + c.purpose,
-    requestedModel: c.requested,
-    servedModel: c.served,
-    servedProvider: out.servedProvider,
-    stream: false,
-    requestBody: sent,
-    responseBody: out.body,
-    delta: { kind: "side_call" },
-    usage: out.usage,
-    costUsd: out.costUsd,
-    firstByteMs: null,
-    durationMs: out.ms,
-    stopReason,
-    error: out.error,
-    compareGroup: c.compareGroup,
-    meta: { providerKind: kind, reflectionRunId: deps.reflectionRunId ?? null },
-  }).requestId;
+  // the upstream call already happened (and was paid for): a failed row write is logged, never thrown, so embed's null-on-failure contract holds
+  try {
+    out.requestId = deps.store.write({
+      identity: { conversationId: deps.conversationId, conversationKey: "commons", client: "commons" },
+      at,
+      endpoint: c.endpoint,
+      origin: "commons",
+      purpose: (deps.purposePrefix ?? "") + c.purpose,
+      requestedModel: c.requested,
+      servedModel: c.served,
+      servedProvider: out.servedProvider,
+      stream: false,
+      requestBody: sent,
+      responseBody: out.body,
+      delta: { kind: "side_call" },
+      usage: out.usage,
+      costUsd: out.costUsd,
+      firstByteMs: null,
+      durationMs: out.ms,
+      stopReason,
+      error: out.error,
+      compareGroup: c.compareGroup,
+      meta: { providerKind: kind, reflectionRunId: deps.reflectionRunId ?? null },
+    }).requestId;
+  } catch (e) {
+    deps.log({ code: "record.write_failed", owner: "commons", retry: "unknown", message: e instanceof Error ? e.message : String(e) });
+  }
   return out;
 }
 
