@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db.ts";
@@ -595,6 +595,18 @@ test("a parse failure keeps the raw reply and raw_reply_path names it; a repeat 
     { reflection_run_id: first.id, raw_reply_path: `reflection-failures/${CV}-1.txt` },
     { reflection_run_id: second.id, raw_reply_path: `reflection-failures/${CV}-1-${second.id}.txt` },
   ]);
+});
+
+test("a failure dump that cannot be written is logged, and the run row and the watermark still land (no paid retry loop)", async () => {
+  const s = twoTurns();
+  const r = reflector(s, ["garbage one", "garbage two"]);
+  writeFileSync(r.failuresDir, "a file where the folder should be");
+  const run = (await r.run())!;
+  expect(run.failure).toBe("parse");
+  expect(r.logs.some((l) => l.code === "reflection.dump_failed")).toBe(true);
+  expect(s.db.prepare("select count(*) as n from reflection_runs").get()).toEqual({ n: 1 });
+  expect(s.db.prepare("select reflected_through from conversations where id = ?").get(CV)).toEqual({ reflected_through: run.to_turn });
+  expect(s.db.prepare("select raw_reply_path from reflection_run_meta").get()).toEqual({ raw_reply_path: null });
 });
 
 test("buildTranscript with toTurn stops at that turn; without it unchanged", () => {

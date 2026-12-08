@@ -261,19 +261,24 @@ export async function reflectConversation(deps: ReflectDeps, conversationId: str
     }
     if (run.failure === "call") break; // the chunks before this one are saved and idempotent; this one and the rest wait for the next pass
     if (!parsed.ok) {
-      mkdirSync(deps.failuresDir, { recursive: true });
-      // the first failure of a from_turn keeps M3's name (a later chunk adds -c<n>); a repeat adds the run id instead of overwriting it
-      const text = deps.mask(out!.text);
-      const base = `${conversationId}-${run.from_turn}${n ? `-c${n + 1}` : ""}`;
-      let name = `${base}.txt`;
+      // the dump is evidence, not the pass: a disk error is logged, never thrown, or no run row and no watermark would be written and the next poll would pay for the same chunk again
       try {
-        writeFileSync(join(deps.failuresDir, name), text, { flag: "wx" });
+        mkdirSync(deps.failuresDir, { recursive: true });
+        // the first failure of a from_turn keeps M3's name (a later chunk adds -c<n>); a repeat adds the run id instead of overwriting it
+        const text = deps.mask(out!.text);
+        const base = `${conversationId}-${run.from_turn}${n ? `-c${n + 1}` : ""}`;
+        let name = `${base}.txt`;
+        try {
+          writeFileSync(join(deps.failuresDir, name), text, { flag: "wx" });
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+          name = `${base}-${run.id}.txt`;
+          writeFileSync(join(deps.failuresDir, name), text);
+        }
+        rawReplyPath ??= `${basename(deps.failuresDir)}/${name}`; // relative to data_dir; the first failed chunk's file
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        name = `${base}-${run.id}.txt`;
-        writeFileSync(join(deps.failuresDir, name), text);
+        deps.log({ code: "reflection.dump_failed", owner: "commons", retry: "never", message: messageOf(e) });
       }
-      rawReplyPath ??= `${basename(deps.failuresDir)}/${name}`; // relative to data_dir; the first failed chunk's file
       parseFailed = true;
       if (run.failure === null) run.failure = "parse"; // a save failure outranks it: the watermark must not move past the lost save
       if (!saveFailed) safeThrough = chunk.toTurn;
