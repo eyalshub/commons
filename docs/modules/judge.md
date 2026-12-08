@@ -22,14 +22,14 @@ Reports how often the judge agrees with the latest reflection row on `task` and 
 
 - `JudgeDeps.send` (default `complete`): the tests' fake, so no test makes a network call.
 - The sample is `ceil(n × pct / 100)` candidates after a Fisher-Yates shuffle with `random`, then graded in conversation-id order (stable output).
-- The first call is always made when `maxUsd > 0`; each later call is made only while `costUsd + last call's cost ≤ maxUsd`. `--max-usd 0` makes no call.
+- Every call, the first included, is priced before it is sent (Fix round 1) and made only while `costUsd + max(estimate, last call's cost) ≤ maxUsd`. `--max-usd 0` makes no call.
 - The cost is the provider's reported cost, else the recorded row priced by `priceRequests`. A call whose cost is still unknown stops the run after it (`stopped_at_budget: true`), because the budget can no longer be kept.
 - A reply with no readable outcome costs money and writes no row; the conversation stays a candidate for the next run.
 - The CLI checks the model's provider key before opening the database, as `reflect` does.
 
 ## 4. How to test
 
-`npx vitest run test/judge.test.ts` prints `Tests  5 passed (5)`: a sample with agreement (4 conversations, agreeTask 0.5), the budget stop (0.02 per call, max 0.05 → 2 graded), a ladder model or an uncatalogued one refused before any call, already-judged conversations skipped, and `trimTranscript`. `test/cli.test.ts` still passes (the usage text gained one line).
+`npx vitest run test/judge.test.ts` (and `npm test` for the whole suite): a sample with agreement (4 conversations, agreeTask 0.5), the budget stop (0.02 per call, max 0.05 → 2 graded), a ladder model or an uncatalogued one refused before any call, already-judged conversations skipped, a first call estimated over the budget never sent, a model without a price refused, a pasted-document chat kept within `judge_max_chars`, and `trimTranscript` within `maxChars`. `test/cli.test.ts` still passes (the usage text gained one line).
 
 ## 5. Known limits
 

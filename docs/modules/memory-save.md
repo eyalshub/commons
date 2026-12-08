@@ -66,7 +66,7 @@ M6 stage 1b (Task 4):
 npm test
 ```
 
-Passing output ends with `Test Files  18 passed (18)` and `Tests  265 passed (265)` after M3 stage 1, 30 of them in `memory-save` (17 probes and 13 unit tests). History: 221 after M2 Task 5, 256 after the M2 closing review. The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Passing output ends with every test file passed (counts change; the suite is the reference; `memory-save.test.ts` holds the judge probes and the unit tests). The file mocks `../src/llm.ts` so `makeJudge` is tested against a fake `complete`; everything else runs on `openDb(":memory:")` with `redactSecrets` as the mask and a fixed clock. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/save.ts')"

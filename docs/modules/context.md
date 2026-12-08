@@ -75,7 +75,7 @@ M6 stage 1b (Task 5):
 npm test
 ```
 
-A passing run ends with `Test Files  18 passed (18)` and `Tests  237 passed (237)` at this stage (256 after the M2 closing review): 16 new (12 in `context`, 3 in `server`, 1 in `replay`), 221 before this stage. M7 Stage 4 (Tasks 6–7): 685 tests, 8 added by Task 7 (6 in `context`, 1 in `config`, 1 in `metrics`); all passing after the replay expectations were updated for no-repeat (§5). Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
+A passing run ends with every test file passed (counts change; the suite is the reference); the replay expectations were updated for no-repeat (§5). Also run `npm run typecheck` and `npm run check`; both print nothing past the npm banner. The import check must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/context.ts')"

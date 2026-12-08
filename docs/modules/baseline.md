@@ -46,7 +46,7 @@ npx vitest run test/cli.test.ts -t baseline
 npx vitest run test/dashboard-api.test.ts test/dashboard-security.test.ts
 ```
 
-`baseline.test.ts` prints `Tests  8 passed (8)`: every key and the engine runs on the seeded database, no prompt text and no conversation id in the JSON, a slash in a label refused, no overwrite, lower / higher / same verdicts, neutral `model_spend_share` as changed, n/a, and every name has a direction. The CLI tests spawn node on a temp `commons.yaml` (about 10 s each on Windows).
+`baseline.test.ts` covers: every key and the engine runs on the seeded database, no prompt text and no conversation id in the JSON, a slash in a label refused, no overwrite, lower / higher / same verdicts, neutral `model_spend_share` as changed, n/a, and every name has a direction. The CLI tests spawn node on a temp `commons.yaml` (about 10 s each on Windows).
 
 ## 5. Known limits
 

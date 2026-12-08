@@ -69,7 +69,7 @@ Terminal frame: Anthropic `message_stop`; OpenAI `data: [DONE]`. `stopReason` is
 npm test
 ```
 
-Passing output ends with `Test Files  8 passed (8)` and `Tests  111 passed (111)` (16 in `forward.test.ts`: 3 prepareBody, 1 headers, 3 streams incl. CRLF, 1 OpenRouter, 1 non-stream, 1 count_tokens, 1 json answer to a stream request, 1 stream death, 1 4xx/5xx with `retry-after`, 1 first byte, 1 client abort, 1 unreachable; the branch review added 1 parse fault; M5 added 6 translation tests (non-stream, stream, stream death, 429, OpenRouter stream, passthrough guard) and 2 OpenRouter Anthropic-stream tests; review round 1 added 4 (translator throw, 2xx array, content-type, cut body): 29 now, and the full `npm test` prints `Tests  410 passed (410)`). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
+Passing output ends with every test file passed (counts change; the suite is the reference). Also `npm run typecheck`, `npm run check` (both print nothing) and the no-build import check:
 
 ```bash
 node -e "import('./src/sse.ts').then(()=>import('./src/forward.ts'))"

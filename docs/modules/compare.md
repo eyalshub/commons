@@ -36,7 +36,7 @@ npx vitest run test/compare.test.ts test/cli.test.ts
 npm test
 ```
 
-`test/compare.test.ts` runs 9 tests against a local `node:http` mock answering both formats (500 for a model whose name starts with `fail`, a reported cost and provider under `/openrouter.ai/`), with a client request recorded through `RecordStore.write` and `TurnTracker.apply` whose body holds `TOKEN=supersecretvalue123456` and `stream: true`. The cli file adds 6 spawned-CLI tests. After this stage `npm test` ends with `Test Files  22 passed (22)` and `Tests  367 passed (367)`. `npm run typecheck` and `npm run check` print nothing; `node -e "import('./src/compare.ts')"` prints nothing and exits 0.
+`test/compare.test.ts` runs its tests against a local `node:http` mock answering both formats (500 for a model whose name starts with `fail`, a reported cost and provider under `/openrouter.ai/`), with a client request recorded through `RecordStore.write` and `TurnTracker.apply` whose body holds `TOKEN=supersecretvalue123456` and `stream: true`. The cli file adds 6 spawned-CLI tests. `npm test` runs the whole suite. `npm run typecheck` and `npm run check` print nothing; `node -e "import('./src/compare.ts')"` prints nothing and exits 0.
 
 ## 5. Known limits
 

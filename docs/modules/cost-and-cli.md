@@ -2,6 +2,23 @@
 
 Files: `src/cost.ts`, `src/cli.ts`. Tests: `test/cost.test.ts`, `test/cli.test.ts`. Plan: Task 10 of `docs/archive/plans/2026-10-20-m1-passthrough-and-record.md`, Task 4 of `docs/archive/plans/2026-10-21-m4-routing-and-compare.md`; spec §14, §9 step 8, §8 (prices), §18.
 
+## Commands
+
+| Command | What it does | Module doc |
+|---|---|---|
+| `init` | writes `commons.yaml` | this page |
+| `serve` | runs the gateway, worker, discovery, backup and dashboard | this page, `server.md` |
+| `dashboard` | prints a fresh one-time dashboard link | `dashboard-api.md` |
+| `cost` | prices one conversation | this page |
+| `check` | runs the private-material script | this page |
+| `memory` | list, show, search, add, delete, restore, move | `memory-cli.md` |
+| `reflect` | reflects quiet conversations now | `reflect.md`, `worker.md` |
+| `compare` | one prompt or request through several models | `compare.md` |
+| `eval` | runs annotation evals | `eval.md` |
+| `eval-retrieval` | retrieval quality on a fixed set | `eval.md` |
+| `baseline` (and `baseline diff`) | writes or compares metric snapshots | `baseline.md` |
+| `judge` | re-grades a sample of ladder chats | `judge.md` |
+
 ## 1. What it does
 
 `cost.ts` prices recorded request rows: catalog price or an override per row, a provider-reported cost winning over the computed one, `unknown` for anything it cannot price, and two totals (`agent` for the client's rows, `overhead` for `origin = 'commons'` rows).
@@ -10,7 +27,7 @@ Both run under Node's strip-only TypeScript mode: no build, no bundler, `node:ut
 
 ## 2. What it exports and who uses it
 
-From `src/cost.ts` (the four names the plan lists, nothing else):
+From `src/cost.ts` (the four names the plan listed; later stages exported more, see the M6 stage 1b notes below: `CostResult`, `PricedRow`):
 - `type PriceOverride = Partial<Record<"in" | "out" | "cache_read" | "cache_write", number>>`.
 - `type CostLine = { seq, model, usage: Usage, reported: number | null, computed: number | null, unknown: boolean }`.
 - `priceRequests(rows: RequestRow[], catalog: Catalog, override?: PriceOverride): { lines, agent, overhead, unknownModels }`. `computed = (input×in + output×out + cache_read×cache_read + cache_write×cache_write) / 1e6`, `null` when any usage field is `NULL` or when a price field is missing for usage the row has (a missing field only passes when that usage is exactly `0`; a missing price is never a zero price); the row's cost is `reported ?? computed`; `unknown` is true when both are `null`, and such rows are left out of both totals. Rows with `endpoint = 'count_tokens'` are skipped before anything else (branch review): a token count has no usage and is never spend, so it is in neither the table, the totals nor `unknownModels`. `unknownModels` lists, once each in first-seen order, the served models whose (catalog or merged override) price has such a gap on a row without a reported cost; `NULL` usage counts as needing every field, so an uncatalogued model is listed even when its rows carry no usage. **Fields a format never carries (M4, D1 option A):** when `usage_input` is not `NULL` (the usage frame arrived), pricing reads a `NULL` `cache_read` or `cache_write` as 0 on a `chat_completions` row, and a `NULL` `output`, `cache_read` or `cache_write` as 0 on an `embeddings` row; `computed` uses that priced copy, so a `messages` row, and any row with `NULL` `usage_input` (aborted stream, error), stays `unknown`. The `unknownModels` gap check zeroes those fields whatever `usage_input` is (review round 1): a failed embedding or chat row of a model priced for everything its format carries is `unknown` but does not list the model. `CostLine.usage` is the stored usage, so the table still prints `-` for those fields.
@@ -50,7 +67,7 @@ M6 stage 1b (Task 7):
 npm test
 ```
 
-Passing output ends with `Test Files  13 passed (13)` and `Tests  155 passed (155)` (128 before this stage, including the identity fallback fix that followed the smoke, 11 cost, 11 cli, plus the branch review's 1 config, 1 forward, 2 record and 1 server tests). The cost tests build `RequestRow`s by hand for each pricing rule and, for the fixture total, replay `fixtures/claude-code-loop.jsonl` through the real server against the mock upstream, pin the nine rows' usage, and compare `agent` with the hand sum written in the test (`0.0237506` USD at the spec §8 prices, six decimals). The cli tests spawn `node src/cli.ts` in a temp directory with an environment holding no provider keys; the `serve` test waits for the `listening` line, fetches `/health` and kills the child. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which prints the usage line and exits 2:
+All tests pass (`npm test` prints the counts, not this page). The cost tests build `RequestRow`s by hand for each pricing rule and, for the fixture total, replay `fixtures/claude-code-loop.jsonl` through the real server against the mock upstream, pin the nine rows' usage, and compare `agent` with the hand sum written in the test (`0.0237506` USD at the spec §8 prices, six decimals). The cli tests spawn `node src/cli.ts` in a temp directory with an environment holding no provider keys; the `serve` test waits for the `listening` line, fetches `/health` and kills the child. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which prints the usage line and exits 2:
 
 ```bash
 node src/cli.ts

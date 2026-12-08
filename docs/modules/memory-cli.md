@@ -36,7 +36,7 @@ The server now records `delta.context = { status: "error", items: [] }` when `en
 npm test
 ```
 
-Passing output ends with `Test Files  18 passed (18)` and `Tests  256 passed (256)` (237 before this stage plus 7 cli tests; then review round 1: 4 cli tests, 2 store tests, 1 save probe; round 2: 1 store test, 1 cli test for `cost` on a locked database; M2 closing review: 1 config test, 2 context tests; the server change is one more assertion in an existing test). The locked-database cli tests hold `begin exclusive` from the test process, so it waits out the 5 s timeout. The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
+Passing output ends with every test file passed (counts change; the suite is the reference). The locked-database cli tests hold `begin exclusive` from the test process, so it waits out the 5 s timeout. The cli tests spawn `node src/cli.ts` in a temp `data_dir` with a fast-tier judge model whose key variable is unset, so every judge is silent and there is no embedding; the supersede for `restore` and the `_unassigned` row are seeded with `MemoryStore` directly, since the CLI cannot produce either without a judge or the reflection worker. Also `npm run typecheck` and `npm run check`, both silent.
 
 ## 5. Known limits
 

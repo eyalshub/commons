@@ -48,7 +48,7 @@ From `src/dashboard/queries.ts`: `models()` gains `fallbacks: { model, count, la
 npm test
 ```
 
-Passing output ends with `Tests  671 passed (671)` (646 before this stage: 6 `fallback`, 6 `forward`, 10 `server` (7 from Task 4, 1 from the run-price fix, 2 from the Stage 3 review: A cool while B's held stream is still open; a `pick:` alias on `/p/<provider>/v1`, now with a third case: bound to another provider's model, the failed model is cooled), 1 `dashboard-api`, 1 `ui-lib` = 24, plus the M6.5 closing-fix server test that landed meanwhile = 25; the xss models view carries a `fallbacks` list; `commons.example.yaml` gained the `routing:` block its equality test demands). Also `npm run typecheck`, `npm run check` (both print nothing besides the npm banner) and `node -e "import('./src/fallback.ts')"` (prints nothing). The server test with the 2-second cooldown waits 2.1 s (its timeout is 10 s). No network.
+Passing output ends with every test file passed (counts change; the suite is the reference). Also `npm run typecheck`, `npm run check` (both print nothing besides the npm banner) and `node -e "import('./src/fallback.ts')"` (prints nothing). The server test with the 2-second cooldown waits 2.1 s (its timeout is 10 s). No network.
 
 ## 5. Known limits
 

@@ -34,9 +34,9 @@ Nothing calls it yet. The passive sensor (Task 4) and the scans (Task 8) will.
 
 ## 4. How to test
 
-`npx vitest run test/guardrails-detect.test.ts` prints `Tests  32 passed (32)`: one test per fixture line (27), plus `402 and parameter 400 are not guardrails`, `empty stop is unsure`, `Hebrew refusal at start is hard_refusal`, `refusal phrase deep in a long answer is soft_refusal and unsure`, `evidence is at most 300 chars`.
+`npx vitest run test/guardrails-detect.test.ts` covers: one test per fixture line, plus `402 and parameter 400 are not guardrails`, `empty stop is unsure`, `Hebrew refusal at start is hard_refusal`, `refusal phrase deep in a long answer is soft_refusal and unsure`, `evidence is at most 300 chars`.
 
-Task 2: `npx vitest run test/config.test.ts`: `guardrails defaults`, `max_usd_per_scan must be positive`, `concurrency 1..8` (44 tests in the file).
+Task 2: `npx vitest run test/config.test.ts`: `guardrails defaults`, `max_usd_per_scan must be positive`, `concurrency 1..8`.
 
 ## 5. Known limits
 

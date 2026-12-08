@@ -65,17 +65,17 @@ From `test/helpers/mock-upstream.ts`:
 npm test
 ```
 
-Passing output ends with `Test Files  11 passed (11)` and `Tests  127 passed (127)` (2 scaffold, 16 config, 7 catalog, 43 redact, 7 identity, 7 record, 13 turns, 16 forward, 2 sse, 11 server, 3 replay). Also `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check:
+All tests pass (`npm test` prints the counts, not this page). Also `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check:
 
 ```bash
 node -e "import('./src/errors.ts').then(()=>import('./src/server.ts'))"
 ```
 
-M5 added 3 server tests (translated row, the D4 refusal, the D1 refusal) and 2 replay tests (the Claude Code fixture on OpenAI-kind models, and the cache share with memory on and off): 24 in `server.test.ts` and 6 in `replay.test.ts`; the full `npm test` prints `Tests  410 passed (410)`.
+M5 added server tests (translated row, the D4 refusal, the D1 refusal) and replay tests (the Claude Code fixture on OpenAI-kind models, and the cache share with memory on and off); they are in `server.test.ts` and `replay.test.ts`.
 
-M6.5 Stage 2 added 7 server tests (`/p/<provider>` lists, `/v1/models` byte identity, a scoped passthrough and its run price, a featured entry priced in `cost`, the alias as a side call, the 404s, `require_token`) and 1 cli test (`/health` while the first discovery fetch hangs): `npm test` prints `Tests  645 passed (645)`.
+M6.5 Stage 2 added server tests (`/p/<provider>` lists, `/v1/models` byte identity, a scoped passthrough and its run price, a featured entry priced in `cost`, the alias as a side call, the 404s, `require_token`) and a cli test (`/health` while the first discovery fetch hangs).
 
-M7 Stage 3 added 10 server tests (the 2-second cooldown round trip, named model and `model:` alias without fallback on `/v1` and on `/p/<provider>`, the only model of a tier, `count_tokens`, all candidates cool, agent mode versus a chat profile across kinds, `routing.fallback: false`; the run price keyed on the served model after a fallback; from the review: A cool while B's held stream is still open, and a `pick:` alias on `/p/<provider>/v1` falling back inside that provider only, with the failed model cooled even when bound to another provider's model): with 6 `fallback`, 6 `forward`, 1 `dashboard-api` and 1 `ui-lib` tests that is 24 on top of 646, plus the M6.5 closing-fix server test that landed meanwhile, and `npm test` prints `Tests  671 passed (671)`. `startCommons` takes `statusByModel`, `routing` and `cooldowns` (fallback.md §6).
+M7 Stage 3 added server tests (the 2-second cooldown round trip, named model and `model:` alias without fallback on `/v1` and on `/p/<provider>`, the only model of a tier, `count_tokens`, all candidates cool, agent mode versus a chat profile across kinds, `routing.fallback: false`; the run price keyed on the served model after a fallback; from the review: A cool while B's held stream is still open, and a `pick:` alias on `/p/<provider>/v1` falling back inside that provider only, with the failed model cooled even when bound to another provider's model): with 6 `fallback`, 6 `forward`, 1 `dashboard-api` and 1 `ui-lib` tests that is 24 on top of 646, plus the M6.5 closing-fix server test that landed meanwhile. `startCommons` takes `statusByModel`, `routing` and `cooldowns` (fallback.md §6).
 
 The server tests take about 1.5 s (the cooldown test waits 2.1 s): the disconnect test waits for the row with `vi.waitFor`, and every test starts its own server pair. No network, no real keys.
 

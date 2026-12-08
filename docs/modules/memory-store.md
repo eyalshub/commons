@@ -80,7 +80,7 @@ M10 Stage 1 (Task 2):
 npm test
 ```
 
-Memory Stage 1b: `test/memory-store.test.ts` gains `setEmbedding writes the vector and one audit row`; with `test/worker.test.ts` it prints `Tests  49 passed (49)`. After M10 Stage 1 `npx vitest run test/memory-search.test.ts test/retrieval-eval.test.ts` prints `Tests  17 passed (17)` (13 search, 4 retrieval eval; the whole suite 692). Passing output ended with `Test Files  16 passed (16)` and `Tests  196 passed (196)` (14 memory-store, 9 memory-search; 173 before this stage). After M3 stage 1: `Test Files  18 passed (18)`, `Tests  265 passed (265)` (17 memory-store). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
+Memory Stage 1b: `test/memory-store.test.ts` gains `setEmbedding writes the vector and one audit row`. Run `npx vitest run test/memory-store.test.ts test/memory-search.test.ts test/retrieval-eval.test.ts` (counts change; the suite is the reference). Both files run on `openDb(":memory:")`; the store tests inject `redactSecrets` as `mask` and a settable clock, the search tests a fake `embedOf` mapping four strings to fixed 3-dimension unit vectors and anything else to `null`. Also run `npm run typecheck` and `npm run check` (both print nothing) and the no-build import check, which must print nothing and exit 0:
 
 ```bash
 node -e "import('./src/memory/search.ts')"
