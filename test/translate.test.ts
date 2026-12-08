@@ -231,7 +231,7 @@ test("the claude-code fixture's rebuilt requests all translate, and every tool_r
 const answer = (message: Obj, finish_reason = "stop", usage?: Obj): Obj => ({ id: "chatcmpl_1", object: "chat.completion", choices: [{ index: 0, message, finish_reason }], ...(usage ? { usage } : {}) });
 
 test("stopReason maps stop, length, tool_calls, function_call, content_filter, null and an unknown value", () => {
-  expect(["stop", "length", "tool_calls", "function_call", "content_filter", null, "weird"].map(stopReason)).toEqual([
+  expect(["stop", "length", "tool_calls", "function_call", "content_filter", null, "weird"].map((f) => stopReason(f))).toEqual([
     "end_turn", "max_tokens", "tool_use", "tool_use", "refusal", "end_turn", "end_turn",
   ]);
 });
@@ -603,4 +603,16 @@ test("a single tool call with its arguments in three pieces: one block, one inpu
   expect(evs.map((e) => e.event)).toEqual(["message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
   expect(evs[1]!.data.content_block).toEqual({ type: "tool_use", id: "call_a", name: "Read", input: {} });
   expect(evs[2]!.data.delta).toEqual({ type: "input_json_delta", partial_json: '{"path":"a"}' });
+});
+
+test("tool calls beside finish_reason stop or none → stop_reason tool_use, in both paths", () => {
+  const call = { index: 0, id: "c1", type: "function", function: { name: "Bash", arguments: '{"cmd":"ls"}' } };
+  for (const finish of ["stop", null, "length"]) {
+    const want = finish === "length" ? "max_tokens" : "tool_use";
+    const msg = toAnthropicMessage({ id: "x", choices: [{ message: { content: null, tool_calls: [call] }, finish_reason: finish }] }, "m");
+    expect(msg.stop_reason).toBe(want);
+    const evs = run([chunk({ tool_calls: [call] }, finish), "[DONE]"]).evs;
+    expect(evs.find((e) => e.event === "message_delta")!.data.delta.stop_reason).toBe(want);
+  }
+  expect(run([chunk({ content: "x" }, "stop"), "[DONE]"]).evs.find((e) => e.event === "message_delta")!.data.delta.stop_reason).toBe("end_turn"); // no calls: unchanged
 });

@@ -1,7 +1,8 @@
 import { errorBody } from "../errors.ts";
 
-/** An OpenAI `finish_reason` as an Anthropic `stop_reason`. */
-export function stopReason(finish: unknown): string {
+/** An OpenAI `finish_reason` as an Anthropic `stop_reason`. Some compatible servers answer "stop" (or nothing) beside tool calls: the calls win, or the client would treat the turn as finished. */
+export function stopReason(finish: unknown, hasToolCalls = false): string {
+  if (hasToolCalls && (finish === "stop" || finish == null)) return "tool_use";
   if (finish === "length") return "max_tokens";
   if (finish === "tool_calls" || finish === "function_call") return "tool_use";
   if (finish === "content_filter") return "refusal";
@@ -31,7 +32,7 @@ export function toAnthropicMessage(body: Record<string, any>, model: string, dro
   for (const t of message.tool_calls ?? []) content.push({ type: "tool_use", id: t.id, name: t.function?.name, input: parseInput(t.function?.arguments) });
   return {
     id: "msg_" + (body.id ?? "translated"), type: "message", role: "assistant", model, content,
-    stop_reason: stopReason(choice?.finish_reason), stop_sequence: null, usage: anthropicUsage(body.usage),
+    stop_reason: stopReason(choice?.finish_reason, content.some((b) => b.type === "tool_use")), stop_sequence: null, usage: anthropicUsage(body.usage),
   };
 }
 

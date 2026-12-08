@@ -45,7 +45,7 @@ From `src/translate/stream.ts`:
 npx vitest run test/translate.test.ts
 ```
 
-A passing run prints `Tests  29 passed (29)`: 9 for Task 1, 5 for Task 2, 7 for Task 3, 3 from review round 1, 2 from M6 and 3 from M7 Task 2 (interleaved `A,B,A,text,B,A`; three parallel calls; one call in three pieces). The full `npm test` prints `Tests  613 passed (613)` at M7 Stage 1. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
+A passing run ends with every test file passed (counts change; the suite is the reference). Task 1 tests run on the requests rebuilt from the fixtures; Task 3 tests use hand-built streams, including interleaved parallel calls (`A,B,A,text,B,A`), three parallel calls and one call in three pieces. `npm run typecheck` and `npm run check` print nothing beyond the npm script header, and so does the no-build import check:
 
 ```bash
 node -e "import('./src/translate/openai.ts').then(()=>import('./src/translate/anthropic.ts')).then(()=>import('./src/translate/stream.ts'))"
@@ -64,6 +64,9 @@ The Task 1 tests run on the requests rebuilt from `fixtures/claude-code-loop.jso
 - **An assistant message with no text and no `tool_use`** (for example one holding only `thinking`) becomes `{ role: "assistant", content: null }` with no `tool_calls`. Some OpenAI-compatible servers reject that message.
 - **`n > 1` is not handled**: only `choices[0]` is read.
 - **A stream that dies before `[DONE]` loses its collected tool calls.** They are held until the terminal frame, so the client gets the text frames that arrived and nothing of any tool call (before M7 it got the partial tool frames, equally unusable). `forward` records `upstream.stream_closed` as before.
+- **Tool calls beside `finish_reason` `stop` or none** (seen from some OpenAI-compatible servers) give `stop_reason: tool_use`, in the message and in the stream; with `length` or `content_filter` the finish reason still wins. Without it the client would read the turn as finished.
+- **Malformed tool-call arguments** (not valid JSON) become `input: {}` in a non-streamed answer, silently: no `parse_fault`, no event. A stream passes the collected text through as `partial_json` unchanged, so the client sees the broken JSON. The two paths disagree and neither is recorded.
+- **`message.refusal`** (OpenAI's refusal text, with `content: null`) is dropped and not named in `dropped_fields`: the client gets an empty answer with `end_turn`.
 - **`stop_sequence` is always null**, because OpenAI does not say which stop string matched.
 - **Tool arguments are re-serialized** with `JSON.stringify(input)` in the client's key order. Two clients that send equal inputs with different key orders get different bytes.
 

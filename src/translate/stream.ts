@@ -44,8 +44,9 @@ export function anthropicStream(model: string, dropped?: string[]): StreamTransl
       }
       if (ev === "[DONE]") {
         ended = true;
+        const hasCalls = calls.size > 0;
         flush();
-        out.push(frame("message_delta", { delta: { stop_reason: stopReason(finish), stop_sequence: null }, usage: anthropicUsage(usage) }));
+        out.push(frame("message_delta", { delta: { stop_reason: stopReason(finish, hasCalls), stop_sequence: null }, usage: anthropicUsage(usage) }));
         out.push(frame("message_stop", {}));
         return out;
       }
