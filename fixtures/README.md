@@ -1,6 +1,22 @@
 # Fixtures
 
-Both files are **invented for this repository**. No line was recorded from a real session; the model names, session ids, tool ids, file names and shell output are made up, and nothing here comes from any other project.
+Every file and folder here, with its test. How the two recorded loops are built is explained below; the rest are small, made-up or hand-written sets (never real sessions, keys or personal data).
+
+| Entry | What | Used by |
+|---|---|---|
+| `claude-code-loop.jsonl`, `openai-loop.jsonl` | two invented agent loops (9 and 4 lines), described below | `test/replay.test.ts` via `test/helpers/replay.ts` |
+| `memory-probes.json` | 20 probes (`save` and `reflection` types): a memory save or a conversation, the expected outcome, a fake embedding vector | `test/memory-save.test.ts`, `test/reflect.test.ts` |
+| `retrieval-set.json` | `memories` (with 8-dimension vectors) and `cases` (a question and the memories it must find) | `commons eval-retrieval`, `test/retrieval-eval.test.ts` |
+| `route-cases.json` | 30 first messages with the tier the free rules must pick (empty, short, Hebrew, with a document) | `test/route-rules.test.ts` |
+| `route-signals.json` | `positive` (20) and `negative` (20) phrases for the "you were wrong" correction signal | `test/route-rules.test.ts` |
+| `guardrails/detect.jsonl` | 27 made-up labelled answers and errors (`name`, `input`, expected `outcome` and `layer`) | `test/guardrails-detect.test.ts` |
+| `cookbook/` | the chef importer's input in miniature: `RAW_recipes.csv` (12 invented Food.com-shaped recipes), `RAW_interactions.csv` (18 reviews), `pages.json` (2 Wikibooks-shaped pages) | `test/cookbook-import.test.ts`, `test/cookbook.test.ts`, `test/tools.test.ts` |
+
+Smaller test-only data lives in `test/fixtures/` (see `test/AGENTS.md`).
+
+## The two agent loops
+
+Both loop files are **invented for this repository**. No line was recorded from a real session; the model names, session ids, tool ids, file names and shell output are made up, and nothing here comes from any other project.
 
 Each file is one conversation in the trajectory line shape of the design spec (§12), one JSON object per line, plus one annotation field. `test/helpers/replay.ts` exports the type (`FixtureLine`); `test/replay.test.ts` runs them through the real server against the mock upstream.
 
