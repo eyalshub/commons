@@ -572,7 +572,7 @@ const DEFS: Record<string, Def> = {
           left join conversations c on c.id = case a.target_kind when 'conversation' then a.target_id when 'request' then (select conversation_id from requests where id = a.target_id)
             when 'turn' then (select conversation_id from turns where id = a.target_id) end
           left join conversation_meta cm on cm.conversation_id = c.id
-          where a.status = 'open' and a.created_at >= ? and a.created_at < ?`).all(w.fromIso, w.toIso) as Row[]),
+          where a.status = 'open' and a.label != 'benchmark' and a.created_at >= ? and a.created_at < ?`).all(w.fromIso, w.toIso) as Row[]),
     ],
     reduce: (rows) => {
       const turns = count(rows, (r) => r.src === "turn");

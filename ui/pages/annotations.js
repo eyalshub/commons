@@ -13,7 +13,7 @@ import { Act, FLAG_LABELS } from "./memory.js";
 const PAGE = 50;
 const RUNS = 8; // eval runs read into the per-case matrix, newest first
 const COMPARE_LABELS = ["bad_answer", "wrong_model", "too_expensive", "slow"];
-const LABELS = [...new Set(Object.values(FLAG_LABELS).flat())];
+const LABELS = [...new Set([...Object.values(FLAG_LABELS).flat(), "benchmark"])]; // benchmark marks are made on the Conversation page, listed here
 
 /** The URL's filters as the API query. @param {Record<string, string>} state */
 export const annotationQuery = (state) => ({ status: state.status, label: state.label, target_kind: state.target_kind, cursor: state.cursor, limit: PAGE });

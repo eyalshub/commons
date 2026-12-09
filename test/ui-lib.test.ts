@@ -129,7 +129,7 @@ describe("ui files", () => {
 import { metricTiles, profileTable, spendToday } from "../ui/pages/overview.js";
 import { inboxSections } from "../ui/pages/inbox.js";
 import { conversationTable, toQuery } from "../ui/pages/conversations.js";
-import { mergePages, routeDecisionsModel } from "../ui/pages/conversation.js";
+import { mergePages, requestView, routeDecisionsModel } from "../ui/pages/conversation.js";
 import { spendText } from "../ui/lib/format.js";
 
 const zero = { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 };
@@ -232,6 +232,16 @@ describe("page models", () => {
     expect(m.events).toEqual([1]);
   });
 
+  test("a request offers Add to benchmark, or Remove from benchmark when it is marked", () => {
+    const r = { id: "rq_1", seq: 1, at: "2026-11-01T10:00:00.000Z", origin: "client", ok: true, served_model: "m", benchmark: null };
+    expect(textOf(requestView(r, "UTC"))).toContain("Add to benchmark");
+    expect(textOf(requestView(r, "UTC"))).not.toContain("Remove from benchmark");
+    const marked = textOf(requestView({ ...r, benchmark: "an_1" }, "UTC"));
+    expect(marked).toContain("Remove from benchmark");
+    expect(marked).not.toContain("Add to benchmark");
+    expect(textOf(requestView({ ...r, hidden: "arm" }, "UTC"))).not.toContain("benchmark"); // a hidden arm has no actions
+  });
+
   test("timeline pages merge keeps the route decisions of the last page", () => {
     const page = (route_decisions: unknown[]) => ({ conversation: { id: "cv" }, turns: [], unturned: [], tool_calls: [], next: null, reflection_runs: [], events: [], route_decisions });
     expect(mergePages([page([{ model: "a" }]), page([{ model: "a" }])]).route_decisions).toEqual([{ model: "a" }]);
@@ -250,8 +260,7 @@ describe("page models", () => {
     expect(t.rows[0]!.cells).toContain("chat · 2");
     expect(t.rows[1]!.cells).toContain("long message");
     expect(routeDecisionsModel([], "UTC").empty.length).toBeGreaterThan(20);
-  });
-});
+  });});
 
 // ---- review round 1: edges --------------------------------------------------------------------------------
 
@@ -468,6 +477,11 @@ describe("memory pages", () => {
     expect(actionRequest("add", null, { kind: "fact", title: "t", content: "c", project: "alpha", valid_from: "" })).toEqual({ path: "memories", body: { kind: "fact", title: "t", content: "c", project: "alpha" } });
     expect(actionRequest("add", null, { kind: "fact", title: "t", content: "c", global: true, project: "x" })).toEqual({ path: "memories", body: { kind: "fact", title: "t", content: "c", global: true } });
     expect(actionRequest("correct", "m/1", { content: "c", title: "", valid_from: "2099-01-01" })).toEqual({ path: "memories/m%2F1/correct", body: { content: "c", valid_from: "2099-01-01" } });
+    expect(actionRequest("benchmark_add", "rq_1", { note: "web research" })).toEqual({ path: "annotations", body: { target_kind: "request", target_id: "rq_1", label: "benchmark", note: "web research" } });
+    expect(actionRequest("benchmark_add", "rq_1", {})).toEqual({ path: "annotations", body: { target_kind: "request", target_id: "rq_1", label: "benchmark" } });
+    expect(actionRequest("benchmark_remove", "an_1", {})).toEqual({ path: "annotations/an_1/resolve", body: { status: "wont_fix" } });
+    expect(confirmText("benchmark_add", { id: "rq_1", input: { note: "web research" }, kind: "request" })).toContain("benchmark");
+    expect(confirmText("benchmark_remove", { id: "an_1", input: {}, kind: "request" })).toContain("wont_fix");
     expect(actionRequest("move", "m1", { project: "beta" })).toEqual({ path: "memories/m1/move", body: { project: "beta" } });
     expect(actionRequest("move", "m1", { global: true })).toEqual({ path: "memories/m1/move", body: { global: true } });
     expect(actionRequest("delete", "m1", {})).toEqual({ path: "memories/m1/delete", body: {} });

@@ -85,8 +85,12 @@ const candidates = (items) =>
     empty: "No candidate: the context step did not search for this request, or found nothing.",
   });
 
-/** One request of the timeline. A hidden memory_baseline arm shows only why it is hidden (§13 step 5). @param {any} r @param {string} tz */
-export function requestView(r, tz) {
+/**
+ * One request of the timeline. A hidden memory_baseline arm shows only why it is hidden (§13 step 5). `r.benchmark` (conversation pages only) is the
+ * request's open benchmark mark, an annotation id or null: it picks Add or Remove, and `marked(requestId, answer)` hears the answer.
+ * @param {any} r @param {string} tz @param {(requestId: string, result: any) => void} [marked]
+ */
+export function requestView(r, tz, marked = quiet) {
   const who = r.purpose ? `${r.origin} · ${r.purpose}` : r.origin;
   const head = html`<summary>
     <span class="mono">${`#${r.seq}`}</span><span>${when(r.at, tz)}</span><span>${who}</span><span dir="auto">${r.served_model ?? "—"}</span>
@@ -115,6 +119,7 @@ export function requestView(r, tz) {
     <div class="actions row">
       <${Act} action="flag" id=${r.id} kind="request" onDone=${quiet} />
       <${Act} action="compare" id=${r.id} defaults=${{ models: r.served_model ?? "" }} onDone=${quiet} />
+      ${r.benchmark === undefined ? null : r.benchmark ? html`<${Act} action="benchmark_remove" id=${r.benchmark} kind="request" onDone=${(/** @type {any} */ res) => marked(r.id, res)} />` : html`<${Act} action="benchmark_add" id=${r.id} kind="request" onDone=${(/** @type {any} */ res) => marked(r.id, res)} />`}
     </div>
     <${RequestBodies} id=${r.id} tz=${tz} />
   </div></details>`;
@@ -202,13 +207,15 @@ const runsTable = (runs, tz) =>
 
 /**
  * The detail page: first page of the timeline, then "Load more" appends the next (50 requests a page).
- * @extends {Component<{ id: string, tz: string }, { pages: any[], error: Error | null, loading: boolean }>}
+ * @extends {Component<{ id: string, tz: string }, { pages: any[], error: Error | null, loading: boolean, marks: Record<string, string | null> }>}
  */
 export class Conversation extends Component {
   /** @param {{ id: string, tz: string }} props */
   constructor(props) {
     super(props);
-    this.state = { pages: /** @type {any[]} */ ([]), error: /** @type {Error | null} */ (null), loading: true };
+    this.state = { pages: /** @type {any[]} */ ([]), error: /** @type {Error | null} */ (null), loading: true, marks: /** @type {Record<string, string | null>} */ ({}) };
+    // a benchmark mark added or removed here shows at once, without reloading the timeline: the answer is the annotation row
+    this.marked = (/** @type {string} */ requestId, /** @type {any} */ res) => this.setState({ marks: { ...this.state.marks, [requestId]: res?.status === "open" ? res.id : null } });
     this.more = () => void this.load(this.state.pages[this.state.pages.length - 1]?.next ?? undefined);
   }
   componentDidMount() {
@@ -225,7 +232,8 @@ export class Conversation extends Component {
     }
   }
   render() {
-    const { pages, error, loading } = this.state;
+    const { pages, error, loading, marks } = this.state;
+    const view = (/** @type {any} */ r) => requestView(r.id in marks ? { ...r, benchmark: marks[r.id] } : r, tz, this.marked);
     const tz = this.props.tz;
     if (!pages.length) return html`<h1 dir="auto">${this.props.id}</h1>${loading ? html`<p class="loading" role="status">Loading…</p>` : html`<${ErrorBox} error=${error} />`}`;
     const d = mergePages(pages);
@@ -242,9 +250,9 @@ export class Conversation extends Component {
         <h3>${`Turn ${t.idx}`} <span class="tag">${t.status}</span></h3>
         <p class="prompt" dir="auto">${t.prompt_text ?? ""}</p>
         <div class="actions row"><${Act} action="flag" id=${t.id} kind="turn" onDone=${quiet} /></div>
-        ${t.requests.map((/** @type {any} */ r) => requestView(r, tz))}
+        ${t.requests.map(view)}
       </section>`)}
-      ${d.unturned.length ? html`<section class="turn"><h3>Outside turns</h3><p class="muted">Side calls, Commons' own calls, count_tokens and failed requests.</p>${d.unturned.map((r) => requestView(r, tz))}</section>` : null}
+      ${d.unturned.length ? html`<section class="turn"><h3>Outside turns</h3><p class="muted">Side calls, Commons' own calls, count_tokens and failed requests.</p>${d.unturned.map(view)}</section>` : null}
       <${ErrorBox} error=${error} />
       ${d.next ? html`<p><button type="button" onClick=${this.more} disabled=${loading}>${loading ? "Loading…" : "Load the next 50 requests"}</button></p>` : null}
       ${d.route_decisions.length ? html`<h2>Routing decisions</h2>${table(routeDecisionsModel(d.route_decisions, tz))}` : null}

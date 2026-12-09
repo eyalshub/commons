@@ -211,3 +211,8 @@ Stage 3b's run (before 16a-16c) did not complete at this scale: `/metrics?range=
 - `GET /routing` gains `jev`: `jevSummary(db, w)` (`src/dashboard/routing.ts`), null when the window has no `route_judgments` row. `JevSummary = { calls, failures, p50_ms, p90_ms, cost_usd, by_family, by_rung, openers, provisional_rebinds, upgrades, shadow_down, new_task_high, prompt_versions, by_family_rung: [{ family, rung, n }], by_acted }`. `calls`, `failures`, the latency (nearest-rank `percentile` over every call's `ms`), `cost_usd` and `prompt_versions` cover every call; the other counts only ok ones. `openers` = acted `provisional`, `provisional_rebinds` = `rebind`, `new_task_high` = `new_task ≥ 0.8`. No message text: the table holds none.
 - `routeSavings` `overhead_usd` (and so `saved_usd`) adds `route_judgments.cost_usd` of the counted chats from their first decision on.
 - Tests: `test/route-savings.test.ts` ("jevSummary: exact counts ..."), `test/dashboard-api.test.ts` ("GET /routing has jev null ...").
+
+**M10.6 Task 13 (2026-12-09): marking benchmark cases.**
+- `POST /annotations` takes label `benchmark`: one open mark per target, adding again returns the open mark (a removed one, `wont_fix`, can be marked anew); remove is `POST annotations/:id/resolve` with `wont_fix`.
+- `GET /conversations/:id` requests carry `benchmark`: the request's open mark (an annotation id) or null.
+- A benchmark mark is not a problem flag: it is left out of the Inbox (`open_annotations`, the count), the per-conversation and per-profile flag counts, the `has_flag` filter, the flag metric and `eval` by status (benchmark cases run with `eval --label benchmark`, Task 16). Test: `test/dashboard-actions.test.ts` "benchmark mark ...".

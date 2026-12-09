@@ -180,6 +180,34 @@ test("compare with an OpenAI body to an anthropic-kind model → commons.format_
   expect((await c.post(`/annotations/${ann.body.id}/resolve`, { status: "resolved", resolution: "switched models" })).body).toMatchObject({ status: "resolved", resolution: "switched models", resolved_at: expect.any(String) });
 });
 
+test("benchmark mark: one open annotation per request, the note kept, adding twice does not duplicate, remove sets wont_fix, the conversation shows it", async () => {
+  const c = await start();
+  const body = { model: "gpt-5-codex", messages: [{ role: "user", content: "hello" }] };
+  await (await fetch(`${c.base}/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).text();
+  const { id, conversation_id } = c.db.prepare("select id, conversation_id from requests where endpoint = 'chat_completions'").get() as Obj;
+  const marks = () => c.db.prepare("select id, status, note from annotations where target_id = ? and label = 'benchmark' order by created_at, id").all(id) as Obj[];
+  const first = await c.post("/annotations", { target_kind: "request", target_id: id, label: "benchmark", note: "short question" });
+  expect(first.status).toBe(200);
+  expect(marks()).toEqual([{ id: first.body.id, status: "open", note: "short question" }]);
+  const again = await c.post("/annotations", { target_kind: "request", target_id: id, label: "benchmark", note: "second try" });
+  expect(again.body.id).toBe(first.body.id);
+  expect(marks()).toHaveLength(1);
+  const detail = (await c.get(`/conversations/${conversation_id}?limit=200`)).body;
+  const reqs = [...detail.turns.flatMap((t: Obj) => t.requests), ...detail.unturned] as Obj[];
+  expect(reqs.find((r) => r.id === id)?.benchmark).toBe(first.body.id);
+  expect(reqs.filter((r) => r.id !== id).every((r) => r.benchmark === null)).toBe(true);
+  // a mark is not a problem flag: out of the Inbox, the flag counts and eval's open cases; the Annotations list filters it by label
+  expect(((await c.get("/inbox")).body.open_annotations as Obj[]).map((a) => a.label)).not.toContain("benchmark");
+  expect((await c.get("/conversations?has_flag=1")).body.items).toEqual([]);
+  expect((await c.get("/annotations?label=benchmark")).body.items.map((a: Obj) => a.id)).toEqual([first.body.id]);
+  expect((await c.post(`/annotations/${first.body.id}/resolve`, { status: "wont_fix" })).body).toMatchObject({ status: "wont_fix" });
+  const after = (await c.get(`/conversations/${conversation_id}?limit=200`)).body;
+  expect([...after.turns.flatMap((t: Obj) => t.requests), ...after.unturned].find((r: Obj) => r.id === id).benchmark).toBeNull();
+  const readded = await c.post("/annotations", { target_kind: "request", target_id: id, label: "benchmark" });
+  expect(readded.body.id).not.toBe(first.body.id); // a removed mark does not come back by itself: a new open one
+  expect(marks().map((m) => m.status)).toEqual(["wont_fix", "open"]);
+});
+
 test("spend cap refuses an action over the cap before any call", async () => {
   const c = await start();
   const [, turnA] = await c.replay(2);

@@ -256,7 +256,7 @@ export async function runEval(deps: EvalDeps, sel: { annotationIds: string[] } |
       if (!a) throw new Error(`annotation ${id} not found`);
       return a;
     });
-  } else annotations = db.prepare("select * from annotations where status = ? order by created_at, id").all(sel.status) as Annotation[];
+  } else annotations = db.prepare("select * from annotations where status = ? and label != 'benchmark' order by created_at, id").all(sel.status) as Annotation[]; // benchmark cases run with --label benchmark, not as flags
   const results: [string, Outcome][] = [];
   for (const a of annotations) results.push([a.id, await evalCase(deps, a)]);
   const evalRunId = `ev_${randomBytes(8).toString("hex")}`;

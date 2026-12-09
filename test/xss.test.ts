@@ -97,7 +97,7 @@ describe("XSS (Review Focus 4)", () => {
       events: [{ id: 1, at: "2026-10-25T10:00:00.000Z", kind: "error", code: PAYLOADS[0], owner: all, message: all, json: null }],
     };
     const detail = new Conversation({ id: PAYLOADS[2]!, tz: "UTC" });
-    detail.state = { pages: [page], error: new Error(all), loading: false };
+    detail.state = { pages: [page], error: new Error(all), loading: false, marks: {} };
     expectTextOnly(detail.render());
 
     const zero = { requests: 1, turns: 1, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 1 }, context: { ok: 1 }, open_flags: 0 };

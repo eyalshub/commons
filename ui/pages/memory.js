@@ -81,6 +81,7 @@ export function actionsFor(d) {
 const LABELS = /** @type {Record<string, string>} */ ({
   add: "Add", correct: "Correct", move: "Move", delete: "Delete", restore: "Restore this value", undelete: "Undelete", flag: "Flag",
   run: "Run now", dry_run: "Dry-run", compare: "Compare", eval: "Run eval", resolve: "Resolve",
+  benchmark_add: "Add to benchmark", benchmark_remove: "Remove from benchmark",
 });
 
 /** The actions that may call a model: their confirmation shows `GET estimate` (D5, §10.7); the names are the estimate's actions. */
@@ -165,6 +166,10 @@ export function confirmText(action, ctx) {
     }
     case "eval":
       return `Runs the eval (§13 step 5) of ${ctx.id ? `flag ${ctx.id}` : `every ${input.status ?? "open"} flag`} on the current engine and keeps one result per case under this engine version: missed or wrong memory by a preview search (one embedding call), memory_wrong by a dry run and the judge, memory_baseline by two calls on the served model (with and without memory, shown blind as A and B), bad_answer / slow / too_expensive / wrong_model by a compare on the rebuilt body. Baseline and compare cases wait for your verdict.`;
+    case "benchmark_add":
+      return `Adds request ${ctx.id} to the benchmark set as an open case${input.note ? ` with the note "${input.note}"` : ""}; commons eval --label benchmark re-sends it on the current engine. Already marked: nothing changes. No model call.`;
+    case "benchmark_remove":
+      return `Removes case ${ctx.id} from the benchmark set (the mark is set to wont_fix, so past runs keep their results). No model call. Undo: add the request again.`;
     case "resolve":
       return `Marks flag ${ctx.id} ${input.status ?? "resolved"}${input.resolution ? ` with "${input.resolution}"` : ""}. No model call. Undo: resolve it again as open.`;
   }
@@ -210,6 +215,10 @@ export function actionRequest(action, id, input, kind = "memory") {
       return { path: "compare", body: given({ request_id: id ?? input.request_id, models: modelsOf(input), body: input.body || "client", annotation_id: input.annotation_id }) };
     case "eval":
       return { path: "eval", body: id ? { annotation_ids: [id] } : { status: input.status || "open" } };
+    case "benchmark_add":
+      return { path: "annotations", body: given({ target_kind: "request", target_id: id, label: "benchmark", note: input.note }) };
+    case "benchmark_remove":
+      return { path: `annotations/${encodeURIComponent(String(id))}/resolve`, body: { status: "wont_fix" } };
     case "resolve":
       return { path: `annotations/${encodeURIComponent(String(id))}/resolve`, body: given({ status: input.status || "resolved", resolution: input.resolution }) };
   }
@@ -331,7 +340,7 @@ export class Act extends Dialog {
   /** An action that needs no input goes straight to its confirmation. */
   formless() {
     const { action, id } = this.props;
-    return ["delete", "restore", "undelete"].includes(action) || ((action === "run" || action === "eval") && id !== null);
+    return ["delete", "restore", "undelete", "benchmark_remove"].includes(action) || ((action === "run" || action === "eval") && id !== null);
   }
 
   /** The confirmation for this input, with the estimate when the action may spend. @param {Record<string, any>} input */
@@ -352,6 +361,7 @@ export class Act extends Dialog {
         ${field("models", "Models (comma separated, up to 8)", { required: true, value: d("models"), size: 40, maxLength: 1000 })}
         ${choice("body", "Body", ["client", "forwarded"])} ${field("annotation_id", "Store the group on flag (optional)", { value: d("annotation_id"), size: 24 })}`;
     if (action === "eval") return choice("status", "Flags with status", ["open", "resolved", "wont_fix"]);
+    if (action === "benchmark_add") return field("note", "What kind of case (short question, web research, code, long chat)", { maxLength: 2000, size: 40 });
     if (action === "resolve") return html`${choice("status", "Status", ["resolved", "wont_fix", "open"])} ${field("resolution", "What changed", { maxLength: 2000, size: 40 })}`;
     if (action === "add")
       return html`${choice("kind", "Kind", KINDS)} ${field("title", "Title", { required: true, maxLength: 200 })} ${field("content", "Content", { required: true, maxLength: 1000, size: 60 })}

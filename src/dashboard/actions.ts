@@ -189,7 +189,7 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       }), body);
       const annotations = p.annotation_ids
         ? p.annotation_ids.map((a) => (db.prepare("select * from annotations where id = ?").get(a) as Obj | undefined) ?? (() => { throw new ApiError(404, `annotation ${a} not found`); })())
-        : (db.prepare("select * from annotations where status = ?").all(p.status!) as Obj[]);
+        : (db.prepare("select * from annotations where status = ? and label != 'benchmark'").all(p.status!) as Obj[]);
       return { p, parts: evalParts(annotations) };
     },
   };
@@ -248,7 +248,7 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       const p = parse(
         z.object({
           target_kind: z.enum(["request", "turn", "conversation", "memory", "reflection_run"]), target_id: id,
-          label: z.enum(["bad_answer", "wrong_memory_injected", "missed_memory", "memory_wrong", "memory_should_not_exist", "slow", "too_expensive", "wrong_model", "good_example", "memory_baseline", "other"]),
+          label: z.enum(["bad_answer", "wrong_memory_injected", "missed_memory", "memory_wrong", "memory_should_not_exist", "slow", "too_expensive", "wrong_model", "good_example", "memory_baseline", "benchmark", "other"]),
           ref_id: id.optional(), note: z.string().max(2000).optional(),
         }),
         body,
@@ -258,6 +258,11 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
         memory: "select 1 from memories where id = ? union all select 1 from memory_audit where memory_id = ?1", reflection_run: "select 1 from reflection_runs where id = ?",
       };
       if (!db.prepare(exists[p.target_kind]!).get(p.target_id)) throw new ApiError(404, `${p.target_kind} ${p.target_id} not found`);
+      if (p.label === "benchmark") {
+        // M10.6 §6.1: a case is marked once; adding it again returns the open mark, and a removed one (wont_fix) can be marked anew
+        const marked = db.prepare("select * from annotations where target_kind = ? and target_id = ? and label = 'benchmark' and status = 'open'").get(p.target_kind, p.target_id);
+        if (marked) return marked;
+      }
       const annotationId = `an_${randomBytes(8).toString("hex")}`;
       db.prepare("insert into annotations(id, target_kind, target_id, label, ref_id, note, created_at) values (?, ?, ?, ?, ?, ?, ?)").run(
         annotationId, p.target_kind, p.target_id, p.label, p.ref_id ?? null, p.note ?? null, new Date().toISOString(),

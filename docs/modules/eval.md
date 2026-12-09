@@ -93,3 +93,4 @@ Run `npx vitest run test/eval.test.ts test/retrieval-eval.test.ts` (the counts a
 - Export lines keep `request` as stage 3a shaped it and add `target`, `label`, `ref_id`, `note`, `rebuild`.
 - **M10 Stage 3** re-measures its confidence and recency weighting with `commons eval-retrieval --set <file>` and `test/retrieval-eval.test.ts`: change the scorer, update the pinned synthetic metrics (they must not get worse), and run the real database once there are memories and retrieval flags in it.
 - Stage 6: the Annotations page shows each eval run's cases in a matrix per engine version (latest 8 runs) and takes verdicts on the run's page; a memory_baseline case stays blind there until A better / B better / Same.
+- M10.6 Task 13 (2026-12-09): `runEval` by status skips label `benchmark` (a benchmark mark is a case, not a flag; its runner is `eval --label benchmark`, Task 16). An explicit `annotationIds` list still reaches `evalCase`, which answers n/a ("has no eval").

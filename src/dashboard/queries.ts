@@ -237,7 +237,7 @@ export function overview(db: DatabaseSync, config: Config, w: Window) {
   // a flag on a request has that request's profile; on a turn or conversation, the conversation's
   for (const f of db.prepare(`select ${profileSql("x.cid")} as profile, count(*) as n from annotations a ${FLAG_CONVERSATION}
       left join request_meta m on a.target_kind = 'request' and m.request_id = a.target_id left join conversation_meta cm on cm.conversation_id = x.cid
-      where a.status = 'open' and x.cid is not null group by 1`).all() as { profile: string; n: number }[]) of(f.profile).open_flags += f.n;
+      where a.status = 'open' and a.label != 'benchmark' and x.cid is not null group by 1`).all() as { profile: string; n: number }[]) of(f.profile).open_flags += f.n;
   const top = [...byConversation].map(([id, s]) => ({ id, cost: total(s), unknown_rows: s.unknown_rows })).sort((a, b) => b.cost - a.cost || a.id.localeCompare(b.id)).slice(0, 10);
   return { range: { from: w.from, to: w.to, tz: w.tz }, spend, profiles, top_conversations: top, inbox_count: inboxCount(db), storage: storage(db, config), spend_today: spendLimit(db, config) };
 }
@@ -292,7 +292,7 @@ export function baselineSample(db: DatabaseSync, now = new Date()): { request_id
 
 function inboxCount(db: DatabaseSync): number {
   const n = (sql: string, ...a: string[]) => (db.prepare(sql).get(...a) as { n: number }).n;
-  return n("select count(*) as n from memories where project = ? and state = 'active'", UNASSIGNED) + n("select count(*) as n from annotations where status = 'open'") +
+  return n("select count(*) as n from memories where project = ? and state = 'active'", UNASSIGNED) + n("select count(*) as n from annotations where status = 'open' and label != 'benchmark'") +
     n("select count(*) as n from conversations where last_failure = 'save'");
 }
 
@@ -304,7 +304,7 @@ export function inbox(db: DatabaseSync, now = new Date()) {
   return {
     week: week.label,
     unassigned: db.prepare("select id, kind, title, content, updated_at from memories where project = ? and state = 'active' order by updated_at desc, id desc limit 200").all(UNASSIGNED),
-    open_annotations: db.prepare("select id, target_kind, target_id, label, ref_id, note, created_at from annotations where status = 'open' order by created_at desc, id desc limit 200").all(),
+    open_annotations: db.prepare("select id, target_kind, target_id, label, ref_id, note, created_at from annotations where status = 'open' and label != 'benchmark' order by created_at desc, id desc limit 200").all(),
     // first seen this week: this week's events of a (code, owner, kind) with none before (events_kind_at, events_code_at), not every event grouped
     new_error_codes: db
       .prepare(`select code, owner, kind, min(at) as first_at, max(at) as last_at, count(*) as count from events e where kind in ${SHOWN_KINDS} and code is not null
@@ -327,7 +327,7 @@ export type ConversationFilter = {
   min_cost?: number; q?: string; cursor?: { at: string; id: string }; limit: number;
 };
 const HAS_ERROR = "exists (select 1 from requests r join request_meta m on m.request_id = r.id where r.conversation_id = c.id and m.ok = 0)";
-const HAS_FLAG = `exists (select 1 from annotations a where a.status = 'open' and ((a.target_kind = 'conversation' and a.target_id = c.id)
+const HAS_FLAG = `exists (select 1 from annotations a where a.status = 'open' and a.label != 'benchmark' and ((a.target_kind = 'conversation' and a.target_id = c.id)
   or (a.target_kind = 'request' and a.target_id in (select id from requests where conversation_id = c.id))
   or (a.target_kind = 'turn' and a.target_id in (select id from turns where conversation_id = c.id))))`;
 
@@ -365,7 +365,7 @@ export function listConversations(db: DatabaseSync, f: ConversationFilter): Page
   for (;;) {
     const rows = stmt.all(...args, cursor.at, cursor.at, cursor.id, batch) as Record<string, any>[];
     const costs = conversationCosts(db, rows.map((r) => r.id));
-    const flags = db.prepare(`select x.cid, count(*) as n from annotations a ${FLAG_CONVERSATION} where a.status = 'open' and x.cid in (select value from json_each(?)) group by x.cid`)
+    const flags = db.prepare(`select x.cid, count(*) as n from annotations a ${FLAG_CONVERSATION} where a.status = 'open' and a.label != 'benchmark' and x.cid in (select value from json_each(?)) group by x.cid`)
       .all(JSON.stringify(rows.map((r) => r.id))) as { cid: string; n: number }[];
     for (const r of rows) {
       const s = costs.get(r.id)!;
@@ -455,6 +455,12 @@ export function conversationDetail(db: DatabaseSync, id: string, page: { after?:
         .all(id, after) as Record<string, any>[])
     : [];
   const requests = timeline(db, rows, new Map(before.map((b) => [b.served_model, b])));
+  // M10.6 §6.1: the open benchmark mark of each request (its annotation id), so the page offers Add or Remove
+  const marks = new Map(
+    (db.prepare("select a.target_id, a.id from annotations a join requests r on r.id = a.target_id where a.target_kind = 'request' and a.label = 'benchmark' and a.status = 'open' and r.conversation_id = ?").all(id) as { target_id: string; id: string }[])
+      .map((m) => [m.target_id, m.id]),
+  );
+  for (const r of requests) r.benchmark = marks.get(r.id) ?? null;
   const turns = (db.prepare("select id, idx, started_seq, ended_seq, prompt_text, status from turns where conversation_id = ? order by idx").all(id) as Record<string, any>[])
     .map((t) => ({ ...t, requests: requests.filter((r) => r.turn_id === t.id) }))
     .filter((t) => t.requests.length || !rows.length);
