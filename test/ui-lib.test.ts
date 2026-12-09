@@ -129,7 +129,7 @@ describe("ui files", () => {
 import { metricTiles, profileTable, spendToday } from "../ui/pages/overview.js";
 import { inboxSections } from "../ui/pages/inbox.js";
 import { conversationTable, toQuery } from "../ui/pages/conversations.js";
-import { mergePages } from "../ui/pages/conversation.js";
+import { mergePages, routeDecisionsModel } from "../ui/pages/conversation.js";
 import { spendText } from "../ui/lib/format.js";
 
 const zero = { requests: 0, turns: 0, cost: { agent: 0, side: 0, overhead: 0, unknown_rows: 0 }, context: { ok: 0, cached: 0, empty: 0, timeout: 0, error: 0, skipped: 0 }, open_flags: 0 };
@@ -230,6 +230,26 @@ describe("page models", () => {
     expect(m.tool_calls.map((t: any) => t.tool_use_id)).toEqual(["x", "y"]);
     expect(m.next).toBeNull();
     expect(m.events).toEqual([1]);
+  });
+
+  test("timeline pages merge keeps the route decisions of the last page", () => {
+    const page = (route_decisions: unknown[]) => ({ conversation: { id: "cv" }, turns: [], unturned: [], tool_calls: [], next: null, reflection_runs: [], events: [], route_decisions });
+    expect(mergePages([page([{ model: "a" }]), page([{ model: "a" }])]).route_decisions).toEqual([{ model: "a" }]);
+  });
+
+  test("route decisions table: one row per decision with the ladder rung, confidence and reason; empty says what fills it", () => {
+    const t = routeDecisionsModel(
+      [
+        { at: "2026-11-01T10:00:00.000Z", tier: "fast", model: "m-fast", decided_by: "model", reason: "classifier", confidence: 0.9, family: "chat", rung: 2 },
+        { at: "2026-11-02T10:00:00.000Z", tier: "deep", model: "m-deep", decided_by: "rules", reason: "long message", confidence: null, family: null, rung: null },
+      ],
+      "UTC",
+    );
+    expect(t.columns).toEqual(["At", "Tier", "Family · rung", "Model", "Decided by", "Confidence", "Reason"]);
+    expect(t.rows).toHaveLength(2);
+    expect(t.rows[0]!.cells).toContain("chat · 2");
+    expect(t.rows[1]!.cells).toContain("long message");
+    expect(routeDecisionsModel([], "UTC").empty.length).toBeGreaterThan(20);
   });
 });
 

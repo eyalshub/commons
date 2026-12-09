@@ -114,7 +114,7 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const p = parse(z.object({ cursor, limit }), query);
       if (p.cursor && !/^\d+$/.test(p.cursor.at)) throw new ApiError(400, "cursor: not a cursor this API returned");
       const detail = found(q.conversationDetail(db(), id!, { ...(p.cursor ? { after: Number(p.cursor.at) } : {}), limit: p.limit }), `conversation ${id}`);
-      const route_decisions = db().prepare("select at, tier, model, decided_by, reason, confidence from route_decisions where conversation_id = ? order by at, rowid").all(id!); // M11 §6.5
+      const route_decisions = db().prepare("select at, tier, model, decided_by, reason, confidence, family, rung from route_decisions where conversation_id = ? order by at, rowid").all(id!); // M11 §6.5
       return { ...detail, route_decisions };
     }),
     get("/requests/:id", ({ id }, query) => {

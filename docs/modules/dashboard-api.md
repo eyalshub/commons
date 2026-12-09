@@ -194,7 +194,7 @@ Stage 3b's run (before 16a-16c) did not complete at this scale: `/metrics?range=
 
 **M10.5 (2026-11-15):** see [stable-base.md](stable-base.md) for this module's part of the stable base (spend guard, skip_projects, backup).
 
-- M11 Stage 3: `GET /cost` gains `routing` (routeSavings + the routing cap) and `GET /conversations/:id` gains `route_decisions`; details in smart-route.md.
+- M11 Stage 3: `GET /cost` gains `routing` (routeSavings + the routing cap) and `GET /conversations/:id` gains `route_decisions` (with `family` and `rung` since 2026-12-09); details in smart-route.md.
 
 **M10.6 Stage 4 (2026-11-17):** the routes are Stage 3's (`baselines`, `baselines/:name`, `tools`; [baseline.md](baseline.md) §2); Stage 4 added pages over them (`ui.md`) and no route.
 - **Inbox:** `threshold_breaches` already covers every `METRICS` name with `config.dashboard.thresholds` and `config.measure`, so the M10.6 warnings `oversized_tool_results` (over 0) and `searches_per_turn_p95` (over 4) appear there with no change; `dashboard-api.test.ts` pins both.

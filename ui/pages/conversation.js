@@ -33,8 +33,25 @@ export function mergePages(pages) {
     next: last.next,
     reflection_runs: last.reflection_runs, // the conversation's on every page
     events: last.events,
+    route_decisions: last.route_decisions ?? [], // the conversation's on every page
   };
 }
+
+/**
+ * The routing decisions of a conversation (M11 §6.5) as a table model: when, which tier and ladder rung, which model, who decided and why.
+ * @param {any[]} decisions @param {string} tz
+ */
+export const routeDecisionsModel = (decisions, tz) => ({
+  columns: ["At", "Tier", "Family · rung", "Model", "Decided by", "Confidence", "Reason"],
+  rows: decisions.map((d, i) => ({
+    key: `${d.at}|${i}`,
+    cells: [
+      when(d.at, tz), d.tier, d.family ? `${d.family} · ${d.rung ?? "—"}` : "—", d.model, d.decided_by,
+      d.confidence === null || d.confidence === undefined ? "—" : num(d.confidence), d.reason ?? "—",
+    ],
+  })),
+  empty: "No routing decision for this conversation: commons-auto smart routing, the ladder or Jev did not decide it (agent requests and named models are never routed).",
+});
 
 /** Parses stored JSON text for the viewer; text that is not JSON stays text. @param {string | null | undefined} text */
 function parsed(text) {
@@ -230,6 +247,7 @@ export class Conversation extends Component {
       ${d.unturned.length ? html`<section class="turn"><h3>Outside turns</h3><p class="muted">Side calls, Commons' own calls, count_tokens and failed requests.</p>${d.unturned.map((r) => requestView(r, tz))}</section>` : null}
       <${ErrorBox} error=${error} />
       ${d.next ? html`<p><button type="button" onClick=${this.more} disabled=${loading}>${loading ? "Loading…" : "Load the next 50 requests"}</button></p>` : null}
+      ${d.route_decisions.length ? html`<h2>Routing decisions</h2>${table(routeDecisionsModel(d.route_decisions, tz))}` : null}
       <h2>Tool calls</h2>
       ${d.tool_calls.length ? d.tool_calls.map(toolView) : empty("No tool call in the requests shown. Agent requests that call tools list them here, joined to the request carrying the result.")}
       <h2>Reflection runs</h2>

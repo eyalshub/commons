@@ -565,6 +565,17 @@ test("GET /routing returns all sections", async () => {
   expect(r.body.recent).toEqual([{ at, conversationId: "cv_seed_1", family: "chat", score: 1, rung: 1, poolSize: 2, model: "a1", pick: "random", decidedBy: "model", latestTask: "done" }]);
 });
 
+test("GET /conversations/:id lists the route decisions with family and rung, oldest first, and no message text", async () => {
+  const c = await start();
+  expect((await c.api("/conversations/cv_seed_1")).body.route_decisions).toEqual([]);
+  const ins = c.db.prepare("insert into route_decisions(id, conversation_id, at, tier, model, decided_by, reason, confidence, family, rung) values (?, 'cv_seed_1', ?, ?, ?, ?, ?, ?, ?, ?)");
+  ins.run("rd_b", "2026-11-02T10:00:00.000Z", "deep", "m-deep", "rules", "long message", null, null, null);
+  ins.run("rd_a", "2026-11-01T10:00:00.000Z", "fast", "m-fast", "model", "classifier", 0.9, "chat", 2);
+  const rows = (await c.api("/conversations/cv_seed_1")).body.route_decisions as Obj[];
+  expect(rows.map((r) => [r.model, r.decided_by, r.family, r.rung])).toEqual([["m-fast", "model", "chat", 2], ["m-deep", "rules", null, null]]);
+  expect(Object.keys(rows[0]!).sort()).toEqual(["at", "confidence", "decided_by", "family", "model", "reason", "rung", "tier"]);
+});
+
 test("GET /cost has saved_usd and no routing object", async () => {
   const c = await start();
   const body = (await c.api("/cost?range=7d")).body;
