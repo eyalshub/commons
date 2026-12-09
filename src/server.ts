@@ -385,7 +385,11 @@ export function guardToolContext(
     rounds >= maxRounds && Array.isArray(body.tools) && body.tools.length > 0;
   // convergence: the last 3 rounds get a warning, the cut round says why the tools are gone
   const left = maxRounds - rounds;
-  const note = stripTools
+  // the client cut the tools itself (Open WebUI's own cap sends `tools: []` and `tool_choice: "none"`): same explanation, or the model keeps asking for tools it no longer has
+  const clientCut =
+    rounds > 0 &&
+    (body.tool_choice === "none" || (Array.isArray(body.tools) && body.tools.length === 0));
+  const note = stripTools || clientCut
     ? "[Tools are now disabled. Write the final answer from what you gathered, and say what you did not get to check.]"
     : rounds > 0 && left <= 3 && Array.isArray(body.tools) && body.tools.length > 0
       ? `[${left} tool round(s) left. Stop exploring and start wrapping up; make the next call your last.]`

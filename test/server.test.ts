@@ -1395,3 +1395,22 @@ test("guardToolContext warns in the last 3 rounds and explains the cut at the ca
   expect(last(cut)).toContain("Tools are now disabled");
   expect(cut.tools).toBeUndefined();
 });
+
+test("guardToolContext explains a client-side cut (tool_choice none or empty tools) after tool rounds", async () => {
+  const { guardToolContext } = await import("../src/server.ts");
+  const turn = (n: number, extra: Record<string, unknown>) => {
+    const messages: Record<string, unknown>[] = [{ role: "user", content: "go" }];
+    for (let i = 0; i < n; i++) {
+      messages.push({ role: "assistant", tool_calls: [{ id: `c${i}`, type: "function", function: { name: "t", arguments: "{}" } }] });
+      messages.push({ role: "tool", tool_call_id: `c${i}`, content: "r" });
+    }
+    return { messages, ...extra } as Record<string, unknown>;
+  };
+  const last = (b: Record<string, unknown>) => String((b.messages as any[]).at(-1).content);
+  // Open WebUI's own cap: it sends `tools: []` and `tool_choice: "none"`, far below Commons' cap
+  expect(last(guardToolContext(turn(3, { tools: [], tool_choice: "none" }), "openai", 4000, 16))).toContain("Tools are now disabled");
+  expect(last(guardToolContext(turn(3, { tool_choice: "none" }), "openai", 4000, 16))).toContain("Tools are now disabled");
+  // no tool round yet, or tools still on: the result stays as it was
+  expect(last(guardToolContext(turn(0, { tools: [], tool_choice: "none" }), "openai", 4000, 16))).toBe("go");
+  expect(last(guardToolContext(turn(3, { tools: [{}] }), "openai", 4000, 16))).toBe("r");
+});
