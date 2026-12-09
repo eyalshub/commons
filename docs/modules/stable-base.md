@@ -45,5 +45,5 @@ Conversations of a project in `memory.skip_projects` are never reflected, by any
 
 ## 6. What the next stage needs to know
 
-- M11 Task 4 uses `spentTodayAll` as is; its cap (`routing.daily_cap_usd`) is separate from `spend.hard_usd`. The spend check (step 3a) runs after route resolution, so M11's `smartRoute` (step 3) would make its classifier call before a request is refused: M11 should move the check before `smartRoute` or skip classifying when `spendLimit` is over the limit.
+- M11 Task 4 uses `spentTodayAll` as is; its cap (`routing.daily_cap_usd`) is separate from `spend.hard_usd`. The spend check (step 3a) runs before route resolution (moved 2026-12-09), so a request refused over `spend.hard_usd` makes no `smartRoute` classifier or Jev call and writes no conversation row. A bad model name over the limit now gets 403 `spend_cap`, not 400. Test: `smart-route.test.ts` "over spend.hard_usd ...".
 - The user's `commons.yaml` needs `backup: { dir: ~/commons-backups/db }` and `memory.skip_projects: [model-trial]` added by hand; the task is registered by the user with `scripts\register-serve.ps1`.

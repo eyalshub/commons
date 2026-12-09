@@ -437,6 +437,23 @@ test("over daily_cap_usd: a new chat binds fast, decided_by cap, no classifier c
   }
 });
 
+test("over spend.hard_usd: refused 403 before any routing call, no classifier call, no decision row", async () => {
+  const { c, chat, decisions, classifierCalls } = await setup();
+  try {
+    c.config.spend = { warn_usd: null, hard_usd: 1 };
+    c.db.prepare("insert into conversations(id, conversation_key, client, first_at, last_at) values ('cv_paid', 'k', 'other', '2026-01-01', '2026-01-01')").run();
+    c.db
+      .prepare(`insert into requests(id, conversation_id, seq, at, endpoint, origin, requested_model, served_model, served_provider, stream, cost_usd, duration_ms)
+        values ('req_paid', 'cv_paid', 1, ?, 'messages', 'client', 'm', 'm', 'p', 0, 5, 1)`)
+      .run(new Date().toISOString());
+    expect(await chat([u("DEEP over the cap")])).toBe(403);
+    expect(classifierCalls()).toBe(0);
+    expect(decisions()).toEqual([]);
+  } finally {
+    await c.close();
+  }
+});
+
 test("routing.smart false and a named model: no classifier call, today's pick (balanced)", async () => {
   const { c, chat, served, decisions, classifierCalls } = await setup({
     ...SMART,

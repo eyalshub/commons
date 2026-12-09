@@ -560,6 +560,43 @@ async function handle(
       .update(deps.store.mask(firstPersonText(body)))
       .digest("hex");
   const identityMs = Math.floor(since(identityStart));
+  // 3a. the day's spend (M10.5 §2.3), before any routing call so a refused request pays for none: over the limit refused, over warn one event a day; a token count is free. Fails open.
+  if (endpoint !== "count_tokens") {
+    let s: SpendLimit | undefined;
+    try {
+      s = spendLimit(deps.store.db, deps.config, undefined, deps.catalog);
+    } catch (e) {
+      log({
+        code: "spend.check_failed",
+        owner: "commons",
+        retry: "never",
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+    if (s?.limit_usd != null && s.spent >= s.limit_usd)
+      return refuse(
+        format,
+        403,
+        "spend_cap",
+        `spend.hard_usd: $${s.spent.toFixed(4)} spent today (${deps.config.timezone}) of the $${s.limit_usd.toFixed(2)} limit. To continue today, allow more on the dashboard Overview (or raise spend.hard_usd in commons.yaml).`,
+        identity.conversationId,
+      );
+    if (
+      s?.warn_usd != null &&
+      s.spent >= s.warn_usd &&
+      deps.spendWarned !== s.day
+    ) {
+      deps.spendWarned = s.day;
+      deps.event?.({
+        kind: "refusal",
+        code: "spend.warn",
+        owner: "commons",
+        message: `$${s.spent.toFixed(4)} spent today, over spend.warn_usd $${s.warn_usd.toFixed(2)}`,
+        conversationId: identity.conversationId,
+        json: { spent: s.spent, warn_usd: s.warn_usd, hard_usd: s.hard_usd },
+      });
+    }
+  }
   const routeStart = performance.now();
   let resolved: Resolved | undefined;
   let switchedFrom: string | null = null;
@@ -691,44 +728,6 @@ async function handle(
       `count_tokens is not available for ${body.model}: its provider is openai-kind`,
       identity.conversationId,
     );
-
-  // 3a. the day's spend (M10.5 §2.3): over the limit refused, over warn one event a day; a token count is free. Fails open.
-  if (endpoint !== "count_tokens") {
-    let s: SpendLimit | undefined;
-    try {
-      s = spendLimit(deps.store.db, deps.config, undefined, deps.catalog);
-    } catch (e) {
-      log({
-        code: "spend.check_failed",
-        owner: "commons",
-        retry: "never",
-        message: e instanceof Error ? e.message : String(e),
-      });
-    }
-    if (s?.limit_usd != null && s.spent >= s.limit_usd)
-      return refuse(
-        format,
-        403,
-        "spend_cap",
-        `spend.hard_usd: $${s.spent.toFixed(4)} spent today (${deps.config.timezone}) of the $${s.limit_usd.toFixed(2)} limit. To continue today, allow more on the dashboard Overview (or raise spend.hard_usd in commons.yaml).`,
-        identity.conversationId,
-      );
-    if (
-      s?.warn_usd != null &&
-      s.spent >= s.warn_usd &&
-      deps.spendWarned !== s.day
-    ) {
-      deps.spendWarned = s.day;
-      deps.event?.({
-        kind: "refusal",
-        code: "spend.warn",
-        owner: "commons",
-        message: `$${s.spent.toFixed(4)} spent today, over spend.warn_usd $${s.warn_usd.toFixed(2)}`,
-        conversationId: identity.conversationId,
-        json: { spent: s.spent, warn_usd: s.warn_usd, hard_usd: s.hard_usd },
-      });
-    }
-  }
 
   // 3b. fallback (M7 §8): only a tier alias (pick:), on every URL as aliases resolve everywhere (C1), not count_tokens; agent mode stays on the provider kind.
   // A cool bound model is skipped for this request when the tier has a warm candidate (the binding is untouched); else one fallback goes with forward.
