@@ -31,7 +31,7 @@ export const LONG_LOOP_MIN = 20;
  */
 export function candidates(db: DatabaseSync, range: { from: string; to: string; tz: string }, top: number, measure: Pick<Measure, "tool_result_warn_chars" | "search_tools">): Candidate[] {
   const w = windowOf(range.from, range.to, range.tz);
-  const rows = windowRows(db, w).filter((r) => r.origin === "client" && !SYNTHETIC.includes(r.conversation_id));
+  const rows = windowRows(db, w).filter((r) => r.origin === "client" && r.endpoint !== "count_tokens" && !SYNTHETIC.includes(r.conversation_id));
   if (!rows.length) return [];
   const price = costLookup(rows as CostedRow[]);
   type Acc = Record<Reason, number> & { turns: Set<string>; cost: number; searches: number; perTurn: Map<string, number> };
