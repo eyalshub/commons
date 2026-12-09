@@ -180,6 +180,31 @@ test("compare with an OpenAI body to an anthropic-kind model → commons.format_
   expect((await c.post(`/annotations/${ann.body.id}/resolve`, { status: "resolved", resolution: "switched models" })).body).toMatchObject({ status: "resolved", resolution: "switched models", resolved_at: expect.any(String) });
 });
 
+test("benchmark/review: estimate lists one part per candidate, no model is 400, the cap refuses before any call, then one own call per candidate in cv_dashboard", async () => {
+  const c = await start();
+  await c.replay(1);
+  const conv = (c.db.prepare("select conversation_id as id from requests where origin = 'client' limit 1").get() as Obj).id;
+  const run = (c.db.prepare("select id from engine_runs limit 1").get() as Obj).id;
+  c.db.prepare("insert into events(id, at, run_id, kind, code, owner, conversation_id) values ('ev_t', ?, ?, 'fallback', 'fallback.rate_limit', 'provider', ?)").run(new Date().toISOString(), run, conv);
+  const calls = () => (c.db.prepare("select count(*) as n from requests where purpose = 'benchmark.review'").get() as Obj).n;
+  expect(c.config.measure.review_model).toBeNull();
+  expect((await c.post("/benchmark/review", {})).status).toBe(400); // no model given, none configured
+  expect((await c.post("/benchmark/review", { model: "nope" })).status).toBe(400);
+  const est = await c.get(`/estimate?action=benchmark_review&body=${encodeURIComponent(JSON.stringify({ model: "claude-sonnet-4-5" }))}`);
+  expect(est.status).toBe(200);
+  expect(est.body.parts).toHaveLength(1);
+  expect(est.body.total_usd).toBeGreaterThan(0);
+  c.config.dashboard.daily_spend_cap_usd = 0;
+  expect((await c.post("/benchmark/review", { model: "claude-sonnet-4-5" })).status).toBe(409);
+  expect(calls()).toBe(0);
+  c.config.dashboard.daily_spend_cap_usd = 1;
+  const ok = await c.post("/benchmark/review", { model: "claude-sonnet-4-5" });
+  expect(ok.status).toBe(200);
+  expect(ok.body).toMatchObject({ model: "claude-sonnet-4-5", candidates: 1 });
+  expect(ok.body.reviewed + ok.body.failed).toBe(1);
+  expect(calls()).toBe(1);
+});
+
 test("benchmark mark: one open annotation per request, the note kept, adding twice does not duplicate, remove sets wont_fix, the conversation shows it", async () => {
   const c = await start();
   const body = { model: "gpt-5-codex", messages: [{ role: "user", content: "hello" }] };

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { type Baseline, buildBaseline, diffBaselines, renderDiff, writeBaseline } from "./baseline.ts";
-import { candidates } from "./benchmark.ts";
+import { candidates, reviewCandidates, reviewEstimate, reviewInput } from "./benchmark.ts";
 import { Catalog, type Format } from "./catalog.ts";
 import { Discovery } from "./discovery.ts";
 import { baselineModel, snapshotRoutingPrices } from "./dashboard/routing.ts";
@@ -60,7 +60,7 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
        commons eval-retrieval [--set path] [--config path]
        commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>
-       commons benchmark suggest [--range 7d|30d|<from>..<to>] [--top 20] [--tz <zone>] [--config path]
+       commons benchmark suggest [--range 7d|30d|<from>..<to>] [--top 20] [--tz <zone>] [--config path] [--review [--model name] [--yes]]
        commons judge --model <name> [--sample 20%] [--since 7d] [--max-usd 0.50] [--config path]`;
 
 function parse() {
@@ -92,6 +92,8 @@ function parse() {
       set: { type: "string" },
       range: { type: "string" },
       top: { type: "string" },
+      review: { type: "boolean", default: false },
+      yes: { type: "boolean", default: false },
       label: { type: "string" },
       tz: { type: "string" },
       sample: { type: "string" },
@@ -610,9 +612,10 @@ function baselineDiff(): void {
 }
 
 /** `commons benchmark suggest`: the free ranked list of conversations with measurable trouble, to pick benchmark cases by hand (M10.6 §6.2). Ids and numbers only. */
-function benchmark(): void {
+async function benchmark(): Promise<void> {
   if (arg !== "suggest") return fail(USAGE, 2);
-  const top = flags.top === undefined ? 20 : Number(flags.top);
+  if ((flags.yes || flags.model) && !flags.review) return fail("--yes and --model belong to --review", 2);
+  const top = flags.top === undefined ? (flags.review ? 10 : 20) : Number(flags.top);
   if (!Number.isInteger(top) || top < 1 || top > 100) return fail("--top: a whole number from 1 to 100", 2);
   const config = load({ allowMissingKeys: true }); // a report: no provider is called
   const tz = flags.tz ?? config.timezone;
@@ -626,11 +629,33 @@ function benchmark(): void {
   if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
   try {
     const rows = candidates(openDb(dbPath), range, top, config.measure);
+    if (flags.review) return await review(config, dbPath, rows.map((c) => c.conversation_id));
     if (!rows.length) console.log("no candidate in range");
     for (const c of rows) console.log(`${c.conversation_id}  score ${c.score.toFixed(2)}${c.marked ? "  marked" : ""}  ${c.reasons.map((r) => `${r.code} ${Number(r.value.toFixed(4))}`).join(", ")}`);
   } catch (e) {
     fail((e as Error).message);
   }
+}
+
+/** `--review` (§6.2): the estimate always, the calls only with --yes. The model is --model or measure.review_model; neither set means no call. */
+async function review(config: Config, dbPath: string, ids: string[]): Promise<void> {
+  const model = flags.model ?? config.measure.review_model;
+  if (!model) return fail("--review needs a model: pass --model or set measure.review_model in commons.yaml (no default that spends)", 2);
+  const entry = config.models.find((m) => m.name === model);
+  if (!entry) return fail(`--model ${model} is not a catalog model`, 2);
+  const keyless = keyMissing(config, entry.provider);
+  if (keyless) return fail(`--model ${model}: ${keyless} is not set`);
+  const { opts } = storage(config);
+  const run = openRun(config, dbPath, opts);
+  const mask = (t: string) => run.store.mask(t);
+  const inputs = ids.map((id) => reviewInput(run.db, id, config.measure.review_max_chars, mask));
+  const { own } = ownCalls(config, run.store, run.sink);
+  const usd = reviewEstimate(own.catalog, model, inputs);
+  console.log(`review: ${ids.length} conversations with ${model}, estimated cost ${usd === null ? "unknown (the model has no price)" : `$${usd.toFixed(4)}`}`);
+  if (!ids.length) return;
+  if (!flags.yes) return console.log("nothing was sent; add --yes to spend");
+  const r = await reviewCandidates({ own, db: run.db, cfg: config.measure, event: (e) => run.sink.event(e), mask }, ids, model);
+  console.log(`reviewed: ${r.reviewed}, failed: ${r.failed}`);
 }
 
 /**

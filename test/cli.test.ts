@@ -912,6 +912,22 @@ test("cli: benchmark suggest prints id, score and reasons of the ranked candidat
   expect(run(empty, "benchmark", "suggest")).toMatchObject({ status: 1, stderr: expect.stringMatching(/^no recordings yet/) });
 });
 
+test("cli: benchmark suggest --review: no model is a message and no call; an unknown model is usage; without --yes only the estimate is printed and nothing is sent", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const range = ["--range", "2026-10-19..2026-10-20", "--tz", "UTC"];
+  expect(run(dir, "benchmark", "suggest", "--review", ...range)).toMatchObject({ status: 2, stderr: expect.stringContaining("measure.review_model") });
+  expect(run(dir, "benchmark", "suggest", "--review", "--model", "nope", ...range)).toMatchObject({ status: 2, stderr: expect.stringContaining("not a catalog model") });
+  expect(run(dir, "benchmark", "suggest", "--yes", ...range).status).toBe(2); // --yes without --review
+  const r = run(dir, "benchmark", "suggest", "--review", "--model", "claude-sonnet-5", ...range);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toMatch(/^review: \d+ conversations with claude-sonnet-5, estimated cost \$\d+\.\d{4}/);
+  expect(r.stdout).not.toContain("reviewed:");
+  const db = openDb(join(dir, "commons.db"));
+  expect(db.prepare("select count(*) as n from requests where purpose = 'benchmark.review'").get()).toEqual({ n: 0 });
+});
+
 test("cli: baseline diff prints one row per metric and exits 0", () => {
   const dir = tmp();
   configWith(dir);

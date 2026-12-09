@@ -288,6 +288,7 @@ export function Annotations({ id, state, tz }) {
     <div class="actions row"><${Act} action="eval" id=${null} onDone=${() => {}} /></div>
     <${Load} load=${load} view=${(/** @type {any} */ d) => listView(d.page, d.runs, state, tz)} />
     <h2>Benchmark candidates</h2>
+    <div class="actions row"><${Act} action="benchmark_review" id=${null} onDone=${() => {}} /></div>
     <p class="muted">Free, from the last 30 days: nothing is added for you. Open a conversation and use Add to benchmark on the request you want as a case (10–20 across kinds).</p>
     <${Load} load=${() => get("benchmark/candidates", { range: "30d", top: 20 })} view=${(/** @type {any} */ d) => table(candidatesModel(d.items))} />`;
 }

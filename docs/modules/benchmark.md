@@ -10,3 +10,11 @@ Files: `src/benchmark.ts`. Tests: `test/benchmark.test.ts`, plus `benchmark sugg
 - Reads follow the §11.2 rule: priced rows from `windowRows`, turn ids from `requests_conversation` (covered), `request_meta.ok` instead of `error_json`.
 - Surfaces: `commons benchmark suggest [--range 30d] [--top 20] [--tz]`; `GET benchmark/candidates?range&tz&top`; the Candidates section on Annotations (30d, top 20). Nothing marks a case for the user.
 - Not verified: ranking on the real database (Task 17).
+
+## Task 15 (2026-12-09): paid strong-model review, on request only
+- `reviewCandidates(deps, ids, model)`: one own call per conversation (purpose `benchmark.review`, `complete`, recorded, priced, under the spend guard), `REVIEW_SYSTEM` fixed. Input = `reviewInput`: masked turn texts and the tool names of each turn (never tool results), cut by `trimTranscript` to `measure.review_max_chars`. A readable verdict (`parseReview`: bare, fenced or with text around) writes one `benchmark.reviewed` event (`maintenance`, json `{conversation_id, model, problematic, kind, reason, why_benchmark}`); an unreadable answer or a failed call only counts in `failed`. `candidates()` shows the latest verdict as `review`.
+- `reviewEstimate(catalog, model, inputs)`: upper bound in USD, null for a model without a price.
+- CLI: `commons benchmark suggest --review [--model name] [--top 10] [--yes]`. The model is `--model` or `measure.review_model`; neither → a message (exit 2) and no call. The estimate is always printed; calls only with `--yes`.
+- Dashboard: `POST benchmark/review {model?, range?, tz?, top?}` and `GET estimate?action=benchmark_review`, through `charge` (refused with 409 over the daily cap; the estimate prices each candidate at the longest input the review can send, so no body is read). Calls are recorded in `cv_dashboard`. UI: "Review candidates with a model" beside the Candidates table, with the estimate in its confirmation.
+- Tests: `parseReview`, `reviewInput`/`reviewEstimate`, `reviewCandidates` with a stub `send` (verdict, garbage and a throw), CLI without `--yes` (no call), the action's 400/409/200 paths with a stub upstream.
+- Not verified: a real model's answer format; the `--yes` path through the CLI process (covered at function level with a stub `send`).

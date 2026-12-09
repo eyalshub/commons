@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
-import { candidates, LONG_LOOP_MIN } from "../src/benchmark.ts";
+import { candidates, LONG_LOOP_MIN, parseReview, reviewCandidates, reviewEstimate, reviewInput } from "../src/benchmark.ts";
+import { Catalog } from "../src/catalog.ts";
 import { openDb } from "../src/db.ts";
 
 const MEASURE = { tool_result_warn_chars: 30000, search_tools: ["search_web"] };
+const MEASURE_CFG = { review_max_chars: 12000 } as never;
 const AT = "2026-11-10T10:00:00.000Z";
 const RANGE = { from: "2026-11-01", to: "2026-11-30", tz: "UTC" };
 const SECRET = "the-prompt-text-that-must-not-leak";
@@ -91,4 +93,44 @@ test("a marked conversation says so; a review event rides along; a removed mark 
 
 test("an empty range gives an empty list", () => {
   expect(candidates(planted(), { from: "2020-01-01", to: "2020-01-31", tz: "UTC" }, 20, MEASURE)).toEqual([]);
+});
+
+const V = { problematic: true, kind: "code", reason: "loops on a failing test", why_benchmark: "a long tool loop" };
+test("parseReview: bare, fenced, with text around, invalid → null", () => {
+  expect(parseReview(JSON.stringify(V))).toEqual(V);
+  expect(parseReview(`\`\`\`json\n${JSON.stringify(V)}\n\`\`\``)).toEqual(V);
+  expect(parseReview("Here you go: " + JSON.stringify(V) + " done")).toEqual(V);
+  expect(parseReview("not json")).toBeNull();
+  expect(parseReview(JSON.stringify({ problematic: "yes", kind: 1 }))).toBeNull();
+});
+
+test("reviewInput: masked turn texts and tool names, cut to the limit; reviewEstimate prices them, null for an unpriced model", () => {
+  const db = planted();
+  const text = reviewInput(db, "cv_big", 12000, (s) => s.replaceAll(SECRET, "[masked]"));
+  expect(text).toContain("[masked]");
+  expect(text).not.toContain(SECRET);
+  expect(text).toContain("read_file");
+  expect(reviewInput(db, "cv_big", 40, (s) => s).length).toBeLessThanOrEqual(40);
+  const catalog = new Catalog({ providers: { p: { kind: "anthropic", key: "k" } }, models: [{ name: "strong", provider: "p", model: "x", price: { in: 3, out: 15 } }, { name: "free", provider: "p", model: "y" }] } as never);
+  expect(reviewEstimate(catalog, "strong", ["a".repeat(3000)])).toBeGreaterThan(0);
+  expect(reviewEstimate(catalog, "free", ["a"])).toBeNull();
+});
+
+test("reviewCandidates: one call and one benchmark.reviewed event per candidate, purpose benchmark.review; a bad answer or a failed call is counted, never thrown", async () => {
+  const db = planted();
+  const events: any[] = [];
+  const calls: any[] = [];
+  const answers = [JSON.stringify(V), "garbage", new Error("boom")];
+  const send = async (_own: unknown, req: any) => {
+    calls.push(req);
+    const a = answers[calls.length - 1]!;
+    if (a instanceof Error) throw a;
+    return { text: a, usage: {}, model: "strong", ms: 1, costUsd: 0.01, servedProvider: "p" } as never;
+  };
+  const r = await reviewCandidates({ own: {} as never, db, cfg: MEASURE_CFG, event: (e) => events.push(e), mask: (s) => s, send }, ["cv_cost", "cv_big", "cv_loop"], "strong");
+  expect(r).toEqual({ reviewed: 1, failed: 2 });
+  expect(calls).toHaveLength(3);
+  expect(calls.every((c) => c.purpose === "benchmark.review" && c.model === "strong")).toBe(true);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ kind: "maintenance", code: "benchmark.reviewed", conversationId: "cv_cost", json: { conversation_id: "cv_cost", model: "strong", problematic: true, kind: "code", reason: "loops on a failing test", why_benchmark: "a long tool loop" } });
 });

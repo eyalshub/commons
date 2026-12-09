@@ -217,3 +217,4 @@ Stage 3b's run (before 16a-16c) did not complete at this scale: `/metrics?range=
 - `GET /conversations/:id` requests carry `benchmark`: the request's open mark (an annotation id) or null.
 - A benchmark mark is not a problem flag: it is left out of the Inbox (`open_annotations`, the count), the per-conversation and per-profile flag counts, the `has_flag` filter, the flag metric and `eval` by status (benchmark cases run with `eval --label benchmark`, Task 16). Test: `test/dashboard-actions.test.ts` "benchmark mark ...".
 - M10.6 Task 14 (2026-12-09): `GET benchmark/candidates?range&tz&top` (free; see `benchmark.md`).
+- M10.6 Task 15 (2026-12-09): `POST benchmark/review` and `GET estimate?action=benchmark_review` (spending, see `benchmark.md`).

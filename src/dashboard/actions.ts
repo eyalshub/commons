@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { candidates, REVIEW_SYSTEM, reviewCandidates } from "../benchmark.ts";
 import type { Format } from "../catalog.ts";
 import { CompareError, runCompare } from "../compare.ts";
 import { COMPARE_LABELS, dryRun, recordVerdict, requestOf, runEval, type EvalDeps } from "../eval.ts";
@@ -9,6 +10,7 @@ import { maintain, reflectNow } from "../memory/worker.ts";
 import { ApiError, parse, PREVIEW, previewParts, type Route } from "./api.ts";
 import type { DashboardDeps } from "./http.ts";
 import { contextDeps, embedder, embedParts, judgeOf, logOf, ownCalls, spendRefusal, todayOf, tokens, type Part } from "./own.ts";
+import * as q from "./queries.ts";
 import { rebuildClientBody } from "./rebuild.ts";
 import { allowSpend, DASHBOARD_PURPOSE, estimateUsd, spendLimit, spentToday } from "./spend.ts";
 
@@ -183,6 +185,17 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       // the size of the body that will be sent (none stored: runCompare refuses before any call)
       return { p, models, parts: bodyParts(models, format, (r.bytes ?? 0) + (p.body === "forwarded" ? r.blocks : 0), r.max_tokens) };
     },
+    // M10.6 §6.2: the top candidates of the range, each priced at the longest input the review can send (no body is read to estimate)
+    benchmark_review: (body: unknown) => {
+      const p = parse(z.object({ model: z.string().min(1).optional(), range: z.enum(["1d", "7d", "30d"]).default("30d"), tz: z.string().default("UTC"), top: z.number().int().min(1).max(20).default(10) }), body);
+      const model = p.model ?? config.measure.review_model;
+      if (!model) throw new ApiError(400, "model: give one, or set measure.review_model in commons.yaml (no default that spends)");
+      if (!config.models.some((m) => m.name === model)) throw new ApiError(400, `model: ${model} is not a catalog model`);
+      const w = q.rangeWindow(p.range, p.tz);
+      const ids = candidates(db, { from: w.from, to: w.to, tz: p.tz }, p.top, config.measure).map((c) => c.conversation_id);
+      const chars = REVIEW_SYSTEM.length + config.measure.review_max_chars;
+      return { p: { ...p, model }, ids, parts: ids.map(() => ({ call: "completion" as const, model, input_tokens: tokens(chars), output_tokens: 200, usd: estimateUsd(catalog, model, "anthropic", chars, 200) })) };
+    },
     eval: (body: unknown) => {
       const p = parse(z.union([z.object({ annotation_ids: z.array(id).min(1).max(200), status: z.undefined() }), z.object({ status: z.enum(["open", "resolved", "wont_fix"]), annotation_ids: z.undefined() })], {
         errorMap: () => ({ message: "give annotation_ids or status, exactly one" }),
@@ -313,6 +326,12 @@ export function writeRoutes(deps: DashboardDeps): Route[] {
       return out;
     }),
 
+    post("/benchmark/review", async (_, __, body) => {
+      const { p, ids, parts } = estimate.benchmark_review(body);
+      charge(parts);
+      const r = await reviewCandidates({ own: ownCalls(deps), db, cfg: config.measure, event: deps.event, mask: (t) => deps.store.mask(t) }, ids, p.model);
+      return { model: p.model, candidates: ids.length, ...r };
+    }),
     post("/eval", async (_, __, body) => {
       const { p, parts } = estimate.eval(body);
       const ed = evalDeps();

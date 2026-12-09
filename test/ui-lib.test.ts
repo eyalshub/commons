@@ -478,6 +478,10 @@ describe("memory pages", () => {
     expect(actionRequest("add", null, { kind: "fact", title: "t", content: "c", global: true, project: "x" })).toEqual({ path: "memories", body: { kind: "fact", title: "t", content: "c", global: true } });
     expect(actionRequest("correct", "m/1", { content: "c", title: "", valid_from: "2099-01-01" })).toEqual({ path: "memories/m%2F1/correct", body: { content: "c", valid_from: "2099-01-01" } });
     expect(actionRequest("benchmark_add", "rq_1", { note: "web research" })).toEqual({ path: "annotations", body: { target_kind: "request", target_id: "rq_1", label: "benchmark", note: "web research" } });
+    expect(actionRequest("benchmark_review", null, { model: "strong" })).toEqual({ path: "benchmark/review", body: { model: "strong" } });
+    expect(actionRequest("benchmark_review", null, {})).toEqual({ path: "benchmark/review", body: {} });
+    expect(SPENDING.has("benchmark_review")).toBe(true);
+    expect(confirmText("benchmark_review", { id: null, input: {}, kind: "" })).toContain("measure.review_model");
     expect(actionRequest("benchmark_add", "rq_1", {})).toEqual({ path: "annotations", body: { target_kind: "request", target_id: "rq_1", label: "benchmark" } });
     expect(actionRequest("benchmark_remove", "an_1", {})).toEqual({ path: "annotations/an_1/resolve", body: { status: "wont_fix" } });
     expect(confirmText("benchmark_add", { id: "rq_1", input: { note: "web research" }, kind: "request" })).toContain("benchmark");
