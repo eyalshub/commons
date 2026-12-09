@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import type { Catalog } from "./catalog.ts";
 import { runCompare, type CompareDeps } from "./compare.ts";
 import { previewSearch, type ContextDeps } from "./context.ts";
 import { priceRequests, type PricedRow } from "./cost.ts";
 import { rebuildClientBody } from "./dashboard/rebuild.ts";
+import { estimateUsd } from "./dashboard/spend.ts";
 import { send } from "./llm.ts";
 import { JSON_ONLY_NUDGE, reflectionPrompt } from "./memory/prompts.ts";
 import { buildTranscript, parseReflection, type Parsed, type ReflectDeps, type ReflectedMemory } from "./memory/reflect.ts";
@@ -193,7 +195,7 @@ async function arm(deps: EvalDeps, conversationId: string, model: string, format
     const c = await send(own, { model, format, body, purpose: "eval", timeoutMs: deps.compare.timeoutMs ?? CALL_MS });
     const row = { endpoint: "messages", origin: "commons", purpose: "eval", served_model: c.model, cost_usd: c.costUsd, usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, price_json: null } as unknown as PricedRow;
     const line = priceRequests([row], deps.compare.catalog).lines[0]!;
-    const usage = { request_id: c.requestId ?? null, usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, cost: line.unknown ? null : (line.reported ?? line.computed), ms: c.ms, error: null };
+    const usage = { request_id: c.requestId ?? null, usage_input: c.usage.input, usage_output: c.usage.output, cache_read: c.usage.cache_read, cache_write: c.usage.cache_write, cost: line.unknown ? null : (line.reported ?? line.computed), ms: c.ms, tool_calls: c.toolCalls ?? null, error: null };
     return { answer: c.text, usage };
   } catch (e) {
     const code = (e as { code?: string }).code ?? messageOf(e);
@@ -228,18 +230,54 @@ async function compare(deps: EvalDeps, a: Annotation, requestId: string, base: D
   return { passed: null, detail: { ...base, models: r.lines.map((l) => l.model), compare_group: r.group, lines: r.lines } };
 }
 
+/**
+ * M10.6 §6.3: a benchmark case re-sends the rebuilt body on each model (default: the request's served model) through the current engine; the answer and the
+ * figures are kept, `passed` stays null (quality is judged later).
+ */
+async function benchmark(deps: EvalDeps, a: Annotation, requestId: string, base: Detail, models?: string[]): Promise<Outcome> {
+  const client = rebuildClientBody(deps.db, requestId);
+  if (!client.ok) return na(a.label, client.reason);
+  const conversationId = (deps.db.prepare("select conversation_id from requests where id = ?").get(requestId) as { conversation_id: string }).conversation_id;
+  const runs = [];
+  for (const model of models?.length ? models : [client.servedModel]) runs.push({ model, ...(await arm(deps, conversationId, model, client.format, client.body)) });
+  return { passed: null, detail: { ...base, request_id: requestId, runs: runs.map((r) => ({ model: r.model, answer: r.answer, ...r.usage })) } };
+}
+
+/** What `eval --label benchmark` would send: the calls and an upper-bound cost (each at its body's size and max_tokens); null cost when a model has no price. A case that cannot be rebuilt is skipped, as the run skips it. */
+export function benchmarkEstimate(db: DatabaseSync, catalog: Catalog, models?: string[]): { cases: number; calls: number; skipped: number; usd: number | null } {
+  const cases = db.prepare("select * from annotations where label = 'benchmark' and status = 'open'").all() as Annotation[];
+  const out = { cases: cases.length, calls: 0, skipped: 0, usd: 0 as number | null };
+  for (const a of cases) {
+    const rid = requestOf(db, a);
+    const client = rid ? rebuildClientBody(db, rid) : null;
+    if (!client?.ok) {
+      out.skipped++;
+      continue;
+    }
+    const chars = JSON.stringify(client.body).length;
+    const maxTokens = typeof client.body.max_tokens === "number" ? client.body.max_tokens : 1024;
+    for (const m of models?.length ? models : [client.servedModel]) {
+      out.calls++;
+      const c = estimateUsd(catalog, m, client.format, chars, maxTokens);
+      out.usd = c === null || out.usd === null ? null : out.usd + c;
+    }
+  }
+  return out;
+}
+
 /** One case on the current engine; never throws (an error is an inconclusive result with its reason). */
-async function evalCase(deps: EvalDeps, a: Annotation): Promise<Outcome> {
+async function evalCase(deps: EvalDeps, a: Annotation, models?: string[]): Promise<Outcome> {
   const base: Detail = { label: a.label, active_memories: (deps.db.prepare("select count(*) as n from memories where state = 'active'").get() as { n: number }).n };
   try {
     if (a.label === "memory_wrong" || a.label === "memory_should_not_exist") return await reflection(deps, a, base);
     const requestId = requestOf(deps.db, a);
-    const known = ["missed_memory", "wrong_memory_injected", "memory_baseline", ...COMPARE_LABELS].includes(a.label);
+    const known = ["missed_memory", "wrong_memory_injected", "memory_baseline", "benchmark", ...COMPARE_LABELS].includes(a.label);
     if (!known) return na(a.label, `${a.label} has no eval: it is read, not re-run`);
     if (!requestId) return na(a.label, `${a.label} is evaluated on a request or a turn, not a ${a.target_kind}`);
     if (!deps.db.prepare("select 1 from requests where id = ?").get(requestId)) return na(a.label, `request ${requestId} not found`);
     if (a.label === "missed_memory" || a.label === "wrong_memory_injected") return await retrieval(deps, a, requestId, base);
     if (a.label === "memory_baseline") return await baseline(deps, a, requestId, base);
+    if (a.label === "benchmark") return await benchmark(deps, a, requestId, base, models);
     return await compare(deps, a, requestId, base);
   } catch (e) {
     return { passed: null, detail: { ...base, reason: messageOf(e) } };
@@ -247,7 +285,7 @@ async function evalCase(deps: EvalDeps, a: Annotation): Promise<Outcome> {
 }
 
 /** §13 step 5: every selected flag on the current engine; one eval_runs row and one eval_results row per case, written together at the end. */
-export async function runEval(deps: EvalDeps, sel: { annotationIds: string[] } | { status: "open" | "resolved" | "wont_fix" }, source: "cli" | "dashboard"): Promise<{ evalRunId: string; cases: number; passed: number }> {
+export async function runEval(deps: EvalDeps, sel: { annotationIds: string[] } | { status: "open" | "resolved" | "wont_fix" } | { label: "benchmark"; models?: string[] }, source: "cli" | "dashboard"): Promise<{ evalRunId: string; cases: number; passed: number }> {
   const { db } = deps;
   let annotations: Annotation[];
   if ("annotationIds" in sel) {
@@ -256,9 +294,12 @@ export async function runEval(deps: EvalDeps, sel: { annotationIds: string[] } |
       if (!a) throw new Error(`annotation ${id} not found`);
       return a;
     });
+  } else if ("label" in sel) {
+    for (const m of sel.models ?? []) if (!deps.compare.catalog.has(m)) throw new Error(`--models: ${m} is not a catalog model`); // before any call
+    annotations = db.prepare("select * from annotations where label = 'benchmark' and status = 'open' order by created_at, id").all() as Annotation[];
   } else annotations = db.prepare("select * from annotations where status = ? and label != 'benchmark' order by created_at, id").all(sel.status) as Annotation[]; // benchmark cases run with --label benchmark, not as flags
   const results: [string, Outcome][] = [];
-  for (const a of annotations) results.push([a.id, await evalCase(deps, a)]);
+  for (const a of annotations) results.push([a.id, await evalCase(deps, a, "models" in sel ? sel.models : undefined)]);
   const evalRunId = `ev_${randomBytes(8).toString("hex")}`;
   const passed = results.filter(([, o]) => o.passed === 1).length;
   db.exec("begin");

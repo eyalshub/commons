@@ -18,3 +18,10 @@ Files: `src/benchmark.ts`. Tests: `test/benchmark.test.ts`, plus `benchmark sugg
 - Dashboard: `POST benchmark/review {model?, range?, tz?, top?}` and `GET estimate?action=benchmark_review`, through `charge` (refused with 409 over the daily cap; the estimate prices each candidate at the longest input the review can send, so no body is read). Calls are recorded in `cv_dashboard`. UI: "Review candidates with a model" beside the Candidates table, with the estimate in its confirmation.
 - Tests: `parseReview`, `reviewInput`/`reviewEstimate`, `reviewCandidates` with a stub `send` (verdict, garbage and a throw), CLI without `--yes` (no call), the action's 400/409/200 paths with a stub upstream.
 - Not verified: a real model's answer format; the `--yes` path through the CLI process (covered at function level with a stub `send`).
+
+## Task 16 (2026-12-09): running the set
+- `commons eval --label benchmark [--models a,b] [--yes]`: every open `benchmark` mark (wont_fix = removed, skipped) is re-sent, as its rebuilt client body, through the current engine on each model (default: the request's served model; shortcut: not yet "what commons-auto would serve", add when routing is measured). Per case `eval_results.detail_json` = `{label, request_id, runs: [{model, answer, usage_input, usage_output, cache_read, cache_write, cost, ms, tool_calls, error}]}`; `passed` stays NULL (quality is M12's judge). `tool_calls` counts tool_use blocks (Anthropic) or tool_calls (OpenAI) in the answer, via `Completion.toolCalls`.
+- Estimate first: `benchmarkEstimate` (calls and an upper-bound USD at each body's size and max_tokens; a case that cannot be rebuilt is skipped, as the run skips it). Without `--yes` nothing is sent. An unknown `--models` name is refused before any call.
+- `commons baseline ... --benchmark <eval_run_id>` adds `benchmark: {eval_run_id, cases, cost_usd}` (summed arm costs; null when any is unknown); an unknown run is an error.
+- Dashboard: no run action yet (CLI only); `runEval` is shared.
+- Not verified: a real model's tool-call count and cost on live traffic (Task 17).

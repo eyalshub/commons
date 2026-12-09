@@ -928,6 +928,22 @@ test("cli: benchmark suggest --review: no model is a message and no call; an unk
   expect(db.prepare("select count(*) as n from requests where purpose = 'benchmark.review'").get()).toEqual({ n: 0 });
 });
 
+test("cli: eval --label benchmark prints the estimate and sends nothing without --yes; an unknown model, a stray flag or a wrong label is usage", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const r = run(dir, "eval", "--label", "benchmark");
+  expect(r.status).toBe(0);
+  expect(r.stdout).toMatch(/^benchmark: \d+ cases, \d+ calls.*estimated cost/);
+  expect(r.stdout).toContain("nothing was sent");
+  const db = openDb(join(dir, "commons.db"));
+  expect(db.prepare("select count(*) as n from eval_runs").get()).toEqual({ n: 0 });
+  expect(run(dir, "eval", "--label", "benchmark", "--models", "nope").status).toBe(2);
+  expect(run(dir, "eval", "--label", "benchmark", "--status", "open").status).toBe(2);
+  expect(run(dir, "eval", "--label", "other").status).toBe(2);
+  expect(run(dir, "eval", "--status", "open", "--yes").status).toBe(2);
+});
+
 test("cli: baseline diff prints one row per metric and exits 0", () => {
   const dir = tmp();
   configWith(dir);

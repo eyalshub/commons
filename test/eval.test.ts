@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Catalog } from "../src/catalog.ts";
 import { openDb } from "../src/db.ts";
-import { exportAnnotations, parseJson, recordVerdict, runEval, type EvalDeps } from "../src/eval.ts";
+import { benchmarkEstimate, exportAnnotations, parseJson, recordVerdict, runEval, type EvalDeps } from "../src/eval.ts";
 import type { ReflectDeps } from "../src/memory/reflect.ts";
 import type { Judge } from "../src/memory/save.ts";
 import type { MemoryInput } from "../src/memory/store.ts";
@@ -108,6 +108,29 @@ test("eval: missed_memory passes when ref_id is injected; wrong_memory_injected 
   expect(recordVerdict(c.db, out.evalRunId, "a_bad", { passed: 1, note: "better now" })).toMatchObject({ passed: 1, detail: { verdict: 1, note: "better now" } });
   expect(c.db.prepare("select cases, passed, source, run_id from eval_runs").get()).toEqual({ cases: 10, passed: 4, source: "cli", run_id: c.run.id });
   expect(() => recordVerdict(c.db, out.evalRunId, "a_none", { passed: 1 })).toThrow(/not found/);
+});
+
+test("eval --label benchmark: one call per open case per model, figures stored, passed null; wont_fix cases and an unknown model are refused before any call; the estimate sends nothing", async () => {
+  const { c, deps, turnA, annotate } = await setup(async () => null);
+  annotate("a_bench", "request", turnA.id, "benchmark", null, "web research");
+  annotate("a_gone", "request", turnA.id, "benchmark");
+  c.db.prepare("update annotations set status = 'wont_fix' where id = 'a_gone'").run();
+  const before = c.mock.calls.length;
+  const est = benchmarkEstimate(c.db, deps.compare.catalog);
+  expect(est).toMatchObject({ cases: 1, calls: 1, skipped: 0 });
+  expect(est.usd).toBeGreaterThan(0);
+  expect(benchmarkEstimate(c.db, deps.compare.catalog, ["claude-haiku-4-5", "claude-sonnet-4-5"]).calls).toBe(2);
+  expect(c.mock.calls.length).toBe(before);
+  await expect(runEval(deps, { label: "benchmark", models: ["nope"] }, "cli")).rejects.toThrow(/not a catalog model/);
+  expect(c.mock.calls.length).toBe(before);
+  const out = await runEval(deps, { label: "benchmark", models: ["claude-haiku-4-5"] }, "cli");
+  expect(out).toMatchObject({ cases: 1, passed: 0 });
+  expect(c.mock.calls.length).toBe(before + 1);
+  const row = c.db.prepare("select passed, detail_json from eval_results where eval_run_id = ?").get(out.evalRunId) as Obj;
+  expect(row.passed).toBeNull();
+  const d = JSON.parse(row.detail_json);
+  expect(d).toMatchObject({ label: "benchmark", request_id: turnA.id, runs: [{ model: "claude-haiku-4-5", usage_input: expect.any(Number), usage_output: expect.any(Number), ms: expect.any(Number), tool_calls: expect.any(Number), error: null }] });
+  expect("cost" in d.runs[0]).toBe(true);
 });
 
 test("export.jsonl lines carry annotation, target, label, ref_id, note, masked delta, context items, request meta, rebuild ids", async () => {

@@ -17,6 +17,23 @@ const seeded = () => {
 const today = todayIn("UTC");
 const R: Range = { from: `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`, to: today, tz: "UTC" }; // the seed's 30 days and more
 
+test("buildBaseline --benchmark copies the run's cases and sums its cost; one unknown cost makes it null; an unknown run is an error; without it there is no benchmark key", () => {
+  const db = seeded();
+  const run = (db.prepare("select id from engine_runs limit 1").get() as { id: string }).id;
+  const ann = db.prepare("insert into annotations(id, target_kind, target_id, label, created_at) values (?, 'request', 'rq', 'benchmark', ?)");
+  db.prepare("insert into eval_runs(id, at, run_id, source, cases, passed) values ('ev_b', ?, ?, 'cli', 2, 0)").run(new Date().toISOString(), run);
+  const res = db.prepare("insert into eval_results(eval_run_id, annotation_id, passed, detail_json) values ('ev_b', ?, null, ?)");
+  ann.run("a1", new Date().toISOString());
+  ann.run("a2", new Date().toISOString());
+  res.run("a1", JSON.stringify({ runs: [{ model: "m", cost: 0.01 }, { model: "n", cost: 0.02 }] }));
+  res.run("a2", JSON.stringify({ runs: [{ model: "m", cost: 0.03 }] }));
+  expect(buildBaseline(db, R, "b", { benchmark: "ev_b" }).benchmark).toEqual({ eval_run_id: "ev_b", cases: 2, cost_usd: expect.closeTo(0.06, 6) });
+  db.prepare("update eval_results set detail_json = ? where annotation_id = 'a2'").run(JSON.stringify({ runs: [{ model: "m", cost: null }] }));
+  expect(buildBaseline(db, R, "b", { benchmark: "ev_b" }).benchmark).toMatchObject({ cost_usd: null });
+  expect(() => buildBaseline(db, R, "b", { benchmark: "ev_none" })).toThrow(/not found/);
+  expect(buildBaseline(db, R, "b")).not.toHaveProperty("benchmark");
+});
+
 test("buildBaseline has every BASELINE_METRICS key and the engine runs in range", () => {
   const db = seeded();
   const b = buildBaseline(db, R, "seeded");

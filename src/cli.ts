@@ -19,7 +19,7 @@ import { startReader, warmUp } from "./dashboard/reader.ts";
 import type { Range } from "./dashboard/metrics.ts";
 import { rangeWindow } from "./dashboard/queries.ts";
 import { DASHBOARD_PURPOSE } from "./dashboard/spend.ts";
-import { retrievalEval, runEval } from "./eval.ts";
+import { benchmarkEstimate, retrievalEval, runEval } from "./eval.ts";
 import { runJudge } from "./judge.ts";
 import { type PriceOverride, priceRequests, renderCostTable } from "./cost.ts";
 import { openDb } from "./db.ts";
@@ -58,8 +58,9 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons reflect [--now <conversation>]
        commons compare --models a,b[,c…] (--request <id> | --prompt-file <path>) [--max-tokens N] [--config path]
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
+       commons eval --label benchmark [--models a,b] [--yes] [--config path]
        commons eval-retrieval [--set path] [--config path]
-       commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>
+       commons baseline --range 7d|30d|<from>..<to> --label <name> [--benchmark <eval run id>] [--tz <zone>] [--config path] | baseline diff <a> <b>
        commons benchmark suggest [--range 7d|30d|<from>..<to>] [--top 20] [--tz <zone>] [--config path] [--review [--model name] [--yes]]
        commons judge --model <name> [--sample 20%] [--since 7d] [--max-usd 0.50] [--config path]`;
 
@@ -94,6 +95,7 @@ function parse() {
       top: { type: "string" },
       review: { type: "boolean", default: false },
       yes: { type: "boolean", default: false },
+      benchmark: { type: "string" },
       label: { type: "string" },
       tz: { type: "string" },
       sample: { type: "string" },
@@ -502,7 +504,11 @@ async function compare(): Promise<void> {
 /** `commons eval`: each selected flag re-run on this engine (§13 step 5), one eval_runs row; one line per case. Calls only what a case needs. */
 async function evaluate(): Promise<void> {
   const ids = flags.ids?.split(",").map((s) => s.trim()).filter(Boolean);
-  if (arg !== undefined || (flags.status === undefined) === (ids === undefined) || (ids && !ids.length)) return fail(USAGE, 2);
+  const bench = flags.label === "benchmark";
+  if (flags.label !== undefined && !bench) return fail("--label: only benchmark", 2);
+  if (bench ? flags.status !== undefined || ids !== undefined : arg !== undefined || (flags.status === undefined) === (ids === undefined) || (ids && !ids.length) || flags.yes || flags.models) return fail(USAGE, 2);
+  if (arg !== undefined) return fail(USAGE, 2);
+  const models = flags.models?.split(",").map((s) => s.trim()).filter(Boolean);
   const status = flags.status as "open" | "resolved" | "wont_fix" | undefined;
   if (status !== undefined && !["open", "resolved", "wont_fix"].includes(status)) return fail(`--status: ${status} is not one of open, resolved, wont_fix`);
   const config = load({ allowMissingKeys: true }); // a case whose model has no key fails as that case, inconclusive
@@ -519,13 +525,23 @@ async function evaluate(): Promise<void> {
       embedOf: embedding ? requestEmbedOf(own, embedding) : null, today: today(config), timezone: config.timezone,
     };
     const reflect = workerDeps(config, records, sink, runId).reflect;
-    const out = await runEval({ db, context, reflect, compare: { catalog, store: records, log: sink.log }, runId }, ids ? { annotationIds: ids } : { status: status! }, "cli");
+    if (bench) {
+      for (const m of models ?? []) if (!catalog.has(m)) return fail(`--models: ${m} is not a catalog model`, 2);
+      const est = benchmarkEstimate(db, catalog, models);
+      console.log(`benchmark: ${est.cases} cases, ${est.calls} calls${est.skipped ? ` (${est.skipped} cannot be rebuilt and are skipped)` : ""}, estimated cost ${est.usd === null ? "unknown (a model has no price)" : `$${est.usd.toFixed(4)}`}`);
+      if (!flags.yes) return console.log("nothing was sent; add --yes to spend");
+    }
+    const out = await runEval({ db, context, reflect, compare: { catalog, store: records, log: sink.log }, runId }, bench ? { label: "benchmark", ...(models ? { models } : {}) } : ids ? { annotationIds: ids } : { status: status! }, "cli");
     console.log(`eval ${out.evalRunId}: ${out.cases} cases, ${out.passed} passed`);
     const rows = db.prepare("select r.annotation_id, r.passed, r.detail_json, a.label from eval_results r join annotations a on a.id = r.annotation_id where r.eval_run_id = ? order by r.annotation_id").all(out.evalRunId) as {
       annotation_id: string; passed: number | null; detail_json: string; label: string;
     }[];
     for (const r of rows) {
-      const d = JSON.parse(r.detail_json) as { na?: boolean; reason?: string };
+      const d = JSON.parse(r.detail_json) as { na?: boolean; reason?: string; runs?: { model: string; cost: number | null; ms: number | null; error?: string | null }[] };
+      if (bench && d.runs) {
+        for (const x of d.runs) console.log(`${r.annotation_id}  benchmark  ${x.model}  ${x.error ? `error ${x.error}` : `${x.cost === null ? "cost unknown" : `$${x.cost.toFixed(4)}`}  ${x.ms ?? "?"} ms`}`);
+        continue;
+      }
       const state = r.passed === 1 ? "passed" : r.passed === 0 ? "failed" : d.na ? "n/a" : d.reason ? "inconclusive" : "pending";
       console.log(`${r.annotation_id}  ${r.label}  ${state}${d.reason ? `  ${d.reason}` : ""}`);
     }
@@ -588,7 +604,7 @@ function baseline(): void {
   if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
   try {
     const { db } = openRun(config, dbPath, opts); // inside the try: a locked database is one line, not a stack
-    const b = buildBaseline(db, range, flags.label, { thresholds: config.dashboard.thresholds, measure: config.measure });
+    const b = buildBaseline(db, range, flags.label, { thresholds: config.dashboard.thresholds, measure: config.measure, ...(flags.benchmark ? { benchmark: flags.benchmark } : {}) });
     console.log(writeBaseline(resolve(config.measure.baselines_dir), b));
   } catch (e) {
     fail((e as Error).message); // a bad label, an existing file

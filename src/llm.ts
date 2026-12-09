@@ -7,7 +7,7 @@ export type OwnCallDeps = {
   catalog: Catalog; store: RecordStore; conversationId: string; log: (e: TypedError) => void; reflectionRunId?: string;
   purposePrefix?: string; // M6: "dashboard." on a dashboard action's calls, so the daily spend cap counts them (dashboard-api.md §3)
 };
-export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string };
+export type Completion = { text: string; usage: Usage; model: string; ms: number; costUsd: number | null; servedProvider: string; toolCalls?: number };
 /** send's answer also names the row it wrote (an eval arm hides exactly that row); a thrown failure carries it as `requestId` too. */
 export type Sent = Completion & { requestId?: string };
 /** Conversation row for own calls not tied to a client conversation; the first write creates it with client "commons". */
@@ -136,7 +136,10 @@ async function run(deps: OwnCallDeps, r: Resolved, req: Run): Promise<Sent> {
   const text: string = anthropic
     ? (Array.isArray(body.content) ? body.content : []).filter((b: Obj) => b.type === "text").map((b: Obj) => b.text ?? "").join("")
     : typeof body.choices?.[0]?.message?.content === "string" ? body.choices[0].message.content : "";
-  return { text, usage: out.usage, model: r.model, ms: out.ms, costUsd: out.costUsd, servedProvider: out.servedProvider, requestId: out.requestId };
+  const toolCalls: number = anthropic
+    ? (Array.isArray(body.content) ? body.content : []).filter((b: Obj) => b.type === "tool_use").length
+    : Array.isArray(body.choices?.[0]?.message?.tool_calls) ? body.choices[0].message.tool_calls.length : 0;
+  return { text, usage: out.usage, model: r.model, ms: out.ms, costUsd: out.costUsd, servedProvider: out.servedProvider, requestId: out.requestId, toolCalls };
 }
 
 /** One non-streamed completion on a catalog model; `system: ""` sends no system prompt. Throws an Error carrying the TypedError fields on any failure; a row is written either way. */

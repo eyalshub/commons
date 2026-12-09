@@ -33,8 +33,18 @@ function checkLabel(label: string): void {
  * A snapshot of the range: numbers, model, tool and purpose names only (the metrics' values and splits), never prompt text or conversation ids.
  * `opts` carries `config.dashboard.thresholds` and `config.measure`, as the dashboard reads them.
  */
-export function buildBaseline(db: DatabaseSync, range: Range, label: string, opts: { thresholds?: Record<string, number>; measure?: Measure; now?: Date } = {}): Baseline {
+export function buildBaseline(db: DatabaseSync, range: Range, label: string, opts: { thresholds?: Record<string, number>; measure?: Measure; now?: Date; benchmark?: string } = {}): Baseline {
   checkLabel(label);
+  let benchmark: Baseline["benchmark"];
+  if (opts.benchmark !== undefined) {
+    // M10.6 §6.3: the controlled numbers of a benchmark run ride in the snapshot: its cases and their summed cost (null when any arm's cost is unknown)
+    const run = db.prepare("select cases from eval_runs where id = ?").get(opts.benchmark) as { cases: number } | undefined;
+    if (!run) throw new Error(`--benchmark: eval run ${opts.benchmark} not found`);
+    let cost: number | null = 0;
+    for (const r of db.prepare("select detail_json from eval_results where eval_run_id = ?").all(opts.benchmark) as { detail_json: string }[])
+      for (const x of (JSON.parse(r.detail_json).runs ?? []) as { cost: number | null }[]) cost = cost === null || x.cost === null ? null : cost + x.cost;
+    benchmark = { eval_run_id: opts.benchmark, cases: run.cases, cost_usd: cost };
+  }
   const w = windowOf(range.from, range.to, range.tz);
   const engine = db
     .prepare(`select distinct e.version, e.git_sha, e.config_hash from requests r join request_meta m on m.request_id = r.id join engine_runs e on e.id = m.run_id
@@ -53,6 +63,7 @@ export function buildBaseline(db: DatabaseSync, range: Range, label: string, opt
     engine: engine.map((e) => ({ version: e.version, git_sha: e.git_sha, config_hash: e.config_hash })),
     counts: { requests: counts.requests, conversations: counts.conversations, turns },
     metrics: Object.fromEntries(BASELINE_METRICS.map((n) => [n, metric(db, n, range, undefined, opts.thresholds, read, opts.measure ?? MEASURE_DEFAULTS)])),
+    ...(benchmark ? { benchmark } : {}),
   };
 }
 
