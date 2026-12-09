@@ -576,6 +576,17 @@ test("GET /conversations/:id lists the route decisions with family and rung, old
   expect(Object.keys(rows[0]!).sort()).toEqual(["at", "confidence", "decided_by", "family", "model", "reason", "rung", "tier"]);
 });
 
+test("GET /benchmark/candidates ranks the range's conversations without prompt text; a bad top is 400", async () => {
+  const c = await start();
+  const r = await c.api("/benchmark/candidates?range=30d&top=5");
+  expect(r.status).toBe(200);
+  expect(Array.isArray(r.body.items)).toBe(true);
+  expect(r.body.items.length).toBeLessThanOrEqual(5);
+  for (const item of r.body.items) expect(Object.keys(item).sort()).toEqual(expect.arrayContaining(["conversation_id", "marked", "reasons", "score"]));
+  expect(JSON.stringify(r.body)).not.toMatch(/prompt_text|"content"/);
+  expect((await c.api("/benchmark/candidates?top=0")).status).toBe(400);
+});
+
 test("GET /cost has saved_usd and no routing object", async () => {
   const c = await start();
   const body = (await c.api("/cost?range=7d")).body;

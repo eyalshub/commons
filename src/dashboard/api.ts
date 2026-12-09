@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { BASELINE_NAME, listBaselines, readBaseline } from "../baseline.ts";
+import { candidates } from "../benchmark.ts";
 import { previewSearch } from "../context.ts";
 import { exportAnnotations } from "../eval.ts";
 import type { DashboardDeps } from "./http.ts";
@@ -202,6 +203,12 @@ export function readRoutes(deps: DashboardDeps): Route[] {
       const { sizes } = parse(z.object({ sizes: flag }), query);
       const w = q.rangeWindow("30d", deps.config.timezone);
       return { ...q.settings(db(), deps.config, sizes), dashboard_api_ms_p95: metric(db(), "dashboard_api_ms_p95", { from: w.from, to: w.to, tz: w.tz }) };
+    }),
+    // M10.6 §6.2: benchmark candidates, free: ids, reason codes and numbers only
+    get("/benchmark/candidates", (_, query) => {
+      const p = parse(z.object({ range, tz, top: z.coerce.number().int().min(1).max(100).default(20) }), query);
+      const w = q.rangeWindow(p.range, p.tz);
+      return { items: candidates(db(), { from: w.from, to: w.to, tz: p.tz }, p.top, deps.config.measure) };
     }),
     // M10.6 §7: baseline files from measure.baselines_dir, by name only (no path from the client)
     get("/baselines", () => ({ items: listBaselines(resolve(deps.config.measure.baselines_dir)) })),

@@ -208,6 +208,23 @@ export function annotationView(a, runs, tz, reload) {
     })}`;
 }
 
+/**
+ * Benchmark candidates (M10.6 §6.2) as a table model: conversations with measurable trouble, each linking to its conversation, where a request is
+ * added to the benchmark. A model review (when one was run) shows beside the numbers. @param {any[]} items
+ */
+export const candidatesModel = (items) => ({
+  columns: ["Conversation", "Score", "Why", "In the set", "Model review"],
+  rows: items.map((c) => ({
+    key: c.conversation_id,
+    href: link("conversations", c.conversation_id),
+    cells: [
+      c.conversation_id, { text: num(Math.round(c.score * 100) / 100), cls: "num" }, c.reasons.map((/** @type {any} */ r) => `${r.code} ${num(Math.round(r.value * 1e4) / 1e4)}`).join(", "),
+      c.marked ? "yes" : "—", c.review ? `${c.review.problematic ? "problematic" : "fine"} (${c.review.kind}): ${c.review.reason}` : "—",
+    ],
+  })),
+  empty: "No conversation with measurable trouble in the last 30 days. Candidates come from cost per turn, searches, oversized or failed tool results, abandoned turns, fallbacks, errors and long loops.",
+});
+
 /** The latest eval runs with their results, newest first. */
 async function latestRuns() {
   const { items } = await get("eval/runs");
@@ -269,5 +286,8 @@ export function Annotations({ id, state, tz }) {
       <a href=${exportHref(state)} download="annotations.jsonl">Export JSONL</a>
     </form>
     <div class="actions row"><${Act} action="eval" id=${null} onDone=${() => {}} /></div>
-    <${Load} load=${load} view=${(/** @type {any} */ d) => listView(d.page, d.runs, state, tz)} />`;
+    <${Load} load=${load} view=${(/** @type {any} */ d) => listView(d.page, d.runs, state, tz)} />
+    <h2>Benchmark candidates</h2>
+    <p class="muted">Free, from the last 30 days: nothing is added for you. Open a conversation and use Add to benchmark on the request you want as a case (10–20 across kinds).</p>
+    <${Load} load=${() => get("benchmark/candidates", { range: "30d", top: 20 })} view=${(/** @type {any} */ d) => table(candidatesModel(d.items))} />`;
 }

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { type Baseline, buildBaseline, diffBaselines, renderDiff, writeBaseline } from "./baseline.ts";
+import { candidates } from "./benchmark.ts";
 import { Catalog, type Format } from "./catalog.ts";
 import { Discovery } from "./discovery.ts";
 import { baselineModel, snapshotRoutingPrices } from "./dashboard/routing.ts";
@@ -59,6 +60,7 @@ const USAGE = `usage: commons init | serve [--config path] | dashboard [--config
        commons eval (--status open|resolved|wont_fix | --ids a,b[,c…]) [--config path]
        commons eval-retrieval [--set path] [--config path]
        commons baseline --range 7d|30d|<from>..<to> --label <name> [--tz <zone>] [--config path] | baseline diff <a> <b>
+       commons benchmark suggest [--range 7d|30d|<from>..<to>] [--top 20] [--tz <zone>] [--config path]
        commons judge --model <name> [--sample 20%] [--since 7d] [--max-usd 0.50] [--config path]`;
 
 function parse() {
@@ -89,6 +91,7 @@ function parse() {
       ids: { type: "string" },
       set: { type: "string" },
       range: { type: "string" },
+      top: { type: "string" },
       label: { type: "string" },
       tz: { type: "string" },
       sample: { type: "string" },
@@ -606,6 +609,30 @@ function baselineDiff(): void {
   process.stdout.write(renderDiff(diffBaselines(read(a), read(b))));
 }
 
+/** `commons benchmark suggest`: the free ranked list of conversations with measurable trouble, to pick benchmark cases by hand (M10.6 §6.2). Ids and numbers only. */
+function benchmark(): void {
+  if (arg !== "suggest") return fail(USAGE, 2);
+  const top = flags.top === undefined ? 20 : Number(flags.top);
+  if (!Number.isInteger(top) || top < 1 || top > 100) return fail("--top: a whole number from 1 to 100", 2);
+  const config = load({ allowMissingKeys: true }); // a report: no provider is called
+  const tz = flags.tz ?? config.timezone;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+  } catch {
+    return fail(`--tz: ${tz} is not an IANA time zone`, 2);
+  }
+  const range = rangeOf(flags.range ?? "30d", tz);
+  const { dbPath } = storage(config);
+  if (!existsSync(dbPath)) return fail(`no recordings yet at ${dbPath}`);
+  try {
+    const rows = candidates(openDb(dbPath), range, top, config.measure);
+    if (!rows.length) console.log("no candidate in range");
+    for (const c of rows) console.log(`${c.conversation_id}  score ${c.score.toFixed(2)}${c.marked ? "  marked" : ""}  ${c.reasons.map((r) => `${r.code} ${Number(r.value.toFixed(4))}`).join(", ")}`);
+  } catch (e) {
+    fail((e as Error).message);
+  }
+}
+
 /**
  * `commons judge`: the routing outcome judge (§6.5), not memory.judge_model. Re-grades a sample of ladder chats with `--model` (required: the user
  * picks the paid model), stopping before a call that would pass `--max-usd`. Prints `key: value` lines.
@@ -636,5 +663,5 @@ async function judge(): Promise<void> {
   }
 }
 
-const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline, judge };
+const commands: Record<string, () => void | Promise<void>> = { init, serve, dashboard, cost, check, memory, reflect, compare, eval: evaluate, "eval-retrieval": evalRetrieval, baseline, benchmark, judge };
 (commands[command ?? ""] ?? (() => fail(USAGE, 2)))();

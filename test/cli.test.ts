@@ -896,6 +896,22 @@ test("cli: baseline writes the snapshot file under measure.baselines_dir and pri
   expect(run(dir, "baseline", "--range", "last-week", "--label", "x").status).toBe(2);
 });
 
+test("cli: benchmark suggest prints id, score and reasons of the ranked candidates, no prompt text; bad flags are usage; no recordings is a failure", () => {
+  const dir = tmp();
+  configWith(dir);
+  seed(dir);
+  const r = run(dir, "benchmark", "suggest", "--range", "2026-10-19..2026-10-20", "--tz", "UTC", "--top", "5");
+  expect(r.stderr).toBe("");
+  expect(r.status).toBe(0);
+  expect(r.stdout.trim().split("\n").every((l) => l === "no candidate in range" || /^\S+  score \d+\.\d\d(  marked)?  \w+ [\d.e-]+(, \w+ [\d.e-]+)*$/.test(l))).toBe(true);
+  expect(run(dir, "benchmark").status).toBe(2);
+  expect(run(dir, "benchmark", "suggest", "--top", "0").status).toBe(2);
+  expect(run(dir, "benchmark", "suggest", "--range", "last-week").status).toBe(2);
+  const empty = tmp();
+  configWith(empty);
+  expect(run(empty, "benchmark", "suggest")).toMatchObject({ status: 1, stderr: expect.stringMatching(/^no recordings yet/) });
+});
+
 test("cli: baseline diff prints one row per metric and exits 0", () => {
   const dir = tmp();
   configWith(dir);

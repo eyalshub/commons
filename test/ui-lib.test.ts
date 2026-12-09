@@ -497,11 +497,23 @@ import { maintenanceTable, outcomeOf as runOutcome, parkedTable, runDecisionTabl
 import { costSeries, costTable, priceTable, unknownTable } from "../ui/pages/cost.js";
 import { aliasTable, bindingTable, catalogTable, compareTable, fallbackTable, groupTable, statsTable } from "../ui/pages/models.js";
 import { errorTable, sampleTable, trendSeries } from "../ui/pages/errors.js";
-import { annotationQuery, annotationTable, armTable, baselineModel, evalMatrix, evalRunTable, exportHref, outcomeOf, targetHref } from "../ui/pages/annotations.js";
+import { annotationQuery, annotationTable, armTable, baselineModel, candidatesModel, evalMatrix, evalRunTable, exportHref, outcomeOf, targetHref } from "../ui/pages/annotations.js";
 import { clientTable, engineRunTable, providerTable, storageFacts, tableSizes } from "../ui/pages/settings.js";
 
 describe("stage 6 pages", () => {
   const T = "2026-10-25T10:00:00.000Z";
+
+  test("benchmark candidates table: one row per conversation linking to it, the reasons with their numbers, marked and the model review beside them; empty says what fills it", () => {
+    const m = candidatesModel([
+      { conversation_id: "cv_a", score: 1.4567, reasons: [{ code: "cost_per_turn", value: 5 }, { code: "searches", value: 0.123456 }], marked: true, review: { problematic: true, kind: "code", reason: "loops on a failing test", model: "m", at: T } },
+      { conversation_id: "cv_b", score: 0.5, reasons: [{ code: "abandoned", value: 1 }], marked: false },
+    ]);
+    expect(m.columns).toEqual(["Conversation", "Score", "Why", "In the set", "Model review"]);
+    expect(m.rows.map((r: any) => r.href)).toEqual(["#/conversations/cv_a", "#/conversations/cv_b"]);
+    expect(m.rows[0]!.cells).toEqual(["cv_a", { text: "1.46", cls: "num" }, "cost_per_turn 5, searches 0.12", "yes", "problematic (code): loops on a failing test"]);
+    expect(m.rows[1]!.cells.slice(3)).toEqual(["—", "—"]);
+    expect(candidatesModel([]).empty.length).toBeGreaterThan(40);
+  });
 
   test("stage 6 actions: each POST as the pages build it, the spending ones priced by GET estimate, flags by target kind", () => {
     expect(actionRequest("run", "cv1", {})).toEqual({ path: "reflection/run", body: { conversation_id: "cv1" } });
