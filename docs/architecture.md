@@ -1,12 +1,12 @@
 # Commons: how the system fits together
 
-What exists today, in one page. Each part links to its module page in `modules/`, which holds the exports, decisions, tests and limits. Milestone history: [`stages.md`](stages.md) and [`archive/`](archive/README.md); open work: [`roadmap.md`](roadmap.md). Updated 2026-12-08 (schema 8).
+What exists today, in one page. Each part links to its module page in `modules/`, which holds the exports, decisions, tests and limits. How it is built: [`development.md`](development.md); open work: [`ROADMAP.md`](../ROADMAP.md). Updated 2026-12-08 (schema 8).
 
 ## 1. What it is
 
 A gateway the user runs on their own machine, between their clients and the model providers they pay for, on their own keys. It records every call, remembers across conversations, routes between models by price and need, guards the day's spend, and serves a dashboard. Nobody but the user holds the keys or the data.
 
-- **Clients:** Claude Code (Anthropic Messages, `mode: agent`), Open WebUI (OpenAI Chat, `mode: chat`, the daily UI), promptfoo evals (`clients.eval`, chat mode), curl. LibreChat is parked ([`research/librechat/`](research/librechat/README.md)).
+- **Clients:** Claude Code (Anthropic Messages, `mode: agent`), Open WebUI (OpenAI Chat, `mode: chat`, the daily UI), promptfoo evals (`clients.eval`, chat mode), curl. LibreChat (OpenAI Chat, `mode: chat`, the first chat UI) is configured in [`deploy/chat-uis/`](../deploy/chat-uis/README.md) and works side by side.
 - **Providers:** any Anthropic-kind or OpenAI-kind URL in `commons.yaml` (OpenRouter in daily use, Anthropic, OpenAI, Ollama).
 - **One process, one file:** `npx commons serve` (port 4000, loopback only) runs the gateway, the reflection worker, discovery, the daily backup and the dashboard over one SQLite file (`<data_dir>/commons.db`, `node:sqlite`, WAL). The CLI reads the same file without the server. TypeScript runs directly on Node ≥ 22.18; no build step. Dependencies: `zod`, `yaml` only.
 
@@ -43,13 +43,13 @@ A gateway the user runs on their own machine, between their clients and the mode
 - **Commons's own calls** (reflection, judge, embedding, classifier, compare, dashboard) go straight to providers through `llm.ts`, recorded with `origin = 'commons'` and a `purpose`, and priced as overhead apart from the client's spend. → [llm](modules/llm.md)
 - **Discovery** refreshes provider model lists (`discover: true`) every `refresh_hours`. → [discovery](modules/discovery.md)
 - **Backup:** a daily online copy of `commons.db`, newest N kept. **Engine runs:** each process records its version, config hash and price snapshot, so old rows keep their prices. → [stable-base](modules/stable-base.md), [evidence](modules/evidence.md)
-- **Outside agents** (OpenClaw today) run beside Commons as providers: `session_user` passes the conversation id to the agent, `strip_tools` keeps the client's tools from it. Setup and contracts: [`deploy/agents/`](../deploy/agents/AGENTS.md); the provider flags: [forward](modules/forward.md).
+- **Outside agents** (OpenClaw today) run beside Commons as providers: `session_user` passes the conversation id to the agent, `strip_tools` keeps the client's tools from it. Setup and contracts: [`deploy/agents/openclaw/`](../deploy/agents/openclaw/README.md); the provider flags: [forward](modules/forward.md).
 
 ## 5. Reading the data
 
 - **Dashboard** (`/_commons/`): Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing (savings and regret, the ladder, Jev), Errors, Tools, Compare, Annotations, Settings. A banner above every page shows the memory sensors' open alerts. Metrics are one function each over covering indexes and never read bodies. → [metrics](modules/metrics.md), [dashboard-api](modules/dashboard-api.md), [ui](modules/ui.md)
 - **CLI** (`src/cli.ts`): `init`, `serve`, `dashboard`, `cost`, `memory …`, `reflect`, `compare`, `eval`, `eval-retrieval`, `baseline` and `baseline diff`, `judge` (re-grades routing outcomes with a strong model) and `check` (the private-material scan). → [cost-and-cli](modules/cost-and-cli.md), [memory-cli](modules/memory-cli.md), [compare](modules/compare.md), [eval](modules/eval.md), [baseline](modules/baseline.md)
-- **Evals outside the repo's dependencies:** promptfoo through the gateway ([`../evals/promptfoo/AGENTS.md`](../evals/promptfoo/AGENTS.md)).
+- **Evals outside the repo's dependencies:** promptfoo through the gateway ([`evals/promptfoo/`](../evals/promptfoo/)).
 
 ## 5b. Measuring and guarding (newer parts)
 
@@ -79,6 +79,6 @@ A gateway the user runs on their own machine, between their clients and the mode
 
 ## 8. Where to read next
 
-- Change code: `src/AGENTS.md` (file → job → module page), then the module page, then the folder's tests (`test/AGENTS.md`).
-- Plan new work: `roadmap.md`, `handoff.md`, `process.md`, and `research/integrations/AGENTS.md` for outside ideas.
-- Why something was built the way it was: the milestone's spec and plan in `archive/` (history, not kept up to date) and its rows in `stages.md`.
+- Change code: the module page in [`modules/`](modules/), then its tests in `test/`.
+- How work is planned, built and reviewed: [`development.md`](development.md).
+- What is done and what is next: [`ROADMAP.md`](../ROADMAP.md).

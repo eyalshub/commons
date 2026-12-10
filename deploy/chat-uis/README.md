@@ -1,6 +1,6 @@
 # Chat UIs through Commons
 
-The daily LibreChat and Open WebUI setup. Commons runs on the host on port 4000 (`commons serve`, with `clients.librechat` and `clients.openwebui` in `commons.yaml`, see the main README); both UIs reach it as `host.docker.internal`.
+The daily LibreChat and Open WebUI setup. Commons runs on the host on port 4000 (`commons serve`, with `clients.librechat` and `clients.openwebui` in `commons.yaml`, see "Commons side" below); both UIs reach it as `host.docker.internal`.
 
 Each UI shows three groups of models, one per key:
 
@@ -8,7 +8,27 @@ Each UI shows three groups of models, one per key:
 - **OpenRouter** (`/p/openrouter/v1`): OpenRouter's whole list, the featured catalog models first. Needs `discover: true` on the `openrouter` provider.
 - **OpenAI** (`/p/openai/v1`): the catalog models whose provider is `openai` (your own OpenAI key). Anthropic on its own key is the same recipe once `ANTHROPIC_API_KEY` exists: an `anthropic` provider, `claude-*` catalog entries with prices, and `ANTHROPIC_REVERSE_PROXY` pointed at `/p/anthropic`; until then the Anthropic endpoint is served by OpenRouter.
 
-A smoke or spike never edits this folder or the running `lcspike`/`owui` containers (`docs/process.md`).
+## Commons side
+
+Each UI gets its own client profile in `commons.yaml`:
+
+```yaml
+aliases:
+  commons-auto: { pick: balanced }
+  commons-task: { pick: fast }        # titles, tags and follow-ups from the UIs
+
+clients:
+  openwebui: { token: $COMMONS_OPENWEBUI_TOKEN, mode: chat, project: personal, side_models: [commons-task], session_header: x-openwebui-chat-id }
+  librechat: { token: $COMMONS_LIBRECHAT_TOKEN, mode: chat, project: personal, side_models: [commons-task] }
+```
+
+- **Tokens.** A long random string each (`openssl rand -hex 24`, at least 16 characters), exported before `serve` like a provider key. A token is only compared as a hash, never forwarded, stored or logged.
+- **Conversations.** Open WebUI's per-chat header names the conversation; otherwise the system prompt, the tools and the first user message do.
+- **Memory and date.** With memory on, every chat turn gets the relevant memories and today's date in its newest user message. Turn the UI's own memory off: Commons remembers for both UIs.
+- **Side calls.** Titles, tags and follow-ups (a model in `side_models`, or the UI's own task prompts) get no memory and open no turn.
+- **Reaching the host.** Containers reach Commons as `host.docker.internal` (`extra_hosts: host.docker.internal:host-gateway`); Commons itself still listens on loopback only.
+
+A smoke or spike never edits this folder or the running `lcspike`/`owui` containers (see [`docs/development.md`](../../docs/development.md)).
 
 ## LibreChat (`127.0.0.1:3080`)
 

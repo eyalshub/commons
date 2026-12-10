@@ -1,7 +1,7 @@
 {
   "name": "commons",
   "version": "0.1.0",
-  "description": "Local gateway between a coding agent and model providers: forwards unchanged, records every call.",
+  "description": "A local LLM gateway on your own keys: records every call, remembers across conversations, routes between models and shows what it costs.",
   "license": "MIT",
   "type": "module",
   "bin": { "commons": "src/cli.ts" },

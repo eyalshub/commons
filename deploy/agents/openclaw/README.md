@@ -1,6 +1,6 @@
 # OpenClaw on Commons
 
-OpenClaw is a local agent. Here it runs with Commons as its only model provider, its tools in a Docker sandbox, and a workspace that holds clones only. The contracts it signs are in [`../AGENTS.md`](../AGENTS.md); the design is [`docs/superpowers/specs/2026-11-23-outside-agents-design.md`](../../../docs/superpowers/specs/2026-11-23-outside-agents-design.md).
+OpenClaw is a local agent. Here it runs with Commons as its only model provider, its tools in a Docker sandbox, and a workspace that holds clones only.
 
 ```
 host (Windows)                                  Docker sandbox (one per agent)
