@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Image = 'commons-openclaw-sandbox:1'
-$Origin = 'https://github.com/eyalshub/Foundry.git'
+$Origin = 'https://github.com/eyalshub/commons.git'
 
 function Stop-Setup([string] $Message) { Write-Host "setup: $Message"; exit 1 }
 

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/eyalshub/Foundry/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/eyalshub/Foundry/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/eyalshub/commons/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/eyalshub/commons/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-3c873a">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-no%20build%20step-3178c6">
   <img alt="Dependencies" src="https://img.shields.io/badge/runtime%20deps-2-blue">
@@ -46,7 +46,7 @@ Commons runs on your machine, between your chat UIs and agents and the model pro
 Requires Node ≥ 22.18, which runs TypeScript directly: there is no build step.
 
 ```bash
-git clone https://github.com/eyalshub/Foundry.git commons && cd commons
+git clone https://github.com/eyalshub/commons.git && cd commons
 npm install
 
 export OPENROUTER_API_KEY=...    # or ANTHROPIC_API_KEY / OPENAI_API_KEY
