@@ -16,11 +16,52 @@
 Commons runs on your machine, between your chat UIs and agents and the model providers you pay. Every request passes through one place, so Commons can record it, price it, add what it remembers, choose the model and fall back when a provider fails. Your keys and your data stay on your machine; nothing leaves it except the calls to the providers you configured.
 
 <p align="center">
-  <img src="docs/images/dashboard-overview.png" alt="The Commons dashboard: Overview page with spend by day and clients side by side" width="860"><br>
-  <sub>The dashboard at <code>/_commons/</code>, shown with generated demo data.</sub>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#model-selection">Model selection</a> ·
+  <a href="#dashboard">Dashboard</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-## How it fits together
+## What it does
+
+| | |
+|---|---|
+| **Record** | Every request and response in SQLite, plus one JSONL file per conversation: turns, tool calls joined to their results, tokens, cost, latency and typed errors. Secrets are masked before anything is stored. |
+| **Cost** | Per-request pricing from your catalog or the provider's reported cost, cache hits counted, a daily spend warning and a hard cap. Commons's own calls (classifier, judge, embeddings) are priced apart, as overhead. |
+| **Memory** | Project-scoped memories, added by hand or drawn from finished conversations by the reflection worker. Injected into the newest user message, never into `system`, so the provider's prompt cache survives. Hybrid vector and keyword search; a judge reconciles conflicts, and a memory is superseded, never overwritten. |
+| **Routing** | `commons-auto` picks a model in one of two ways. By default, a small DeepSeek classifier sizes the first message, locks the conversation to a tier (`fast`, `balanced`, `code`, `deep`), allows one upgrade later and reports the saving. Alternatively, an optional Jev router decides first messages and checks every turn, with the classifier as its fallback. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers automatically. See [Model selection](#model-selection). |
+| **Any model** | Claude Code on any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic ↔ OpenAI translation, streaming and tool use included. A provider's whole model list can be discovered and served at `/p/<provider>/v1`. |
+| **Dashboard** | `/_commons/`: spend, conversations, memory, routing, errors and evaluations, on its own reader thread. See [Dashboard](#dashboard). |
+| **Evaluation** | `compare` runs one prompt or recorded request on several models; `eval` re-runs flagged requests and the benchmark set; `baseline` and `baseline diff` snapshot the engine's metrics and compare two snapshots; `judge` re-grades routing outcomes; `eval-retrieval` scores memory search. promptfoo suites run through the gateway. |
+| **Tool server** | `/tools`, an OpenAPI tool server that always requires a client token. Web tools (`reach_read`, `reach_search`, `reach_subtitle`) and the chef's cookbook tools (`dish_lookup`, `pantry_match`, `cookbook_read`); each family is off until enabled. |
+| **Coding agent** | OpenClaw beside Commons: a read-only agent over your project clones, in a Docker sandbox with no network, its model calls recorded by Commons. |
+| **Chef agent** | An Open WebUI model preset that answers cooking questions from a local recipe corpus through the cookbook tools, citing every recipe and page it uses. |
+| **Health** | Memory sensors count every day whether turns are detected, reflections run and embeddings work; an alert shows as a banner on every dashboard page. |
+| **Operations** | `serve` at logon (Windows scheduled task), a daily online backup of the database with the newest N kept, "Allow more today" over the spend cap from the dashboard, and per-project opt-out of reflection (`memory.skip_projects`). |
+
+## Quick start
+
+Requires Node ≥ 22.18, which runs TypeScript directly: there is no build step.
+
+```bash
+git clone https://github.com/eyalshub/Foundry.git commons && cd commons
+npm install
+
+export OPENROUTER_API_KEY=...    # or ANTHROPIC_API_KEY / OPENAI_API_KEY
+npx commons init                 # writes commons.yaml from the example; never overwrites
+npx commons serve                # http://localhost:4000, loopback only
+```
+
+`serve` stops before opening the port if a referenced key is missing, names the variable, and prints the base URLs to set in your clients. Then:
+
+```bash
+npx commons cost --last          # what the last conversation cost, request by request
+npx commons dashboard            # a fresh one-time link to the dashboard
+```
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -142,22 +183,30 @@ flowchart LR
 - **Measured.** Reflection grades each routed chat as done, partial or failed; `commons judge` re-grades a sample with a strong model and reports how often the two agree. The Routing page shows the saving against the default model, the regret, and each model's score as success − λ × cost.
 - **Scope.** This applies to chat clients. Agents such as Claude Code get the alias's tier model, with fallback.
 
-## What it does
+## Dashboard
 
-| | |
+`npx commons dashboard` prints a one-time link to `http://127.0.0.1:4000/_commons/`. The dashboard reads the database on its own worker thread, through covering indexes only, so it never slows the request path. Any action that calls a model shows its cost estimate and asks first.
+
+<p align="center">
+  <img src="docs/images/dashboard-overview.png" alt="Overview page: spend by day split into agent, side and overhead, and the chat clients side by side" width="900">
+</p>
+<p align="center"><sub><b>Overview</b>: today's spend against the limits, spend by day, and Open WebUI, LibreChat and the agent side by side.</sub></p>
+
+<p align="center">
+  <img src="docs/images/dashboard-cost.png" alt="Cost page: spend by day with known and unknown cost, grouped by model, provider, profile, project or purpose" width="900">
+</p>
+<p align="center"><sub><b>Cost</b>: spend by day, model, provider, client, project or purpose. A request that cannot be priced is counted as unknown, never as $0.</sub></p>
+
+| Pages | What you see |
 |---|---|
-| **Record** | Every request and response in SQLite, plus one JSONL file per conversation: turns, tool calls joined to their results, tokens, cost, latency and typed errors. Secrets are masked before anything is stored. |
-| **Cost** | Per-request pricing from your catalog or the provider's reported cost, cache hits counted, a daily spend warning and a hard cap. Commons's own calls (classifier, judge, embeddings) are priced apart, as overhead. |
-| **Memory** | Project-scoped memories, added by hand or drawn from finished conversations by the reflection worker. Injected into the newest user message, never into `system`, so the provider's prompt cache survives. Hybrid vector and keyword search; a judge reconciles conflicts, and a memory is superseded, never overwritten. |
-| **Routing** | `commons-auto` picks a model in one of two ways. By default, a small DeepSeek classifier sizes the first message, locks the conversation to a tier (`fast`, `balanced`, `code`, `deep`), allows one upgrade later and reports the saving. Alternatively, an optional Jev router decides first messages and checks every turn, with the classifier as its fallback. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers automatically. See [Model selection](#model-selection). |
-| **Any model** | Claude Code on any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic ↔ OpenAI translation, streaming and tool use included. A provider's whole model list can be discovered and served at `/p/<provider>/v1`. |
-| **Dashboard** | `/_commons/`, on its own reader thread ([screenshot of the Cost page](docs/images/dashboard-cost.png)): Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
-| **Evaluation** | `compare` runs one prompt or recorded request on several models; `eval` re-runs flagged requests and the benchmark set; `baseline` and `baseline diff` snapshot the engine's metrics and compare two snapshots; `judge` re-grades routing outcomes; `eval-retrieval` scores memory search. promptfoo suites run through the gateway. |
-| **Tool server** | `/tools`, an OpenAPI tool server that always requires a client token. Web tools (`reach_read`, `reach_search`, `reach_subtitle`) and the chef's cookbook tools (`dish_lookup`, `pantry_match`, `cookbook_read`); each family is off until enabled. |
-| **Coding agent** | OpenClaw beside Commons: a read-only agent over your project clones, in a Docker sandbox with no network, its model calls recorded by Commons. |
-| **Chef agent** | An Open WebUI model preset that answers cooking questions from a local recipe corpus through the cookbook tools, citing every recipe and page it uses. |
-| **Health** | Memory sensors count every day whether turns are detected, reflections run and embeddings work; an alert shows as a banner on every dashboard page. |
-| **Operations** | `serve` at logon (Windows scheduled task), a daily online backup of the database with the newest N kept, "Allow more today" over the spend cap from the dashboard, and per-project opt-out of reflection (`memory.skip_projects`). |
+| **Overview · Inbox** | Spend against the limits and metrics over their warning threshold; open flags, new error codes, warnings and memories with no project |
+| **Conversations** | Every conversation with its turns, requests, tool calls, cost, errors and routing decisions |
+| **Memory · Reflection** | Memories by project and state, each reflection run and what it saved |
+| **Cost · Routing · Models** | Spend by any dimension, routing savings and regret, the catalog and its prices |
+| **Errors · Tools** | Errors, refusals and auth events by code; tool calls, error rates, result sizes and tools offered per request |
+| **Compare · Annotations & eval · Settings** | Side-by-side model runs, flagged requests and their re-runs, providers, clients and engine runs |
+
+<sub>Screenshots use generated demo data.</sub>
 
 ## Clients
 
@@ -169,26 +218,6 @@ flowchart LR
 | **Any other client** | Anthropic or OpenAI | `http://localhost:4000` or `http://localhost:4000/v1` |
 
 Both chat UIs share the project `personal`, so a memory learned in one is seen in the other.
-
-## Quick start
-
-Requires Node ≥ 22.18, which runs TypeScript directly: there is no build step.
-
-```bash
-git clone https://github.com/eyalshub/Foundry.git commons && cd commons
-npm install
-
-export OPENROUTER_API_KEY=...    # or ANTHROPIC_API_KEY / OPENAI_API_KEY
-npx commons init                 # writes commons.yaml from the example; never overwrites
-npx commons serve                # http://localhost:4000, loopback only
-```
-
-`serve` stops before opening the port if a referenced key is missing, names the variable, and prints the base URLs to set in your clients. Then:
-
-```bash
-npx commons cost --last          # what the last conversation cost, request by request
-npx commons dashboard            # a fresh one-time link to the dashboard
-```
 
 ## Configuration
 
@@ -240,23 +269,6 @@ spend:
 - **Unknown stays unknown.** Missing usage is `NULL`; a request that cannot be priced has unknown cost, never $0.
 - **No silent loss.** A failed reflection counts as a failure, never as "nothing to remember".
 
-## Repository layout
-
-```
-src/              the gateway: server, routing, forwarding, catalog, recording, cost, CLI
-  memory/         store, search, reflection worker, judge
-  translate/      Anthropic ↔ OpenAI requests and streams
-  dashboard/      metrics and the dashboard API
-  tools/          the /tools server and Open WebUI tools
-  guardrails/     refusal detection (in progress)
-ui/               the dashboard (Preact + htm, vendored, no build)
-deploy/chat-uis/  Open WebUI, LibreChat and SearXNG setup
-deploy/agents/    outside agents run beside Commons (OpenClaw)
-evals/promptfoo/  model-selection suites run through the gateway
-test/ fixtures/   vitest suites and invented recorded traffic
-docs/             architecture, one page per module, how it is built
-```
-
 ## Documentation
 
 | | |
@@ -278,6 +290,23 @@ npm run check       # fails if any file mentions private material
 ```
 
 All three run in CI on every push. No test calls the network or a paid API, and every fixture is invented for this repository. Runtime dependencies: `zod` and `yaml`.
+
+### Repository layout
+
+```
+src/              the gateway: server, routing, forwarding, catalog, recording, cost, CLI
+  memory/         store, search, reflection worker, judge
+  translate/      Anthropic ↔ OpenAI requests and streams
+  dashboard/      metrics and the dashboard API
+  tools/          the /tools server and Open WebUI tools
+  guardrails/     refusal detection (in progress)
+ui/               the dashboard (Preact + htm, vendored, no build)
+deploy/chat-uis/  Open WebUI, LibreChat and SearXNG setup
+deploy/agents/    outside agents run beside Commons (OpenClaw)
+evals/promptfoo/  model-selection suites run through the gateway
+test/ fixtures/   vitest suites and invented recorded traffic
+docs/             architecture, one page per module, how it is built
+```
 
 ## Limits
 
