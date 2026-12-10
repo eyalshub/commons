@@ -15,6 +15,11 @@
 
 Commons runs on your machine, between your chat UIs and agents and the model providers you pay. Every request passes through one place, so Commons can record it, price it, add what it remembers, choose the model and fall back when a provider fails. Your keys and your data stay on your machine; nothing leaves it except the calls to the providers you configured.
 
+<p align="center">
+  <img src="docs/images/dashboard-overview.png" alt="The Commons dashboard: Overview page with spend by day and clients side by side" width="860"><br>
+  <sub>The dashboard at <code>/_commons/</code>, shown with generated demo data.</sub>
+</p>
+
 ## How it fits together
 
 ```mermaid
@@ -146,7 +151,7 @@ flowchart LR
 | **Memory** | Project-scoped memories, added by hand or drawn from finished conversations by the reflection worker. Injected into the newest user message, never into `system`, so the provider's prompt cache survives. Hybrid vector and keyword search; a judge reconciles conflicts, and a memory is superseded, never overwritten. |
 | **Routing** | `commons-auto` picks a model in one of two ways. By default, a small DeepSeek classifier sizes the first message, locks the conversation to a tier (`fast`, `balanced`, `code`, `deep`), allows one upgrade later and reports the saving. Alternatively, an optional Jev router decides first messages and checks every turn, with the classifier as its fallback. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers automatically. See [Model selection](#model-selection). |
 | **Any model** | Claude Code on any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic ↔ OpenAI translation, streaming and tool use included. A provider's whole model list can be discovered and served at `/p/<provider>/v1`. |
-| **Dashboard** | `/_commons/`, on its own reader thread: Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
+| **Dashboard** | `/_commons/`, on its own reader thread ([screenshot of the Cost page](docs/images/dashboard-cost.png)): Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
 | **Evaluation** | `compare` runs one prompt or recorded request on several models; `eval` re-runs flagged requests and the benchmark set; `baseline` and `baseline diff` snapshot the engine's metrics and compare two snapshots; `judge` re-grades routing outcomes; `eval-retrieval` scores memory search. promptfoo suites run through the gateway. |
 | **Tool server** | `/tools`, an OpenAPI tool server that always requires a client token. Web tools (`reach_read`, `reach_search`, `reach_subtitle`) and the chef's cookbook tools (`dish_lookup`, `pantry_match`, `cookbook_read`); each family is off until enabled. |
 | **Coding agent** | OpenClaw beside Commons: a read-only agent over your project clones, in a Docker sandbox with no network, its model calls recorded by Commons. |

@@ -1,15 +1,21 @@
 # Changelog
 
-Notable changes, newest first, grouped by milestone. Commons has no tagged release yet; everything below is on `main`. Planned work is in [ROADMAP.md](ROADMAP.md).
+Notable changes, newest first. Planned work is in [ROADMAP.md](ROADMAP.md).
 
-## December 2026
+## 0.1.0 · 2026-12-10
+
+The first tagged release: everything built from October to December 2026, listed below by month.
+
+### December 2026
+
+- **Project page:** a public README with the system map and the model-selection flow, CI on Node 22 and the current LTS on Linux and Windows, a security policy and this changelog.
 
 - **Benchmark set (M10.6):** mark requests for the benchmark by hand; `commons benchmark suggest` ranks candidates by measurable trouble, with an optional strong-model review that estimates its cost first; `commons eval --label benchmark` runs the set on the current engine.
 - **Routing on the Conversation page (M11):** every routing decision of a chat, with who decided and why.
 - **Spend guard before routing:** the daily hard cap is checked before any classifier or Jev call, so a refused request pays for none.
 - **Step-aware tool routing:** mid-turn tool rounds can go to a cheaper `routing.tool_worker`; rounds are capped (`max_tool_rounds`), oversized tool results are trimmed without breaking the prompt cache, and the model is told to wrap up as the cap nears.
 
-## November 2026
+### November 2026
 
 - **Jev router:** TypeSafe's Jev decides a chat's first message and checks every turn; the ladder classifier, then the free rules, are its fallbacks. Off until `routing.jev` is set.
 - **Guardrail Atlas, first part:** refusal detection and the `guardrails:` config section, not yet wired into the request path.
@@ -22,7 +28,7 @@ Notable changes, newest first, grouped by milestone. Commons has no tagged relea
 - **Model discovery (M6.5):** a provider's whole model list, served per provider at `/p/<provider>/v1`.
 - **Tool server (M7.5):** `/tools` with web read, search and subtitles for any client with a token.
 
-## October 2026
+### October 2026
 
 - **Memory search v2 (M10):** hybrid vector + BM25 search, dedup, chunked reflection, `commons eval-retrieval`.
 - **Reliability and memory safety (M7):** tier fallback on 429, 5xx or no connection; web results withheld from reflection; a byte budget for memory; Claude Code `SessionEnd` hook.
