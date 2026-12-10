@@ -18,48 +18,88 @@ Commons runs on your machine, between your chat UIs and agents and the model pro
 
 ```mermaid
 flowchart LR
-  subgraph clients[Clients]
+  subgraph clients["👤 Clients"]
     direction TB
-    OW[Open WebUI<br/>daily chat UI]
-    LC[LibreChat<br/>first chat UI]
-    AG[Claude Code · curl · promptfoo<br/>agents and API clients]
+    OW["<b>Open WebUI</b><br/>daily chat UI"]
+    LC["<b>LibreChat</b><br/>first chat UI"]
+    CC["<b>Claude Code</b><br/>and any API client"]
   end
 
-  subgraph commons[Commons · localhost:4000]
+  subgraph commons["⚙️ Commons · 127.0.0.1:4000"]
     direction TB
-    S1[1 · Who is calling<br/>client token, conversation, project]
-    S2[2 · Spend guard<br/>daily warning and hard cap]
-    S3[3 · Route<br/>alias, tier, classifier or Jev]
-    S4[4 · Memory<br/>relevant memories into the newest message]
-    S5[5 · Forward<br/>translate if needed, fall back on failure]
-    S6[6 · Record<br/>masked, priced]
-    S1 --> S2 --> S3 --> S4 --> S5 --> S6
+    GW["<b>Gateway</b><br/>route · memory · forward · record"]
+    TL["<b>/tools</b> · token required<br/>web: read · search · subtitles<br/>chef: dish · pantry · cookbook"]
+    DB[("<b>SQLite + JSONL</b><br/>secrets masked")]
+    RW["<b>Reflection worker</b><br/>conversations → memories"]
+    DS["<b>Dashboard · CLI</b><br/>own reader thread"]
+    GW --> DB --> RW
+    RW -- memories --> GW
+    DB --> DS
   end
 
-  subgraph providers[Providers · your keys]
+  subgraph models["🧠 Model providers · your keys"]
     direction TB
-    PA[Anthropic API]
-    PR[OpenRouter]
-    PO[OpenAI]
-    PL[Ollama · local]
+    PV["Anthropic · OpenRouter<br/>OpenAI · Ollama"]
   end
 
-  DB[(SQLite + JSONL)]
-  RW[Reflection worker]
-  DASH[Dashboard · CLI]
-  TOOLS["/tools<br/>web read · search · subtitles"]
+  subgraph agent["🛠️ Coding agent"]
+    direction TB
+    OC["<b>OpenClaw</b><br/>Docker sandbox, no network<br/>read-only project clones"]
+  end
 
-  OW --> S1
-  LC --> S1
-  AG --> S1
-  S5 --> PA & PR & PO & PL
-  S6 --> DB
-  DB --> RW -- new memories --> S4
-  DB --> DASH
-  OW -.-> TOOLS
+  subgraph web["🌐 Internet access"]
+    direction TB
+    SX["<b>SearXNG</b><br/>web search"]
+    EX["<b>Extractor</b><br/>page → article text"]
+    NET(("Web"))
+    SX --> NET
+    EX --> NET
+  end
+
+  OW & LC & CC --> GW
+  GW --> PV
+  GW -- "model openclaw/read" --> OC
+  OC -- "its own model calls" --> GW
+  OW -. "tool calls" .-> TL
+  OW -. "web search" .-> SX
+  OW -. "open a link" .-> EX
+  TL --> NET
+
+  classDef client fill:#e7f0ff,stroke:#3b6fd8,color:#0b1b33
+  classDef core fill:#e9f8f1,stroke:#139a6b,color:#0b2a1f
+  classDef store fill:#fff6e0,stroke:#d49a12,color:#33260b
+  classDef ext fill:#f3effe,stroke:#7c5ad6,color:#1d1438
+  classDef net fill:#f2f4f7,stroke:#6b7a90,color:#1b2430
+  class OW,LC,CC client
+  class GW,TL,RW,DS core
+  class DB store
+  class PV,OC ext
+  class SX,EX,NET net
 ```
 
-Each client gets its own token, so Commons knows who sent a request. A chat UI (`mode: chat`) gets per-chat conversations, turns and memory; an agent (`mode: agent`) is passed through byte for byte apart from the model choice and the memory block. When a conversation goes quiet, the reflection worker reads it and saves what is worth remembering. The full request path is in [`docs/architecture.md`](docs/architecture.md).
+### One request, step by step
+
+```mermaid
+flowchart LR
+  A["<b>1 · Identify</b><br/>client token<br/>conversation · project"] --> B["<b>2 · Spend guard</b><br/>daily warning<br/>hard cap → 403"]
+  B --> C["<b>3 · Route</b><br/>alias · tier<br/>classifier · Jev"]
+  C --> D["<b>4 · Memory</b><br/>relevant memories<br/>into the newest message"]
+  D --> E["<b>5 · Forward</b><br/>translate if needed<br/>fallback on 429 · 5xx"]
+  E --> F["<b>6 · Record</b><br/>secrets masked<br/>usage · cost · latency"]
+
+  classDef step fill:#e9f8f1,stroke:#139a6b,color:#0b2a1f
+  classDef guard fill:#fdecec,stroke:#d0453a,color:#3a0e0b
+  class A,C,D,E step
+  class B,F guard
+```
+
+The spend guard runs before routing, so a refused request pays for no classifier or Jev call. Every step is bounded and fails open: Commons never makes a request slower without limit or pricier than a plain passthrough. The full path is in [`docs/architecture.md`](docs/architecture.md).
+
+- **Clients.** Each client has its own token. A chat UI (`mode: chat`) gets per-chat conversations, turns and memory; an agent (`mode: agent`) passes through byte for byte apart from the model choice and the memory block.
+- **Memory loop.** When a conversation goes quiet, the reflection worker reads it and saves what is worth remembering; the next request gets it back in step 4.
+- **Dashboard.** It reads the database on its own worker thread, through covering indexes only, so it never slows the request path.
+- **Coding agent.** OpenClaw runs beside Commons as a provider: pick the model `openclaw/read` in a chat (or, with `routing.read_agent` set, tag a message `@read` under `commons-auto`) and a read-only agent answers questions about your projects from a Docker sandbox with no network. Its own model calls come back through Commons, so they are recorded and priced like any other.
+- **Internet access.** Open WebUI searches the web through a local SearXNG and turns links into clean article text with a local extractor. The `/tools` server gives any client with a token web read, search and YouTube subtitles. Results of web tools are withheld from reflection, so a fetched page cannot write itself into memory.
 
 ## What it does
 
@@ -70,9 +110,10 @@ Each client gets its own token, so Commons knows who sent a request. A chat UI (
 | **Memory** | Project-scoped memories, added by hand or drawn from finished conversations by the reflection worker. Injected into the newest user message, never into `system`, so the provider's prompt cache survives. Hybrid vector and keyword search; a judge reconciles conflicts, and a memory is superseded, never overwritten. |
 | **Routing** | `commons-auto` binds a conversation to one model by tier. For chats, a small classifier sizes the first message, allows one upgrade later and reports the saving. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers before the client sees anything. An optional Jev router decides first messages and checks every turn. |
 | **Any model** | Claude Code on any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic ↔ OpenAI translation, streaming and tool use included. A provider's whole model list can be discovered and served at `/p/<provider>/v1`. |
-| **Dashboard** | `/_commons/`: Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
+| **Dashboard** | `/_commons/`, on its own reader thread: Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
 | **Evaluation** | `compare` runs one prompt or recorded request on several models; `eval` re-runs flagged requests and the benchmark set; `baseline` and `baseline diff` snapshot the engine's metrics and compare two snapshots; `judge` re-grades routing outcomes; `eval-retrieval` scores memory search. promptfoo suites run through the gateway. |
-| **Tool server** | `/tools`, an OpenAPI tool server: web read, search and subtitles for any client. Off until enabled. |
+| **Tool server** | `/tools`, an OpenAPI tool server that always requires a client token. Web tools (`reach_read`, `reach_search`, `reach_subtitle`) and the chef's cookbook tools (`dish_lookup`, `pantry_match`, `cookbook_read`); each family is off until enabled. |
+| **Coding agent** | OpenClaw beside Commons: a read-only agent over your project clones, in a Docker sandbox with no network, its model calls recorded by Commons. |
 
 ## Clients
 
@@ -145,6 +186,7 @@ spend:
 - **Your credential stays at the edge.** Whatever key a client sends is dropped and replaced with the configured provider key; it is never forwarded, stored or logged.
 - **Masked before stored.** Request and response bodies are masked (configured keys first, then pattern rules) before they reach the database or the JSONL files.
 - **Bounded own spending.** Each dashboard action that calls a model shows its estimate and asks first; together they stop at `dashboard.daily_spend_cap_usd`.
+- **Guardrail Atlas (in progress).** Refusal detection per model is built; wiring it into the request path and the dashboard is next ([roadmap](ROADMAP.md)).
 - **Web text stays out of memory.** Results of web tools are withheld from reflection, so a fetched page cannot write itself into memory.
 
 ## Guarantees
