@@ -26,3 +26,5 @@ jobs:
       - run: npm run check
       - run: npm run typecheck
       - run: npm test
+        env:
+          NODE_NO_WARNINGS: 1 # Node 22 prints an ExperimentalWarning for node:sqlite; cli tests compare stderr exactly
