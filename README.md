@@ -15,19 +15,42 @@
 Commons runs on your machine, between your AI clients (Claude Code, Open WebUI, anything that speaks the Anthropic or OpenAI API) and the model providers you pay. Your keys and your data stay on your machine: nothing goes anywhere except to the providers you configured.
 
 ```mermaid
-flowchart LR
-  A[Claude Code] --> G
-  B[Open WebUI] --> G
-  C[curl, evals, scripts] --> G
-  subgraph G[Commons · localhost:4000]
-    direction TB
-    R[route · fallback · spend guard] --> M[memory injection] --> F[forward / translate] --> D[(record · SQLite + JSONL)]
+flowchart TB
+  subgraph clients[Your clients]
+    CC[Claude Code<br/>Anthropic API]
+    OW[Open WebUI<br/>OpenAI API]
+    OT[curl · promptfoo · scripts]
   end
-  F --> P1[Anthropic]
-  F --> P2[OpenAI]
-  F --> P3[OpenRouter]
-  F --> P4[Ollama]
-  D --> UI[Dashboard · CLI]
+
+  subgraph commons[Commons · localhost:4000]
+    direction TB
+    S1[1 · Identify client and conversation] --> S2[2 · Spend guard]
+    S2 --> S3[3 · Route: alias, tier, classifier or Jev]
+    S3 --> S4[4 · Add memories to the newest user message]
+    S4 --> S5[5 · Forward, translate Anthropic ⇄ OpenAI, fall back on failure]
+    S5 --> S6[6 · Record, secrets masked]
+  end
+
+  subgraph providers[Your providers · your keys]
+    PA[Anthropic-format<br/>Anthropic · OpenRouter]
+    PO[OpenAI-format<br/>OpenAI · OpenRouter · Ollama · DeepSeek]
+  end
+
+  DB[(SQLite + JSONL)]
+  W[Reflection worker<br/>and judge]
+  MEM[(Memories)]
+  DASH[Dashboard and CLI]
+  TOOLS[/tools server<br/>web read · search · subtitles/]
+
+  CC --> S1
+  OW --> S1
+  OT --> S1
+  S5 --> PA
+  S5 --> PO
+  S6 --> DB
+  DB --> W --> MEM --> S4
+  DB --> DASH
+  OW -.-> TOOLS
 ```
 
 ## Why

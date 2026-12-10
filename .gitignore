@@ -9,3 +9,17 @@ deploy/chat-uis/.env
 
 __pycache__/
 *.pyc
+
+# Working notes for the coding agent and process documents: kept locally, not published
+CLAUDE.md
+AGENTS.md
+docs/handoff.md
+docs/process.md
+docs/stages.md
+docs/superpowers/
+docs/archive/
+docs/memory/
+docs/voice/
+docs/notes/
+docs/research/
+docs/agents/
