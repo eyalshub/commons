@@ -162,7 +162,7 @@ test("commons eval --status open writes one eval_runs row and one eval_results r
   ann.run("an2", "request", "rq_x", "missed_memory", "open"); // no such request: n/a, no call
   ann.run("an3", "request", "rq_x", "other", "resolved"); // not selected
   db.close();
-  const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT };
+  const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, NODE_NO_WARNINGS: "1" };
   const out = execFileSync("node", [join(process.cwd(), "src/cli.ts"), "eval", "--status", "open", "--config", config], { cwd: dir, env, encoding: "utf8" });
   expect(out).toMatch(/^eval ev_\w+: 2 cases, 0 passed\n/);
   expect(out).toContain("an1  good_example  n/a");

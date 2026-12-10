@@ -14,7 +14,7 @@ import { RecordStore, type RequestRecord } from "../src/record.ts";
 import { TurnTracker } from "../src/turns.ts";
 
 const cli = join(process.cwd(), "src/cli.ts");
-const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT }; // no provider keys
+const env = { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, NODE_NO_WARNINGS: "1" }; // no provider keys; no node:sqlite ExperimentalWarning on Node 22, so stderr is only the CLI's own
 const tmp = () => mkdtempSync(join(tmpdir(), "commons-cli-"));
 type Run = { status: number; stdout: string; stderr: string };
 
