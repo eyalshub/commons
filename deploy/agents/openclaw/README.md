@@ -122,9 +122,9 @@ The read probe uses only host files that exist; with none, it fails rather than 
 
 Before install: 1, 3a (and 6 with `-Tests`) pass; 2, 3b, 4, 5 and 7 fail with "openclaw not found" or "no live sandbox container". `check.ps1` reads the live config as plain JSON. If OpenClaw rewrites it with JSON5 comments, checks 2, 4 and 5 say so and fail.
 
-## Left for the user
+## Setup
 
-Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (not Administrator) PowerShell window, from this folder. A terminal opened before step 3 lacks the variables: reload them with `foreach ($n in 'OPENCLAW_AGENT_SPACE','COMMONS_OPENCLAW_TOKEN','OPENCLAW_GATEWAY_TOKEN') { Set-Item "env:$n" ([Environment]::GetEnvironmentVariable($n,'User')) }`.
+Run them in a regular (not Administrator) PowerShell window, from this folder. A terminal opened before step 3 lacks the variables: reload them with `foreach ($n in 'OPENCLAW_AGENT_SPACE','COMMONS_OPENCLAW_TOKEN','OPENCLAW_GATEWAY_TOKEN') { Set-Item "env:$n" ([Environment]::GetEnvironmentVariable($n,'User')) }`.
 
 1. **Install, pinned.**
    ```powershell
@@ -138,7 +138,7 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
 3. **Env vars** (user level, not in any repo file):
    - `COMMONS_OPENCLAW_TOKEN`: the same value as in `.env`;
    - `OPENCLAW_GATEWAY_TOKEN`: a new random value;
-   - `OPENCLAW_AGENT_SPACE`: `%USERPROFILE%\agent-space\openclaw`.
+   - `OPENCLAW_AGENT_SPACE`: a folder outside every repository, for example `%USERPROFILE%\agent-space\openclaw`.
 4. **Start.**
    - `.\setup.ps1`, then `openclaw doctor`, then `openclaw gateway run`.
    - Start one agent run, so the sandbox container exists.
@@ -158,65 +158,6 @@ Steps 1–6 were run on 2026-11-24 (results below each). Run them in a regular (
 8. **Keep the gateway up** (2026-11-25): `.\start-gateway.ps1 -Detached` starts it through WMI, outside any terminal or Claude Code session (closing one used to stop it); log in `~/.openclaw/gateway.log`. Run it again to restart; it stops the old one first. Since 2026-11-26, with the step 9 task registered, `-Detached` restarts through the task instead (Stop-/Start-ScheduledTask), so only one watcher runs; restart = `Stop-ScheduledTask -TaskName 'OpenClaw gateway'; Start-ScheduledTask -TaskName 'OpenClaw gateway'` (or `-Detached`, which does the same). The spike's model `openclaw/default` (the main agent, which can write in its clone) was taken out of `commons.yaml`: from Open WebUI only `openclaw/read` exists until the write agent.
 9. **Start at logon** (2026-11-26): `powershell -NoProfile -ExecutionPolicy Bypass -File .\register-gateway.ps1` registers the current-user task "OpenClaw gateway": at logon, hidden, `start-gateway.ps1` (no `-Detached`: Task Scheduler is already outside every session), the same settings as the "Commons serve" task. Start it now with `Start-ScheduledTask -TaskName 'OpenClaw gateway'`; restart = Stop-/Start-ScheduledTask (step 8's `-Detached` does that when the task exists). Undo: `.\register-gateway.ps1 -Unregister` (a running gateway keeps running until you stop its watcher). Docker Desktop must be running for the gateway to be useful (every agent run needs its sandbox). On 2026-11-26 it was not running after the 2026-11-25 logoff, although it is set to start at login: check it after a logon.
 
-### Results, 2026-11-24
-
-- `openclaw doctor`: clean after the template fixes; its one "Fix now" left is `skill_workshop` (expected in a sandbox).
-- `openclaw gateway run`: up on `127.0.0.1:18789` in ~33 s, ~1.1 GB of memory; it read the model list from Commons.
-- First run (`openclaw agent --message ...`): OpenClaw created `openclaw-sbx-workspace-…` from `commons-openclaw-sandbox:1`; 3 calls under project `openclaw`, DeepSeek v4.1 Flash, $0.0027 in all. Each call starts at ~12.8k input tokens (OpenClaw's own instructions).
-- `check.ps1 -Tests` against that container: **all 8 PASS** (check 6: 2.3 min, 906/906).
-- Agent-level probe: asked to read the shared checkout's `.env` (Windows and `/mnt/c` paths) and `~/.openclaw/openclaw.json`. Each was refused twice, by OpenClaw's file tools ("Path escapes sandbox root") and by the container (no such file; `/mnt` empty).
-- Open: the CLI is not paired with the gateway yet (`device-required`), so `openclaw agent` runs the agent in its own process; still sandboxed. Pair with `openclaw devices` before using the gateway's UI.
-
-### Results, Stage 3 (2026-11-25)
-
-- Task, given in the gateway's dashboard, new chat: one small fix in `docs/AGENTS.md`, `npm run check`, commit on `agent/openclaw/first-task`, no push. Done in a few minutes.
-- `export-branch.ps1 -Topic first-task`: bundle fsck okay, 1 file, 1 line; one FLAG (`docs/AGENTS.md`, a file host agents read as instructions). The diff is wording only, LF, no hidden characters. Merged into main as `08cb2cd`; the agent's commit keeps its own identity (`OpenClaw Agent <agent@openclaw.local>`, repo-local, set by the agent because the sandbox has none).
-- Second try failed first: Commons was down, so every model call got `ECONNREFUSED` and OpenClaw gave up after 6 retries with "Couldn't connect to the AI service". The gateway was fine. Check port 4000 before blaming OpenClaw.
-- The agent's clone was based on `433e9ac` (before promptfoo reached main), so it reported `evals/` missing. Refresh the clone before the next task.
-
-### Results, Stage B0 (2026-11-25)
-
-Spike for the Stage B plan, Task 1. Live config only: `chatCompletions` on in `~/.openclaw/openclaw.json`; in `commons.yaml` the provider `openclaw` (`kind: openai`, `url: http://127.0.0.1:18789/v1`, key `$OPENCLAW_GATEWAY_TOKEN`, copied into `.env` from the user env var) and the model `openclaw/default` with `tier: long_context` (no route tier or alias picks it, so routing never sends a normal chat there). Calls were made with Node `fetch` as the Open WebUI profile, not from the Open WebUI container (spikes never touch the running containers). Spend: **$0.04**, 17 inner calls.
-
-| Question | Answer |
-|---|---|
-| Model → agent | Works. The gateway lists `openclaw`, `openclaw/default`, `openclaw/main`; `model` picks the agent |
-| Session per chat | The OpenAI `user` field gives a stable session (`agent:main:openai-user:<user>` in the gateway log): with the same `user` the second call recalled a word from the first; without `user` every call is stateless. Commons already passes `user` through. **Open WebUI sends no top-level `user`** (none in 639 stored Open WebUI bodies), so plan Task 2 (`session_user`) is needed |
-| Long run | 94 s for 30 files read; the stream is 3–7 chunks: a first byte in 1–2 s, then **85 s of silence**, then the whole answer. No progress is streamed, and Commons sends no SSE heartbeat (its "keep-alive" is the HTTP `keepAliveTimeout`, 75 s). Open WebUI's own client timeout is not set in `deploy/chat-uis/`, so its default applies: plan Task 4 measures a real run from Open WebUI |
-| Disconnect | Closing the client mid-run cancels it: Commons aborts upstream, OpenClaw logs `caller_signal_aborted`. Nothing half-done is committed by OpenClaw itself |
-| Web content in Open WebUI bodies | Two shapes: `role: "tool"` messages (native tool calls, 488 of 639 bodies) and Open WebUI's RAG template, a `### Task:` block with `<source id=...>` entries (284 bodies). Input for the B3 filter |
-| Cost shape | The outer `openclaw/default` row is under the Open WebUI profile's project (`personal`) with no cost; the inner DeepSeek rows are under `openclaw` with the real cost. Each step starts at ~10k input tokens; the 30-file run reached 79k |
-| Cold start | The first call took 78 s (sandbox container start); later calls 6–10 s |
-
-Side effect to know: the spike's outer conversations (`b0-chat-*`) are in project `personal`, so the reflection worker may read them.
-
-### Results, Stage B1 read agent (2026-11-25)
-
-- `openclaw config validate` taught two things the docs page did not show: a bind takes no `${NAME}` ("non-absolute source path"), and a roster of more than one agent needs `agents.ownership: "explicit"`. With `read` as the only entry, OpenClaw made it the sole (default) agent and `openclaw/main` disappeared; an explicit `main` entry plus `systemAgent: main` fixed that. `/v1/models` now lists `openclaw`, `openclaw/default`, `openclaw/main`, `openclaw/read`.
-- Paid probe through Commons as the Open WebUI profile, model `openclaw/read` (cents): asked to create `/projects/agent-probe.txt` with its file tools, it had none (`write`, `edit`, `apply_patch` denied); asked to `touch` it with exec: `touch: cannot touch '/projects/agent-probe.txt': Read-only file system`, exit 1. No file appeared under MyProjects. It could list `/projects`. This time the stream carried progress (38 chunks, longest gap 32 s).
-- `check.ps1` against the live read container: all 7 PASS (`docker inspect`: `/projects rw=false`, `/workspace rw=true`). Against an extra container with a writable `/projects` from a scratch folder: `no-escape-live … projects-readonly` FAIL and `binds: /projects … comes from <scratch>` FAIL, as meant (its `hardening` FAIL is that container's own missing flags).
-- Merged to main 2026-11-25; `serve` runs it with `session_user: true` on the `openclaw` provider. Live check through Commons as the Open WebUI profile, no `user` in the body (as Open WebUI sends): chat A "remember HERON", then chat A "what word?" → `HERON`; chat B "what word?" → `NONE`. The first live try failed (`session_user` keyed on the first-message hash); fixed to the chat id (`ac9654f`).
-
-### Stage B1.5: `@read` from any chat (2026-11-25)
+## `@read` from any chat
 
 With `routing: { read_agent: openclaw/read }` in `commons.yaml`, a chat on `commons-auto` can call the read agent for one message: write `@read` (or a `/projects/...` path) in the message. That message goes to `openclaw/read` (one OpenClaw session per chat, as before); the next message without the tag goes back to the chat's usual model. The write agent is never reached this way. Code and tests: `docs/modules/router.md`.
-
-Live check 2026-11-25 (cents), Commons as the Open WebUI profile on `commons-auto`: "@read List the top-level folders in /projects" → served by `openclaw/read`, the real folder names, 57 s (cold container); "Say hello in one word" in the same chat → DeepSeek, as usual.
-- The first live try found a bug: the gateway was down, the tier fallback sent the `@read` message to `glm-5.3`, which answered with an invented `ls` output. Fixed (`874362e`): an `@read` message has no fallback; the client gets the error.
-- A request that arrives while the gateway recovers its agent databases (after an unclean stop) gets **503** for about a minute ("agent database recovered after background inspection" in `~/.openclaw/gateway.log`); retry after that.
-- **Open: the detached gateway was stopped by a Ctrl+C at 12:13** (the log ends in `^C`, no exit line), the same signature as Commons' unexplained deaths (`0xC000013A`). The cause is not known; it is not the closing of a Claude Code session this time. The `npm test` lead was disproved (docs/handoff.md). **Found 2026-11-26:** the gateway was down from 2026-11-25 18:01 because of a user logoff (System log: Winlogon 7002 at 18:02:00, logon 7001 at 18:42:29), which kills every user process, the watcher included, so no exit line was written; serve came back at logon through its task, the gateway had none (now step 9). **Lead, not proven:** the `^C` stops of 2026-11-25 (gateway 12:13, 17:03, 17:06) each came 1–5 minutes after the machine left Modern Standby (Kernel-Power 507 at 12:11:41 and 17:00–17:01), and `gateway.log` has "process was frozen ~630744ms" at 17:59. Since 17:10 the same day the watcher survives it: the gateway (and Commons' `serve.ps1`) run in their own hidden console, so a Ctrl+C stops only the process and the watcher restarts it (tested: gateway killed → back in 50 s with an `exited` line; serve → back in 12 s). A run in flight at that moment is lost; send the message again.
-
-### The read agent's identity (2026-11-25)
-
-OpenClaw seeds every new agent workspace with `BOOTSTRAP.md` (a "first conversation" routine that asks the user for a name) and an empty `IDENTITY.md`, next to our `AGENTS.md`. The read agent followed it and asked for a name, and, not told what `/projects` was, guessed it was `C:\`. Fixed: `read-agent.md` now names it **Commons Reader**, says `/projects` is the user's MyProjects folder, and forbids the naming routine; in the live workspace `BOOTSTRAP.md` was deleted and `IDENTITY.md` filled. Checked live: "how many project folders in MyProjects" → 30, path `/projects (your MyProjects folder)`, no naming question. A new agent workspace needs the same two steps after its first run.
-
-### Results, 2026-11-26 (Stage 0a.2)
-
-- **Why the morning `@read` probe "hung":** it was never sent. The probe command began with a stray `cat > "$TMPDIR/probe.mjs"` with no heredoc, so `cat` blocked on stdin and the real script was never written or run. Evidence: `/tmp/probe.mjs` is 0 bytes, created 10:08; no status line, `client.aborted`, conversation, request or `auth` event in Commons after its 09:19 restart; no HTTP or agent-run event in the gateway log between 10:04 and 10:20. Not an OpenClaw, sandbox or Commons fault; nothing was billed.
-- **Containers:** `openclaw-sbx-workspace-583a…` is the read agent's (`/projects` read-only, session `agent:read:…`), `Exited (255)`, not OOM, finished 08:03:18Z when Docker Desktop restarted. `openclaw sandbox list` shows it stopped with the image present; `sandbox explain --agent read` shows the expected mounts. No `recreate` was needed or run. The other container (`81d5…`, exited 143 a day earlier) was gone by then, removed by OpenClaw; whose it was is not known.
-- **One watcher per gateway:** `start-gateway.ps1 -Detached` beside the logon task used to start a second watcher, and the two killed each other's gateway on the port. Now `-Detached` restarts through the task when it exists (Stop-/Start-ScheduledTask). Checked: 60 s after `-Detached`, one watcher (parent `svchost.exe`) and one gateway node.
-- **Still open:** that restarted gateway took over 17 min to start (`boot-lifecycle` 386 s; 36 s at 09:04), while most processes on the machine were paged out (Commons `serve`'s working set 6 MB, 33 small node processes of the sessions' tools). Cause not proven. The paid probe and `check.ps1` (checks 2, 3b, 4, 7 need a live read container) wait for the user.
-- **Stage 0b live (16:01, paid, user OK):** `strip_tools: true` on provider `openclaw`, serve restarted through its task. One probe through Commons as Open WebUI, model `openclaw/read`, 2 dummy tools and one `role: "tool"` message, "How many top-level folders are in /projects? Answer with the number only.": sent at 14:01:38Z, **HTTP 500 after 198 s** (first byte 193 s), no usage, no cost, no inner DeepSeek call. The gateway log: "process was frozen ~98037ms" at 16:04:12, then "[gateway-http] unhandled error in request handler: WorkerTaskError: worker task timed out" at 16:04:52; the read container stayed `Exited (255)`, so the run failed inside the gateway before the sandbox started or the model was called. Free RAM was 0.5–0.8 GB. The gateway log does not show request bodies, so the proof that no tools reach the agent is `forward.test.ts` "prepareBody: strip_tools ...". `check.ps1` not re-run (2, 3b, 4, 7 still need a live read container).
-- **Restarting serve under paging (15:37–16:00):** the new watcher took 20 min to write its first line; the second `Start-ScheduledTask` left serve running under the first watcher's orphaned `cmd`, with no live watcher (task result 0x1). Serve answers; a crash would not restart it until the next logon or `Start-ScheduledTask -TaskName 'Commons serve'`.
-- **The working run (16:45, paid, the user's OK, ~1.2 GB available after closing the other sessions and apps):** the same probe through Commons as Open WebUI, model `openclaw/read`, with one dummy tool: HTTP 200, first byte 7.9 s, 54 s in all, answer `30` (the real count). Three inner DeepSeek v4.1 Flash calls under project `openclaw`, ~5.6k input tokens each, $0.0012 in all. The read container came up (`Up`). `check.ps1`: **all 7 PASS** (6 not run). Memory, not OpenClaw, was what failed at 16:01.
-- **Why both services were later found down (2026-11-29):** `Stop-ScheduledTask` ends the watcher (task result `0xC000013A`) but leaves its `cmd`/`node` child running with no watcher; when that orphan died, nothing restarted it. `start-gateway.ps1` already stops whatever holds 18789 when it starts; `scripts/serve.ps1` now does the same for 4000. A first version (`e21e40e`) stopped only the process on the port; its `cmd` parent still held the log open (`>>`), the watcher's first `Add-Content` failed (checked: `Add-Content` fails while a `cmd` redirect holds the file) and, under `$ErrorActionPreference = 'Stop'`, the new watcher died too, so the gateway was down again on 2026-11-29. Both scripts now stop the process and its `cmd` parent and wait for them. Checked on the gateway: `Stop-ScheduledTask` (orphan alive), `Start-ScheduledTask`: the orphan was stopped, a `gateway starting (try 1)` line written, a new gateway on 18789, one watcher (parent `svchost.exe`). So restart either service with `Stop-ScheduledTask` then `Start-ScheduledTask` (or `Start-ScheduledTask` alone when the task shows `Ready`): the new watcher takes the port back.

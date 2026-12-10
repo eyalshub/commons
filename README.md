@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/eyalshub/Foundry/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/eyalshub/Foundry/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A5%2022.18-3c873a">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-no%20build%20step-3178c6">
   <img alt="Dependencies" src="https://img.shields.io/badge/runtime%20deps-2-blue">
@@ -82,7 +83,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   A["<b>1 · Identify</b><br/>client token<br/>conversation · project"] --> B["<b>2 · Spend guard</b><br/>daily warning<br/>hard cap → 403"]
-  B --> C["<b>3 · Route</b><br/>alias · tier<br/>classifier · Jev"]
+  B --> C["<b>3 · Route</b><br/>alias · tier<br/>DeepSeek classifier <i>or</i> Jev"]
   C --> D["<b>4 · Memory</b><br/>relevant memories<br/>into the newest message"]
   D --> E["<b>5 · Forward</b><br/>translate if needed<br/>fallback on 429 · 5xx"]
   E --> F["<b>6 · Record</b><br/>secrets masked<br/>usage · cost · latency"]
@@ -101,6 +102,41 @@ The spend guard runs before routing, so a refused request pays for no classifier
 - **Coding agent.** OpenClaw runs beside Commons as a provider: pick the model `openclaw/read` in a chat (or, with `routing.read_agent` set, tag a message `@read` under `commons-auto`) and a read-only agent answers questions about your projects from a Docker sandbox with no network. Its own model calls come back through Commons, so they are recorded and priced like any other.
 - **Internet access.** Open WebUI searches the web through a local SearXNG and turns links into clean article text with a local extractor. The `/tools` server gives any client with a token web read, search and YouTube subtitles. Results of web tools are withheld from reflection, so a fetched page cannot write itself into memory.
 
+## Model selection
+
+A chat that asks for `commons-auto` does not name a model: Commons chooses one from its first message, using models to judge the request and free rules as the last resort. Every decision is recorded with who made it and why, and its outcome is graded later, so the choice can be measured rather than assumed.
+
+```mermaid
+flowchart LR
+  M["First message<br/>of a chat"] --> CAP{"Routing<br/>daily cap<br/>reached?"}
+  CAP -- yes --> CHEAP["Cheapest rung"]
+  CAP -- no --> JEV["<b>Jev</b><br/>LLM judgment<br/>1 s budget"]
+  JEV -- "no answer" --> CLS["<b>Classifier model</b><br/>family + complexity 1–5"]
+  CLS -- "no answer" --> RULES["<b>Free rules</b><br/>length · code · documents"]
+  JEV --> RUNG
+  CLS --> RUNG
+  RULES --> RUNG
+  RUNG["<b>Rung 1 · 2 · 3</b><br/>in the family:<br/>chat · code · deep"] --> PICK["Pick a model<br/>in the rung"]
+  PICK --> BIND["Chat bound<br/>to that model"]
+  BIND -. "regenerate · correction<br/>· Jev turn check" .-> UP["One upgrade,<br/>upward only"]
+  BIND --> GRADE["Outcome graded<br/>reflection · judge"]
+  GRADE --> PAGE["Routing page<br/>success − λ × cost"]
+
+  classDef llm fill:#f3effe,stroke:#7c5ad6,color:#1d1438
+  classDef step fill:#e9f8f1,stroke:#139a6b,color:#0b2a1f
+  classDef learn fill:#fff6e0,stroke:#d49a12,color:#33260b
+  class JEV,CLS llm
+  class M,CAP,CHEAP,RULES,RUNG,PICK,BIND,UP step
+  class GRADE,PAGE learn
+```
+
+- **Three deciders, in order.** Jev (TypeSafe, optional: `routing.jev`) judges the message first. If it does not answer in time, a small classifier model (`routing.classifier`) returns a family and a complexity from 1 to 5. If that fails too, free rules decide by length, code and attached documents. Routing never blocks a request: any failure falls back to the alias's default model.
+- **Ladder.** Complexity 1–2 is rung 1, 3–4 rung 2, 5 rung 3. A model joins the ladder with a `family` and a `rung` in the catalog. Within a rung the pick is random; with Jev on it also leaves out models that failed recently and prefers cheaper ones. `routing.explore` sends a share of new chats to other models so they can be compared. With `routing.ladder` off, the same chain picks a tier (`fast`, `balanced`, `code`, `deep`) instead of a rung.
+- **One upgrade.** A regenerate, a correction ("that's wrong") or Jev's check of a later turn can move the chat up once, never down.
+- **Tool loops.** While a turn only adds tool results, a cheaper `routing.tool_worker` can serve the rounds; the bound model writes the final answer. Rounds are capped (`max_tool_rounds`) and oversized tool results trimmed without breaking the prompt cache.
+- **Measured.** Reflection grades each routed chat as done, partial or failed; `commons judge` re-grades a sample with a strong model and reports how often the two agree. The Routing page shows the saving against the default model, the regret, and each model's score as success − λ × cost.
+- **Scope.** This applies to chat clients. Agents such as Claude Code get the alias's tier model, with fallback.
+
 ## What it does
 
 | | |
@@ -108,18 +144,21 @@ The spend guard runs before routing, so a refused request pays for no classifier
 | **Record** | Every request and response in SQLite, plus one JSONL file per conversation: turns, tool calls joined to their results, tokens, cost, latency and typed errors. Secrets are masked before anything is stored. |
 | **Cost** | Per-request pricing from your catalog or the provider's reported cost, cache hits counted, a daily spend warning and a hard cap. Commons's own calls (classifier, judge, embeddings) are priced apart, as overhead. |
 | **Memory** | Project-scoped memories, added by hand or drawn from finished conversations by the reflection worker. Injected into the newest user message, never into `system`, so the provider's prompt cache survives. Hybrid vector and keyword search; a judge reconciles conflicts, and a memory is superseded, never overwritten. |
-| **Routing** | `commons-auto` binds a conversation to one model by tier. For chats, a small classifier sizes the first message, allows one upgrade later and reports the saving. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers before the client sees anything. An optional Jev router decides first messages and checks every turn. |
+| **Routing** | `commons-auto` picks a model in one of two ways. By default, a small DeepSeek classifier sizes the first message, locks the conversation to a tier (`fast`, `balanced`, `code`, `deep`), allows one upgrade later and reports the saving. Alternatively, an optional Jev router decides first messages and checks every turn, with the classifier as its fallback. If a model answers 429 or 5xx, or cannot be reached, the next model of its tier answers automatically. See [Model selection](#model-selection). |
 | **Any model** | Claude Code on any OpenAI-compatible model (OpenRouter, DeepSeek, Ollama) through Anthropic ↔ OpenAI translation, streaming and tool use included. A provider's whole model list can be discovered and served at `/p/<provider>/v1`. |
 | **Dashboard** | `/_commons/`, on its own reader thread: Overview, Inbox, Conversations, Memories, Reflection, Models, Cost, Routing, Errors, Tools, Compare, Annotations and Settings. |
 | **Evaluation** | `compare` runs one prompt or recorded request on several models; `eval` re-runs flagged requests and the benchmark set; `baseline` and `baseline diff` snapshot the engine's metrics and compare two snapshots; `judge` re-grades routing outcomes; `eval-retrieval` scores memory search. promptfoo suites run through the gateway. |
 | **Tool server** | `/tools`, an OpenAPI tool server that always requires a client token. Web tools (`reach_read`, `reach_search`, `reach_subtitle`) and the chef's cookbook tools (`dish_lookup`, `pantry_match`, `cookbook_read`); each family is off until enabled. |
 | **Coding agent** | OpenClaw beside Commons: a read-only agent over your project clones, in a Docker sandbox with no network, its model calls recorded by Commons. |
+| **Chef agent** | An Open WebUI model preset that answers cooking questions from a local recipe corpus through the cookbook tools, citing every recipe and page it uses. |
+| **Health** | Memory sensors count every day whether turns are detected, reflections run and embeddings work; an alert shows as a banner on every dashboard page. |
+| **Operations** | `serve` at logon (Windows scheduled task), a daily online backup of the database with the newest N kept, "Allow more today" over the spend cap from the dashboard, and per-project opt-out of reflection (`memory.skip_projects`). |
 
 ## Clients
 
 | Client | API | Setup |
 |---|---|---|
-| **Open WebUI** | OpenAI | The daily chat UI. A ready Docker setup with SearXNG web search, page extraction and voice: [`deploy/chat-uis/`](deploy/chat-uis/README.md) |
+| **Open WebUI** | OpenAI | The daily chat UI. A ready Docker setup with SearXNG web search, page extraction, and voice (local Whisper speech-to-text, edge-tts text-to-speech with Hebrew voices): [`deploy/chat-uis/`](deploy/chat-uis/README.md) |
 | **LibreChat** | OpenAI | The first chat UI. Its config is kept in the same folder and works side by side with Open WebUI |
 | **Claude Code** | Anthropic | `ANTHROPIC_BASE_URL=http://localhost:4000`. Needs an API key login, not a claude.ai subscription |
 | **Any other client** | Anthropic or OpenAI | `http://localhost:4000` or `http://localhost:4000/v1` |
@@ -218,9 +257,11 @@ docs/             architecture, one page per module, how it is built
 | | |
 |---|---|
 | [Architecture](docs/architecture.md) | How the system fits together, the request path step by step |
-| [Modules](docs/modules/) | One page per module: exports, decisions, tests, known limits |
+| [Modules](docs/modules/README.md) | One page per module: exports, decisions, tests, known limits |
 | [How it is built](docs/development.md) | Spec, plan, staged build, independent review, module page |
 | [Roadmap](ROADMAP.md) | What is done, closing, in progress and next |
+| [Changelog](CHANGELOG.md) | What changed, month by month |
+| [Security](SECURITY.md) | The security model and how to report a vulnerability |
 | [Chat UIs](deploy/chat-uis/README.md) | The Open WebUI and LibreChat setup |
 
 ## Development
@@ -231,7 +272,7 @@ npm run typecheck
 npm run check       # fails if any file mentions private material
 ```
 
-All three pass before every commit. 1,066 tests in 55 files; none calls the network or a paid API, and every fixture is invented for this repository. Runtime dependencies: `zod` and `yaml`.
+All three run in CI on every push. No test calls the network or a paid API, and every fixture is invented for this repository. Runtime dependencies: `zod` and `yaml`.
 
 ## Limits
 
